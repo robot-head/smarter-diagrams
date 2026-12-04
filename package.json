@@ -21,7 +21,7 @@
     "test:config": "node scripts/config-test.cjs"
   },
   "devDependencies": {
-    "playwright": "1.65.1",
+    "playwright": "1.65.2",
     "vitepress": "1.6.4"
   }
 }
