@@ -1,6 +1,6 @@
 services:
   kroki:
-    image: yuzutech/kroki:latest@sha256:e8860a4abf233b706e8979e54266599713f254a7e695ff927c85f0c7043e34ab
+    image: yuzutech/kroki:latest@sha256:9aba2e09c41bffffe211550d361f94f8e040ed0bfdb39e23658a079ded563fc8
     ports:
       - "8000:8000"
     environment:
