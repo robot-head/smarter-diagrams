@@ -4,7 +4,7 @@ WORKDIR /src
 COPY . .
 RUN cargo build --release --locked --features export --bin smarter-diagrams
 
-FROM node:26-bookworm-slim@sha256:f17bfa4486587c0d959128f65173bdf7f93bec87814d18c01e9dfd45c8f6d748
+FROM node:26-bookworm-slim@sha256:7aca44a7e957ff8170d0ea1fcfdc4c5828cd31927abd829007d4e5b668ad207e
 
 RUN useradd --create-home --shell /bin/false kroki
 COPY --from=builder /src/target/release/smarter-diagrams /usr/local/bin/smarter-diagrams
