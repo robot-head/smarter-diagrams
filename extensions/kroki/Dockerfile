@@ -1,4 +1,4 @@
-FROM rust:1.100-slim-bookworm@sha256:2894403668800b13e1f4fb1bc7ef3e24698c7521f25881f689eca511ee1a961e AS builder
+FROM rust:1.100-slim-bookworm@sha256:5419b3197ea2d9fb5bb9ca5c1fcf7d66b8617a0867d71cd4afde89b228aefff0 AS builder
 
 WORKDIR /src
 COPY . .
