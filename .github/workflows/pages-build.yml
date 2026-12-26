@@ -32,7 +32,7 @@ jobs:
       - run: cargo build --locked --all-features
       - name: Install pinned wasm-bindgen CLI
         run: |
-          curl -fL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz -o /tmp/wasm-bindgen.tar.gz
+          curl -fL --retry 3 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.131/wasm-bindgen-0.2.131-x86_64-unknown-linux-musl.tar.gz -o /tmp/wasm-bindgen.tar.gz
           echo '9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  /tmp/wasm-bindgen.tar.gz' | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/diagram-wasm-bindgen"
           tar -xzf /tmp/wasm-bindgen.tar.gz --strip-components=1 -C "$RUNNER_TEMP/diagram-wasm-bindgen"
