@@ -1,0 +1,11 @@
+ui: Web { ui: Customer portal; token: Session; ui -> token: request }
+svc: Application { api: API; users: User directory; pay: Payments; api -> users: identify; api -> pay: charge }
+data: Persistence { users: Profiles [shape: database]; logs: History [shape: database]; items: Receipts [shape: database] }
+ui.token -> svc.api: "send"
+svc.users -> data.users: "look up"
+svc.pay -> data.items: "save"
+svc.api -> data.logs: "append"
+svc.pay -> ui.ui: "receipt"
+ui.ui -> svc.users: "sign in"
+data.items -> data.logs: "archive"
+data.users -> svc.api: "return profile"

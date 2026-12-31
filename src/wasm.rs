@@ -8,15 +8,23 @@ fn parse_options(options_json: &str) -> Result<crate::LayoutOptions, JsValue> {
 }
 #[wasm_bindgen]
 pub fn render_svg(source: &str) -> Result<String, JsValue> {
-    crate::compile(source)
-        .map(|d| d.to_svg())
-        .map_err(|e| JsValue::from_str(&e.with_source(source)))
+    render_svg_with_options(source, "")
 }
 #[wasm_bindgen]
 pub fn available_themes_json() -> Result<String, JsValue> {
+    #[derive(serde::Serialize)]
+    struct MenuItem {
+        dark: bool,
+        id: std::borrow::Cow<'static, str>,
+        label: std::borrow::Cow<'static, str>,
+    }
     let items: Vec<_> = crate::themes::all_builtin()
         .into_iter()
-        .map(|t| serde_json::json!({ "id": t.id, "label": t.label, "dark": t.dark }))
+        .map(|t| MenuItem {
+            dark: t.dark,
+            id: t.id,
+            label: t.label,
+        })
         .collect();
     serde_json::to_string(&items).map_err(js_error)
 }
@@ -28,19 +36,7 @@ pub fn parse_base16_theme_json(spec: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn render_svg_themed(source: &str, theme_or_base16: &str) -> Result<String, JsValue> {
     let diagram = crate::compile(source).map_err(|e| JsValue::from_str(&e.with_source(source)))?;
-    if theme_or_base16.trim().is_empty() || theme_or_base16 == "auto" {
-        return Ok(diagram.to_svg());
-    }
-    let palette = if let Some(preset) = crate::themes::by_name(theme_or_base16) {
-        preset
-    } else if theme_or_base16.trim_start().starts_with('{') || theme_or_base16.contains("base00") {
-        crate::themes::ThemePalette::from_base16_str(theme_or_base16).map_err(js_error)?
-    } else {
-        return Err(JsValue::from_str(&format!(
-            "unknown theme {theme_or_base16}"
-        )));
-    };
-    Ok(diagram.to_svg_with_theme(&palette))
+    themed_svg(&diagram, theme_or_base16)
 }
 #[wasm_bindgen]
 pub fn render_svg_with_options(source: &str, options_json: &str) -> Result<String, JsValue> {
@@ -51,8 +47,7 @@ pub fn render_svg_with_options(source: &str, options_json: &str) -> Result<Strin
 }
 #[wasm_bindgen]
 pub fn layout_json(source: &str) -> Result<String, JsValue> {
-    let d = crate::compile(source).map_err(|e| JsValue::from_str(&e.with_source(source)))?;
-    serde_json::to_string(&d.layout).map_err(|e| JsValue::from_str(&e.to_string()))
+    layout_json_with_options(source, "")
 }
 #[wasm_bindgen]
 pub fn layout_json_with_options(source: &str, options_json: &str) -> Result<String, JsValue> {
@@ -64,27 +59,27 @@ pub fn layout_json_with_options(source: &str, options_json: &str) -> Result<Stri
 #[wasm_bindgen]
 pub fn edit_source(source: &str, operations_json: &str) -> Result<String, JsValue> {
     let ops: Vec<crate::edit::DiagramEditOp> =
-        serde_json::from_str(operations_json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        serde_json::from_str(operations_json).map_err(js_error)?;
     crate::edit::apply_ops(source, &ops, crate::edit::Placement::Auto)
         .map(|r| r.source)
-        .map_err(|e| JsValue::from_str(&e.to_string()))
+        .map_err(js_error)
 }
 
 #[wasm_bindgen]
 pub struct WasmDocument {
     inner: crate::Document,
+    theme: Option<std::rc::Rc<crate::themes::ThemePalette>>,
 }
 #[wasm_bindgen]
 impl WasmDocument {
     #[wasm_bindgen(constructor)]
     pub fn new(source: &str) -> Result<WasmDocument, JsValue> {
-        Ok(Self {
-            inner: crate::Document::new(source).map_err(|e| js_error(e.with_source(source)))?,
-        })
+        Self::new_with_options(source, "")
     }
     pub fn new_with_options(source: &str, options_json: &str) -> Result<WasmDocument, JsValue> {
         let options = parse_options(options_json)?;
         Ok(Self {
+            theme: None,
             inner: crate::Document::with_options(source, options)
                 .map_err(|e| js_error(e.with_source(source)))?,
         })
@@ -95,8 +90,15 @@ impl WasmDocument {
     pub fn revision(&self) -> u64 {
         self.inner.revision()
     }
+    /// Set a display override without editing the source or undo history.
+    /// Focus, flow and drag previews inherit this selection. Auto clears it.
+    pub fn set_theme(&mut self, theme_or_base16: &str) -> Result<(), JsValue> {
+        self.theme = resolve_theme(theme_or_base16)?.map(std::rc::Rc::new);
+        Ok(())
+    }
     pub fn svg(&self) -> String {
-        self.inner.snapshot().to_svg()
+        let d = self.inner.snapshot();
+        crate::render::svg_with_theme(&d.scene, &d.layout, self.theme.as_deref())
     }
     pub fn edit(&mut self, revision: u64, operations_json: &str) -> Result<(), JsValue> {
         let ops: Vec<crate::edit::DiagramEditOp> =
@@ -162,8 +164,12 @@ impl WasmStatechart {
     pub fn new(source: &str) -> Result<WasmStatechart, JsValue> {
         let chart = crate::statecharts::Statechart::from_source(source)
             .map_err(|e| JsValue::from_str(&e.with_source(source)))?;
-        let sim = crate::simulation::Simulation::from_scene(&chart.diagram().scene).ok();
-        Ok(Self { chart, sim })
+        let sim =
+            crate::simulation::Simulation::from_scene(&chart.diagram().scene).map_err(js_error)?;
+        Ok(Self {
+            chart,
+            sim: Some(sim),
+        })
     }
 
     pub fn dispatch(&mut self, event: &str) -> Result<bool, JsValue> {
@@ -257,26 +263,25 @@ impl WasmDocument {
     pub fn begin_drag(&self) -> Result<WasmDragPreview, JsValue> {
         Ok(WasmDragPreview {
             inner: self.inner.begin_drag().map_err(js_error)?,
+            theme: self.theme.clone(),
         })
     }
     pub fn commit_drag(&mut self, preview: &WasmDragPreview) -> Result<(), JsValue> {
         self.inner.commit_drag(&preview.inner).map_err(js_error)
     }
 
+    /// One-shot equivalent of updating and committing a gesture.
     pub fn drag(&mut self, drags_json: &str) -> Result<(), JsValue> {
-        let drags: Vec<crate::edit::Drag> = serde_json::from_str(drags_json).map_err(js_error)?;
-        let snapshot = self.inner.snapshot();
-        let operations = crate::edit::synthesize_drag(&snapshot.scene, &snapshot.layout, &drags)
-            .map_err(js_error)?;
-        self.inner
-            .edit(self.inner.revision(), &operations, Default::default())
-            .map_err(js_error)
+        let mut preview = self.begin_drag()?;
+        preview.update(drags_json)?;
+        self.commit_drag(&preview)
     }
 }
 
 #[wasm_bindgen]
 pub struct WasmDragPreview {
     inner: crate::DragSession,
+    theme: Option<std::rc::Rc<crate::themes::ThemePalette>>,
 }
 #[wasm_bindgen]
 impl WasmDragPreview {
@@ -296,14 +301,16 @@ impl WasmDragPreview {
         self.inner.settle().map_err(js_error)
     }
     pub fn svg(&self) -> String {
-        self.inner.snapshot().to_svg()
+        let d = self.inner.snapshot();
+        crate::render::svg_with_theme(&d.scene, &d.layout, self.theme.as_deref())
     }
 }
 #[cfg(feature = "wasm-runtime")]
 #[wasm_bindgen]
 pub fn stack_json(source: &str, theta: f64) -> Result<String, JsValue> {
     let scene = crate::model::lower(&crate::syntax::parse(source));
-    let stack = crate::spatial::strata(&scene, &Default::default(), theta).map_err(js_error)?;
+    let stack = crate::spatial::strata(&scene, &Default::default(), theta)
+        .map_err(|e| js_error(e.with_source(source)))?;
     serde_json::to_string(&crate::spatial::presentation(&scene, &stack).map_err(js_error)?)
         .map_err(js_error)
 }
@@ -344,39 +351,53 @@ impl WasmDocument {
 impl WasmDocument {
     pub fn focus_svg(&self, node: &str, hops: usize) -> String {
         let d = self.inner.snapshot();
-        crate::render::focused_svg(&d.scene, &d.layout, node, hops)
+        crate::render::focused_svg_with_theme(
+            &d.scene,
+            &d.layout,
+            node,
+            hops,
+            self.theme.as_deref(),
+        )
     }
+}
+fn themed_svg(d: &crate::Diagram, spec: &str) -> Result<String, JsValue> {
+    Ok(match resolve_theme(spec)? {
+        Some(palette) => d.to_svg_with_theme(&palette),
+        None => d.to_svg(),
+    })
 }
 fn resolve_theme(spec: &str) -> Result<Option<crate::themes::ThemePalette>, JsValue> {
     let trimmed = spec.trim();
-    if trimmed.is_empty() || trimmed == "auto" {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
         return Ok(None);
     }
-    if let Some(preset) = crate::themes::by_name(trimmed) {
-        return Ok(Some(preset));
-    }
-    if trimmed.starts_with('{') || trimmed.contains("base00") {
-        return Ok(Some(
-            crate::themes::ThemePalette::from_base16_str(trimmed).map_err(js_error)?,
-        ));
-    }
-    Err(JsValue::from_str(&format!("unknown theme {trimmed}")))
+    let palette = if let Some(preset) = crate::themes::by_name(trimmed) {
+        preset
+    } else if trimmed.starts_with('{') || trimmed.contains("base00") {
+        crate::themes::ThemePalette::from_base16_str(trimmed).map_err(js_error)?
+    } else {
+        return Err(JsValue::from_str(&format!("unknown theme {trimmed}")));
+    };
+    Ok(Some(palette))
 }
 #[wasm_bindgen]
 impl WasmDocument {
     pub fn svg_themed(&self, theme_or_base16: &str) -> Result<String, JsValue> {
-        let d = self.inner.snapshot();
-        match resolve_theme(theme_or_base16)? {
-            Some(palette) => Ok(d.to_svg_with_theme(&palette)),
-            None => Ok(d.to_svg()),
-        }
+        themed_svg(&self.inner.snapshot(), theme_or_base16)
     }
     pub fn flows_json(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.inner.snapshot().scene.flows).map_err(js_error)
     }
     pub fn flow_frame_svg(&self, id: &str, step: usize) -> Result<String, JsValue> {
         let d = self.inner.snapshot();
-        crate::render::flow_frame_svg(&d.scene, &d.layout, id, step).map_err(js_error)
+        crate::render::flow_frame_svg_with_theme(
+            &d.scene,
+            &d.layout,
+            id,
+            step,
+            self.theme.as_deref(),
+        )
+        .map_err(js_error)
     }
     pub fn steps_json(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.inner.snapshot().scene.views).map_err(js_error)
@@ -384,7 +405,13 @@ impl WasmDocument {
     pub fn step_svg(&self, name: &str, theme_or_base16: &str) -> Result<String, JsValue> {
         let d = self.inner.snapshot();
         let palette = resolve_theme(theme_or_base16)?;
-        crate::views::step_svg(&d, name, palette.as_ref()).map_err(js_error)
+        crate::views::step_svg_with_options(
+            &d,
+            name,
+            self.inner.options(),
+            palette.as_ref().or(self.theme.as_deref()),
+        )
+        .map_err(js_error)
     }
 }
 #[wasm_bindgen]

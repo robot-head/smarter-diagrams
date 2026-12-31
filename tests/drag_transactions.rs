@@ -60,7 +60,8 @@ fn route_updates_stay_valid_at_idle_and_restore_the_exact_origin() {
     let stable = drag.snapshot().to_svg();
     drag.update(&[at("gateway", 305.3, 137.4)]).unwrap();
     assert_eq!(drag.snapshot().to_svg(), stable);
-    drag.update(&[at("gateway", 240., 0.)]).unwrap();
+    let origin = baseline.layout.nodes["gateway"].center();
+    drag.update(&[at("gateway", origin.x, origin.y)]).unwrap();
     assert_eq!(drag.snapshot().to_svg(), baseline.to_svg());
     doc.commit_drag(&drag).unwrap();
     assert_eq!(doc.revision(), 0);
@@ -75,7 +76,7 @@ fn invalid_positions_cannot_commit_and_the_same_gesture_recovers() {
     drag.update(&[at("gateway", 305.3, 137.4)]).unwrap();
     let good = drag.snapshot().to_svg();
     for positions in [
-        vec![at("gateway", 480., 0.)],
+        vec![at("gateway", doc.snapshot().layout.nodes["worker"].x, 0.)],
         vec![at("gateway", f64::NAN, 0.)],
         vec![at("missing", 0., 0.)],
         vec![at("gateway", 0., 0.), at("gateway", 1., 1.)],
@@ -477,6 +478,7 @@ fn separated_near_box_drag_positions_are_not_rejected_by_stub_envelopes() {
 fn retained_caption_leader_segments_clear_the_nodes_and_old_json_still_loads() {
     let doc = recorded_playground();
     let mut drag = doc.begin_drag().unwrap();
+    let gateway_x = doc.snapshot().layout.nodes["gateway"].x;
     let mut orthogonal = false;
     for (x, y) in [
         (0., 120.),
@@ -484,11 +486,29 @@ fn retained_caption_leader_segments_clear_the_nodes_and_old_json_still_loads() {
         (176., 120.),
         (240., 120.),
         (100., 96.),
+        // Move through the column occupied by the gateway, then away
+        // from it until the retained badge requires a leader.
+        (gateway_x, 120.),
+        (gateway_x + 10., 120.),
+        (gateway_x, 150.),
+        (gateway_x, 240.),
+        (0., 260.),
+        (-20., 280.),
+        (-120., 200.),
+        (-400., 200.),
+        (-160., 0.),
+        (240., -200.),
     ] {
         drag.update(&[at("client", x, y)]).unwrap();
         let d = drag.snapshot();
         for label in &d.layout.labels {
             orthogonal |= label.orthogonal_leader;
+            for (id, body) in &d.layout.nodes {
+                assert!(
+                    !body.intersects(label.bounds.inflate(4.)),
+                    "painted flow badge touches {id} at {x},{y}"
+                );
+            }
             for segment in labels::leader_path(label).windows(2) {
                 for (id, rect) in &d.layout.nodes {
                     assert!(

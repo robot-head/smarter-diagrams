@@ -1,4 +1,5 @@
 //! Canonical view projection, causal focus, composable lenses and continuous zoom.
+use crate::collections::CollectTree;
 use crate::{
     Error,
     layout::{Layout, LayoutOptions, Point, Rect},
@@ -6,6 +7,71 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Clone, Copy)]
+struct Hop<'a> {
+    from: usize,
+    to: usize,
+    source: &'a Endpoint,
+    target: &'a Endpoint,
+    edge: &'a Edge,
+}
+
+/// Store both orientations of a reversible connection, preserving
+/// declaration order to break ties between equally short paths.
+fn adjacency(scene: &SceneGraph, direction: Direction) -> Vec<Vec<Hop<'_>>> {
+    let mut links = vec![Vec::new(); scene.nodes.len()];
+    for edge in &scene.edges {
+        let (Some(a), Some(b)) = (
+            scene.index(&edge.source.node),
+            scene.index(&edge.target.node),
+        ) else {
+            continue;
+        };
+        if edge.kind.reversible() || !matches!(direction, Direction::Backward) {
+            links[a].push(Hop {
+                from: a,
+                to: b,
+                source: &edge.source,
+                target: &edge.target,
+                edge,
+            });
+        }
+        if edge.kind.reversible() || !matches!(direction, Direction::Forward) {
+            links[b].push(Hop {
+                from: b,
+                to: a,
+                source: &edge.target,
+                target: &edge.source,
+                edge,
+            });
+        }
+    }
+    links
+}
+
+fn reachable(
+    scene: &SceneGraph,
+    links: &[Vec<Hop<'_>>],
+    mut seen: BTreeSet<NodeId>,
+    hops: usize,
+) -> BTreeSet<NodeId> {
+    let mut queue: VecDeque<_> = seen
+        .iter()
+        .filter_map(|id| scene.index(id).map(|i| (i, 0)))
+        .collect();
+    while let Some((at, k)) = queue.pop_front() {
+        if k < hops {
+            for t in &links[at] {
+                if seen.insert(t.target.node.clone()) {
+                    queue.push_back((t.to, k + 1));
+                }
+            }
+        }
+    }
+    seen
+}
+
 pub fn project(scene: &SceneGraph, name: &str) -> Result<SceneGraph, Error> {
     let idx = scene
         .views
@@ -23,17 +89,23 @@ pub fn project(scene: &SceneGraph, name: &str) -> Result<SceneGraph, Error> {
         view.include.iter().map(String::as_str).collect()
     };
     let mut keep = BTreeSet::new();
+    let mut links = None;
     for pattern in patterns {
         let mut last = Vec::new();
         for segment in pattern.split("->").map(str::trim) {
             if segment == "*" {
-                let mut frontier: VecDeque<_> = last.iter().cloned().collect();
-                while let Some(id) = frontier.pop_front() {
-                    for e in scene.edges.iter().filter(|e| e.source.node == id) {
-                        if keep.insert(e.target.node.clone()) {
-                            frontier.push_back(e.target.node.clone());
-                        }
-                    }
+                // A member selected by an earlier include is still a
+                // traversal point. Keep cycle detection local to this star.
+                if last.is_empty() {
+                    keep.extend(scene.nodes.iter().map(|n| n.id.clone()));
+                } else {
+                    let next = links.get_or_insert_with(|| adjacency(scene, Direction::Forward));
+                    keep.extend(reachable(
+                        scene,
+                        next,
+                        last.iter().cloned().collect_tree(),
+                        usize::MAX,
+                    ));
                 }
                 continue;
             }
@@ -55,87 +127,120 @@ pub fn project(scene: &SceneGraph, name: &str) -> Result<SceneGraph, Error> {
             }
         }
     }
-    let explicit = keep.clone();
-    for id in explicit {
-        keep.extend(ancestors(scene, &id));
-    }
     Ok(filter(scene, &keep))
 }
 
-fn border_point(from: Rect, toward: Point) -> Point {
-    let dx = toward.x - from.x;
-    let dy = toward.y - from.y;
-    let hw = (from.w / 2.).max(1.);
-    let hh = (from.h / 2.).max(1.);
-    if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
-        return Point::new(from.x, from.y);
-    }
-    if dx.abs() / hw >= dy.abs() / hh {
-        let sx = dx.signum() * hw;
-        Point::new(from.x + sx, from.y + dy * hw / dx.abs())
-    } else {
-        let sy = dy.signum() * hh;
-        Point::new(from.x + dx * hh / dy.abs(), from.y + sy)
-    }
+/// A cumulative step or scenario with the canonical node coordinates.
+/// Contracted paths receive ports, obstacle-checked routes and captions
+/// using the same geometry rules as an ordinary diagram.
+pub fn step_diagram(
+    diagram: &crate::Diagram,
+    name: &str,
+    options: &LayoutOptions,
+) -> Result<crate::Diagram, Error> {
+    let mut scene = project(&diagram.scene, name)?;
+    // Filtering out a middle member changes the meaning of equal
+    // spacing. A step preserves the original locations, so its reduced
+    // scene must not claim that the surviving gaps were redistributed.
+    scene.relations.retain(|rel| {
+        !rel.distribute
+            || diagram.scene.relations.iter().any(|original| {
+                original.distribute
+                    && original.axis == rel.axis
+                    && original.members == rel.members
+                    && original.gap_grid == rel.gap_grid
+            })
+    });
+    let layout = crate::layout::project_geometry(&scene, &diagram.layout, options)?;
+    Ok(crate::Diagram {
+        parse: diagram.parse.clone(),
+        scene,
+        layout,
+    })
 }
 
-/// Render a progressive `step` (or `view`/`scenario`) while preserving the full
-/// diagram's canonical coordinates and `viewBox` so elements stay visually anchored.
+/// Render a progressive step compiled with the default options.
 pub fn step_svg(
     diagram: &crate::Diagram,
     name: &str,
     theme: Option<&crate::themes::ThemePalette>,
 ) -> Result<String, Error> {
-    let mut projected = project(&diagram.scene, name)?;
-    let visible_nodes: BTreeSet<String> = projected.nodes.iter().map(|n| n.id.clone()).collect();
-    for zone in &mut projected.zones {
-        zone.members.retain(|m| visible_nodes.contains(m));
-    }
-    projected.zones.retain(|z| !z.members.is_empty());
-    let canonical_bounds = crate::render::bounds(&diagram.scene, &diagram.layout);
-    let mut step_layout = diagram.layout.clone();
-    step_layout.labels.retain(|lb| {
-        projected.edge(&lb.feature).is_some() || projected.node(&lb.feature).is_some()
+    step_svg_with_options(diagram, name, &LayoutOptions::default(), theme)
+}
+
+/// Keep the original grid, port constraints and selected layout variant.
+pub fn step_svg_with_options(
+    diagram: &crate::Diagram,
+    name: &str,
+    options: &LayoutOptions,
+    theme: Option<&crate::themes::ThemePalette>,
+) -> Result<String, Error> {
+    render_steps(diagram, Some(name), options, theme)?
+        .pop()
+        .ok_or_else(|| Error::Layout(format!("unknown view {name}")))
+}
+
+/// Render the progressive frames once, sharing one canvas across the sequence.
+pub fn step_frames(
+    diagram: &crate::Diagram,
+    options: &LayoutOptions,
+    theme: Option<&crate::themes::ThemePalette>,
+) -> Result<Vec<String>, Error> {
+    render_steps(diagram, None, options, theme)
+}
+
+fn render_steps(
+    diagram: &crate::Diagram,
+    name: Option<&str>,
+    options: &LayoutOptions,
+    theme: Option<&crate::themes::ThemePalette>,
+) -> Result<Vec<String>, Error> {
+    let progressive = name.is_none_or(|id| {
+        diagram
+            .scene
+            .views
+            .iter()
+            .any(|v| v.id == id && v.kind == ViewKind::Step)
     });
-    for e in &projected.edges {
-        if !step_layout.routes.contains_key(&e.id)
-            && let (Some(&src), Some(&dst)) = (
-                step_layout.nodes.get(&e.source.node),
-                step_layout.nodes.get(&e.target.node),
-            )
-        {
-            let p0 = border_point(src, Point::new(dst.x, dst.y));
-            let p1 = border_point(dst, Point::new(src.x, src.y));
-            let mut points = vec![p0];
-            if (p0.x - p1.x).abs() > 1. && (p0.y - p1.y).abs() > 1. {
-                if (src.x - dst.x).abs() >= (src.y - dst.y).abs() {
-                    let mx = (p0.x + p1.x) / 2.;
-                    points.push(Point::new(mx, p0.y));
-                    points.push(Point::new(mx, p1.y));
-                } else {
-                    let my = (p0.y + p1.y) / 2.;
-                    points.push(Point::new(p0.x, my));
-                    points.push(Point::new(p1.x, my));
-                }
+    let mut bounds = crate::render::bounds(&diagram.scene, &diagram.layout);
+    let mut frames = Vec::new();
+    for view in &diagram.scene.views {
+        let selected = name.map_or(view.kind == ViewKind::Step, |id| id == view.id);
+        if !selected && !(progressive && view.kind == ViewKind::Step) {
+            continue;
+        }
+        let step = match step_diagram(diagram, &view.id, options) {
+            Ok(step) => step,
+            Err(err) if selected => return Err(err),
+            Err(_) => continue,
+        };
+        // Contracting a path can introduce new labels and exterior routes.
+        // Grow the common frame only when that ink escapes the original
+        // padding. Empty steps have no ink and need no fallback rectangle.
+        if !step.layout.nodes.is_empty() {
+            let frame = crate::render::bounds(&step.scene, &step.layout);
+            if !bounds.encloses(frame.inflate(-24.)) {
+                bounds = bounds.union(frame);
             }
-            points.push(p1);
-            step_layout.routes.insert(
-                e.id.clone(),
-                crate::layout::Route {
-                    edge: e.id.clone(),
-                    points,
-                },
-            );
+        }
+        if selected {
+            frames.push(step);
         }
     }
-    Ok(crate::render::svg_themed_with_bounds(
-        &projected,
-        &step_layout,
-        Some(canonical_bounds),
-        theme,
-        |_| true,
-        |_, _| String::new(),
-    ))
+    Ok(frames
+        .iter()
+        .map(|step| {
+            crate::render::svg_themed_with_bounds(
+                &step.scene,
+                &step.layout,
+                Some(bounds),
+                theme,
+                None,
+                &|_| true,
+                &|_, _| String::new(),
+            )
+        })
+        .collect())
 }
 /// Retain visible nodes and contract causal paths through hidden intermediates.
 pub fn filter(scene: &SceneGraph, keep: &BTreeSet<String>) -> SceneGraph {
@@ -145,103 +250,161 @@ pub fn filter(scene: &SceneGraph, keep: &BTreeSet<String>) -> SceneGraph {
     }
     let keep = &visible;
     let mut out = filter_exact(scene, keep);
-    // Stop at visible intermediates. Each summary represents a path whose
-    // internal nodes alone were hidden, with cycle-safe deterministic traversal.
-    for start in keep {
-        let mut queue = VecDeque::from([(start.clone(), Vec::<String>::new())]);
-        let mut seen = BTreeSet::from([start.clone()]);
-        while let Some((at, hidden)) = queue.pop_front() {
-            for edge in &scene.edges {
-                let next = if edge.source.node == at {
-                    Some((&edge.target, &edge.source))
-                } else if edge.target.node == at
-                    && matches!(edge.kind, EdgeKind::Bidirectional | EdgeKind::Undirected)
-                {
-                    Some((&edge.source, &edge.target))
-                } else {
-                    None
-                };
-                let Some((target, source)) = next else {
-                    continue;
-                };
-                if keep.contains(&target.node) {
-                    if hidden.is_empty()
-                        || target.node == *start
-                        || out
-                            .edges
-                            .iter()
-                            .any(|e| e.source.node == *start && e.target.node == target.node)
-                    {
-                        continue;
+    if out.nodes.len() == scene.nodes.len() {
+        return out;
+    }
+    // Breadth first gives one shortest path per ordered pair. Reconstruct
+    // only when a path reaches a visible node. Copying a growing list of
+    // captions on every hop was quadratic even for a single long chain.
+    let links = adjacency(scene, Direction::Forward);
+    let visible: Vec<_> = scene.nodes.iter().map(|n| keep.contains(&n.id)).collect();
+    let mut covered = BTreeSet::new();
+    for edges in &links {
+        for step in edges {
+            if visible[step.from] && visible[step.to] {
+                covered.insert((step.from, step.to));
+            }
+        }
+    }
+    let mut previous = vec![None::<Hop>; links.len()];
+    let mut queue = Vec::new();
+    let mut contracted = Vec::new();
+    for start in keep.iter().filter_map(|id| scene.index(id)) {
+        queue.push(start);
+        let mut head = 0;
+        while head < queue.len() {
+            let at = queue[head];
+            head += 1;
+            for &step in &links[at] {
+                let end = step.to;
+                if !visible[end] {
+                    if previous[end].is_none() {
+                        previous[end] = Some(step);
+                        queue.push(end);
                     }
-                    let mut summary = edge.clone();
-                    summary.id = format!("summary:{start}->{}", target.node);
-                    summary.source = source.clone();
-                    summary.source.node = start.clone();
-                    summary.source.port = None;
-                    summary.source.constraint = PortConstraint::Free;
-                    summary.source.raw_constraint = PortConstraint::Free;
-                    summary.source.anchor_span = None;
-                    summary.target = target.clone();
-                    summary.kind = EdgeKind::Directed;
-                    summary.label = format!("via {}", hidden.join(" → "));
-                    summary.attrs = BTreeMap::from([
-                        (
-                            "style".into(),
-                            Value {
-                                text: "dashed".into(),
-                                ..Default::default()
-                            },
-                        ),
-                        (
-                            "summary".into(),
-                            Value {
-                                text: "true".into(),
-                                ..Default::default()
-                            },
-                        ),
-                    ]);
-                    summary.annotations.clear();
-                    out.edges.push(summary);
-                } else if seen.insert(target.node.clone()) {
-                    let mut path = hidden.clone();
-                    path.push(target.node.clone());
-                    queue.push_back((target.node.clone(), path));
+                    continue;
+                }
+                if at == start || end == start || !covered.insert((start, end)) {
+                    continue;
+                }
+                let mut first = step;
+                let mut hidden = Vec::new();
+                let mut path = Vec::new();
+                let mut reversible = true;
+                let mut undirected = true;
+                loop {
+                    if !out.flows.is_empty() {
+                        path.push(first.edge.id.as_str());
+                    }
+                    reversible &= first.edge.kind.reversible();
+                    undirected &= first.edge.kind == EdgeKind::Undirected;
+                    if first.from == start {
+                        break;
+                    }
+                    let node = &scene.nodes[first.from];
+                    let title = crate::labels::node_title(node);
+                    hidden.push(if title.trim().is_empty() {
+                        node.id.clone()
+                    } else {
+                        title.replace('\n', " ")
+                    });
+                    first = previous[first.from].unwrap();
+                }
+                hidden.reverse();
+                let mut summary = step.edge.clone();
+                summary.id = format!("summary:{}->{}", first.source.node, step.target.node);
+                summary.source = first.source.clone();
+                summary.target = step.target.clone();
+                summary.kind = if reversible && covered.insert((end, start)) {
+                    if undirected {
+                        EdgeKind::Undirected
+                    } else {
+                        EdgeKind::Bidirectional
+                    }
+                } else {
+                    EdgeKind::Directed
+                };
+                summary.label = format!("via {}", hidden.join(" → "));
+                let port = |hop: Hop<'_>, end: &Endpoint| Value {
+                    text: crate::layout::port_key(hop.edge, end.node == hop.edge.source.node),
+                    ..Default::default()
+                };
+                summary.attrs = [
+                    ("source_port".into(), port(first, first.source)),
+                    ("target_port".into(), port(step, step.target)),
+                    (
+                        "style".into(),
+                        Value {
+                            text: "dashed".into(),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "summary".into(),
+                        Value {
+                            text: "true".into(),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect_tree();
+                summary.annotations.clear();
+                if hidden.len() > 3 {
+                    // The SVG title and description keep the entire path.
+                    summary.attrs.insert(
+                        "summary_caption".into(),
+                        Value {
+                            text: format!("via {} steps", hidden.len()),
+                            ..Default::default()
+                        },
+                    );
+                }
+                if !path.is_empty() {
+                    path.reverse();
+                    contracted.push((path, out.edges.len()));
+                }
+                out.edges.push(summary);
+            }
+        }
+        for i in queue.drain(..) {
+            previous[i] = None;
+        }
+    }
+    // Replace only the precise hidden subsequence. Another parallel
+    // connection with the same two ends need not belong to this flow.
+    if !contracted.is_empty() {
+        for (flow, original) in out.flows.iter_mut().zip(&scene.flows) {
+            flow.edges.clear();
+            let mut ids = original.edges.as_slice();
+            while let Some((first, rest)) = ids.split_first() {
+                if let Some((path, i)) = contracted.iter().find(|(path, i)| {
+                    ids.len() >= path.len()
+                        && (ids
+                            .iter()
+                            .take(path.len())
+                            .map(String::as_str)
+                            .eq(path.iter().copied())
+                            || (out.edges[*i].kind.reversible()
+                                && ids
+                                    .iter()
+                                    .take(path.len())
+                                    .map(String::as_str)
+                                    .eq(path.iter().rev().copied())))
+                }) {
+                    flow.edges.push(out.edges[*i].id.clone());
+                    ids = &ids[path.len()..];
+                } else {
+                    if out.edges.iter().any(|e| e.id == *first) {
+                        flow.edges.push(first.clone());
+                    }
+                    ids = rest;
                 }
             }
         }
     }
     out.reindex();
     out
-}
-fn is_coord_literal(expr: &str) -> bool {
-    let trimmed = expr.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let body = trimmed
-        .strip_suffix("px")
-        .or_else(|| trimmed.strip_suffix('g'))
-        .unwrap_or(trimmed);
-    body.parse::<f64>().is_ok_and(f64::is_finite)
-}
-
-fn pin_anchor_raw(expr: &str) -> Option<String> {
-    let e = expr.replace(' ', "");
-    if is_coord_literal(&e) {
-        return None;
-    }
-    let split = e
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| *c == '+' || *c == '-')
-        .map(|(i, _)| i);
-    let base = split.map_or(e.as_str(), |i| &e[..i]);
-    let raw = base
-        .rsplit_once('.')
-        .filter(|(_, a)| matches!(*a, "N" | "E" | "S" | "W" | "x" | "y"))
-        .map_or(base, |(id, _)| id);
-    (!raw.is_empty()).then(|| raw.to_string())
 }
 
 fn sanitize_pin_annotations(
@@ -254,31 +417,59 @@ fn sanitize_pin_annotations(
         if ann.name != "pin" {
             return true;
         }
-        if let Some(from) = ann.attrs.get("from")
-            && resolve_scoped_node(scene, scope, &from.text).is_none_or(|n| !keep.contains(&n.id))
-        {
-            ann.attrs.remove("from");
-        }
-        for axis in ["x", "y"] {
-            if let Some(val) = ann.attrs.get(axis)
-                && let Some(raw) = pin_anchor_raw(&val.text)
-                && resolve_scoped_node(scene, scope, &raw).is_none_or(|n| !keep.contains(&n.id))
-            {
-                ann.attrs.remove(axis);
+        let missing = |raw: &str| {
+            resolve_scoped_node(scene, scope, raw).is_none_or(|n| !keep.contains(&n.id))
+        };
+        let omit = ["from", "x", "y"].map(|key| {
+            let value = &ann.attrs.get(key)?.text;
+            if key == "from" {
+                missing(value)
+            } else {
+                pin_anchor_raw(value).is_some_and(|raw| missing(&raw))
             }
+            .then_some(key)
+        });
+        if omit.iter().any(Option::is_some) {
+            // Filter once when several anchors disappear with the same scope.
+            ann.attrs = std::mem::take(&mut ann.attrs)
+                .into_iter()
+                .filter(|(key, _)| !omit.contains(&Some(key.as_str())))
+                .collect_tree();
         }
         !ann.attrs.is_empty()
     });
 }
 
 pub(crate) fn filter_exact(scene: &SceneGraph, keep: &BTreeSet<String>) -> SceneGraph {
-    let mut out = scene.clone();
-    out.nodes.retain(|n| keep.contains(&n.id));
+    // A local edit may keep just a handful of nodes from a large scene.
+    // Copy survivors directly and rebuild the index once at the end.
+    let mut out = SceneGraph {
+        nodes: scene
+            .nodes
+            .iter()
+            .filter(|n| keep.contains(&n.id))
+            .cloned()
+            .collect(),
+        edges: scene
+            .edges
+            .iter()
+            .filter(|e| keep.contains(&e.source.node) && keep.contains(&e.target.node))
+            .cloned()
+            .collect(),
+        zones: scene.zones.clone(),
+        relations: scene.relations.clone(),
+        flows: scene.flows.clone(),
+        layout_rules: scene.layout_rules.clone(),
+        diagnostics: scene.diagnostics.clone(),
+        views: scene.views.clone(),
+        strata: scene.strata.clone(),
+        story: scene.story.clone(),
+        theme: scene.theme.clone(),
+        node_index: BTreeMap::new(),
+    };
     for n in &mut out.nodes {
         sanitize_pin_annotations(&mut n.annotations, n.parent.as_deref(), scene, keep);
     }
-    out.edges
-        .retain(|e| keep.contains(&e.source.node) && keep.contains(&e.target.node));
     for z in &mut out.zones {
         z.members.retain(|id| keep.contains(id));
     }
@@ -314,32 +505,12 @@ pub fn causal_cone(
     hops: usize,
     direction: Direction,
 ) -> BTreeSet<NodeId> {
-    let mut visited = BTreeSet::from([focus.into()]);
-    let mut queue = VecDeque::from([(focus.to_string(), 0)]);
-    while let Some((id, k)) = queue.pop_front() {
-        if k >= hops {
-            continue;
-        }
-        for e in &scene.edges {
-            let next = if e.source.node == id
-                && matches!(direction, Direction::Forward | Direction::Both)
-            {
-                Some(&e.target.node)
-            } else if e.target.node == id
-                && matches!(direction, Direction::Backward | Direction::Both)
-            {
-                Some(&e.source.node)
-            } else {
-                None
-            };
-            if let Some(n) = next
-                && visited.insert(n.clone())
-            {
-                queue.push_back((n.clone(), k + 1));
-            }
-        }
-    }
-    visited
+    reachable(
+        scene,
+        &adjacency(scene, direction),
+        std::iter::once(focus.into()).collect_tree(),
+        hops,
+    )
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LensKind {
@@ -487,7 +658,7 @@ pub fn attention(scene: &SceneGraph, focus: Option<&str>, hops: usize) -> BTreeM
                 },
             )
         })
-        .collect()
+        .collect_tree()
 }
 
 #[cfg(test)]

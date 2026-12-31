@@ -254,11 +254,18 @@ fn trust_scope_is_contiguous_across_owners_and_excludes_non_members() {
             })
             .count()
     };
-    assert_eq!(
-        count_crossings(d.layout.nodes["client"].center()) % 2,
-        0,
-        "external client must lie outside zone contour"
-    );
+    for id in ["client", "west.worker", "east.worker"] {
+        let r = d.layout.nodes[id];
+        assert_eq!(
+            count_crossings(r.center()) % 2,
+            0,
+            "{id} is outside the zone"
+        );
+        assert!(
+            poly.iter().all(|&p| !r.contains(p)),
+            "zone boundary touches {id}"
+        );
+    }
     for member in ["west.api", "east.api", "central.ledger", "central.keys"] {
         assert_eq!(
             count_crossings(d.layout.nodes[member].center()) % 2,

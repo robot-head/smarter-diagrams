@@ -82,6 +82,14 @@ pub fn lint(d: &Diagram) -> Vec<Finding> {
             }
         }
         for (other, other_pts) in &routes[i + 1..] {
+            if crate::routing::touching_elbows(pts, other_pts) {
+                out.push(finding(
+                    "touching-elbows",
+                    format!("{} and {} turn at the same point", r.edge, other.edge),
+                    Some(r.edge.clone()),
+                    None,
+                ));
+            }
             let count = pts
                 .windows(2)
                 .flat_map(|a| other_pts.windows(2).map(move |b| (a, b)))
@@ -98,9 +106,16 @@ pub fn lint(d: &Diagram) -> Vec<Finding> {
             let overlap: f64 = pts
                 .windows(2)
                 .flat_map(|a| {
-                    other_pts
-                        .windows(2)
-                        .map(move |b| crate::routing::collinear_overlap(a[0], a[1], b[0], b[1]))
+                    other_pts.windows(2).map(move |b| {
+                        crate::routing::unwanted_overlap(
+                            &d.scene,
+                            &d.layout,
+                            &r.edge,
+                            &other.edge,
+                            a,
+                            b,
+                        )
+                    })
                 })
                 .filter(|&len| len > 1e-6)
                 .sum();

@@ -1,12 +1,16 @@
 //! Deterministic staged layout, compound geometry, port assignment and mental-map metrics.
+use crate::collections::{CollectTree, StableSort};
 use crate::{
     Error,
     model::*,
+    ownership::Packing,
     solver::{self, Constraint, L1Term, Weights},
     topology::{FlowAxis, TopologyPlan},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod corridors;
+use corridors::Corridors;
 pub const GRID: f64 = 16.;
 pub(crate) fn is_class_shape(shape: &str) -> bool {
     matches!(shape, "class" | "uml_class")
@@ -116,7 +120,7 @@ pub(crate) fn container_header_rect_with_ports(
     if blocked.is_empty() {
         return Some(base);
     }
-    blocked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    blocked.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut cursor = min_x;
     for (lo, hi) in blocked {
         if cursor + base.w <= lo + 1e-6 {
@@ -304,7 +308,7 @@ impl Default for LayoutOptions {
             weights: Weights::default(),
             variant: None,
             polish_steps: 20,
-            shape_budget: 2048,
+            shape_budget: 4096,
             max_layer_width: 0,
             target_aspect_ratio: 1.6,
             explore_candidates: true,
@@ -317,6 +321,37 @@ pub struct PortPlacement {
     pub stub: Point,
     pub side: Side,
     pub key: String,
+}
+impl PortPlacement {
+    /// The painted tip may be inset on a curved or diagonal face. The
+    /// clearance stub always starts at the rectangular envelope.
+    pub(crate) fn at(
+        node: &Node,
+        r: Rect,
+        side: Side,
+        t: f64,
+        key: &str,
+        o: &LayoutOptions,
+    ) -> Self {
+        let wall = match side {
+            Side::N => Point::new(r.left() + t, r.top()),
+            Side::E => Point::new(r.right(), r.top() + t),
+            Side::S => Point::new(r.left() + t, r.bottom()),
+            Side::W => Point::new(r.left(), r.top() + t),
+        };
+        let shape = if node.container && !is_record_shape(&node.shape) {
+            "container"
+        } else {
+            &node.shape
+        };
+        let (nx, ny) = side.normal();
+        Self {
+            point: crate::shapes::attachment(shape, r, side, t),
+            stub: wall.offset(nx * o.stub, ny * o.stub),
+            side,
+            key: key.to_owned(),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Route {
@@ -446,6 +481,17 @@ fn parse_pin_locks(
     let mut has_pos_pin = false;
     for (i, list) in annotations.iter().enumerate() {
         for a in list.iter().filter(|a| a.name == "pin") {
+            if a.attrs.is_empty()
+                || a.attrs
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "grid" | "x" | "y" | "lock"))
+                || a.attrs.contains_key("grid")
+                    && (a.attrs.contains_key("x") || a.attrs.contains_key("y"))
+            {
+                return Err(Error::Layout(
+                    "use @pin with grid, individual axes, or a size lock".into(),
+                ));
+            }
             if a.attrs.contains_key("grid")
                 || a.attrs.contains_key("x")
                 || a.attrs.contains_key("y")
@@ -453,26 +499,31 @@ fn parse_pin_locks(
                 has_pos_pin = true;
             }
             if let Some(v) = a.attrs.get("lock") {
-                let parts: Vec<_> = v.text.trim_matches(['[', ']']).split(',').collect();
-                for p in parts {
-                    if let Some((key, value)) = p.split_once(':') {
-                        let size = number(value)
-                            .ok_or_else(|| Error::Layout("invalid size lock".into()))?
-                            * o.grid;
-                        if size <= 0. {
-                            return Err(Error::Layout("size locks must be positive".into()));
+                let invalid = || Error::Layout("expected size lock [w: …, h: …]".into());
+                let parts = v
+                    .text
+                    .trim()
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .ok_or_else(invalid)?;
+                for part in parts.trim_end().trim_end_matches(',').split(',') {
+                    let (key, raw) = part.split_once(':').ok_or_else(invalid)?;
+                    let size = number(raw).ok_or_else(invalid)? * o.grid;
+                    if !size.is_finite() || size <= 0. {
+                        return Err(Error::Layout(
+                            "size locks must be finite and positive".into(),
+                        ));
+                    }
+                    match key.trim() {
+                        "w" if !w_locked[i] => {
+                            w_locked[i] = true;
+                            locked_sizes[i].0 = Some(size);
                         }
-                        match key.trim() {
-                            "w" => {
-                                w_locked[i] = true;
-                                locked_sizes[i].0 = Some(size);
-                            }
-                            "h" => {
-                                h_locked[i] = true;
-                                locked_sizes[i].1 = Some(size);
-                            }
-                            _ => {}
+                        "h" if !h_locked[i] => {
+                            h_locked[i] = true;
+                            locked_sizes[i].1 = Some(size);
                         }
+                        _ => return Err(invalid()),
                     }
                 }
             }
@@ -486,6 +537,32 @@ fn parse_pin_locks(
     })
 }
 
+/// A circular marker has just one diameter. Preserve an explicit lock on
+/// either axis, and reject geometry that cannot satisfy both constraints.
+fn circle_diameter(
+    node: &Node,
+    w: f64,
+    h: f64,
+    w_locked: bool,
+    h_locked: bool,
+) -> Result<f64, Error> {
+    let d = match (w_locked, h_locked) {
+        (true, _) => w,
+        (false, true) => h,
+        _ => w.max(h),
+    };
+    if (w_locked && h_locked && (w - h).abs() > 1e-6)
+        || (!w_locked && w > d + 1e-6)
+        || (!h_locked && h > d + 1e-6)
+    {
+        return Err(Error::Layout(format!(
+            "incompatible diameter lock on {}",
+            node.id
+        )));
+    }
+    Ok(d)
+}
+
 fn compute_base_sizes(
     scene: &SceneGraph,
     locks: &PinLockInfo,
@@ -493,6 +570,20 @@ fn compute_base_sizes(
 ) -> Result<Vec<Point>, Error> {
     let n = scene.nodes.len();
     let mut sizes = Vec::with_capacity(n);
+    // Named ports are measured once from the node declaration. Anonymous
+    // side constraints belong to their individual endpoints, including
+    // both ends of a self-loop. Index these once for all four faces.
+    let mut anonymous = vec![Vec::new(); n];
+    for e in &scene.edges {
+        for ep in [&e.source, &e.target] {
+            if ep.port.is_none()
+                && ep.constraint.side().is_some()
+                && let Some(i) = scene.index(&ep.node)
+            {
+                anonymous[i].push(ep);
+            }
+        }
+    }
     for (i, node) in scene.nodes.iter().enumerate() {
         let (extra_fields, extra_methods) = class_extra_rows(node);
         let stereo_w = if is_class_shape(&node.shape) {
@@ -553,7 +644,7 @@ fn compute_base_sizes(
         let title = crate::labels::node_title(node);
         if let Some(code) = crate::highlight::measure(&node.label, &node.shape) {
             h = h.max(code.total_h);
-        } else if !title.is_empty() {
+        } else if !is_pseudostate && !title.is_empty() {
             h = h.max(title.split('\n').count() as f64 * 20. + 28.);
         }
         if is_class_shape(&node.shape) {
@@ -659,30 +750,27 @@ fn compute_base_sizes(
                     }
                 }
             }
-            for e in &scene.edges {
-                for ep in [&e.source, &e.target] {
-                    if ep.port.is_none() && ep.node == node.id && ep.constraint.side() == Some(side)
-                    {
-                        fixed_count += 1;
-                        match ep.constraint {
-                            PortConstraint::FixedPos { offset_grid, .. } => {
-                                let pos = if !horiz && is_record_shape(&node.shape) {
-                                    record_slot_offset(node, offset_grid, o.grid)
-                                } else {
-                                    offset_grid * o.grid
-                                };
-                                min = min.max(pos + o.corner);
-                            }
-                            PortConstraint::FixedRatio { ratio, .. } => {
-                                if ratio <= 0. || ratio >= 1. {
-                                    return Err(Error::Layout(
-                                        "ratio ports must lie strictly inside a side".into(),
-                                    ));
-                                }
-                                min = min.max(o.corner / ratio.min(1. - ratio));
-                            }
-                            _ => {}
+            for ep in &anonymous[i] {
+                if ep.constraint.side() == Some(side) {
+                    fixed_count += 1;
+                    match ep.constraint {
+                        PortConstraint::FixedPos { offset_grid, .. } => {
+                            let pos = if !horiz && is_record_shape(&node.shape) {
+                                record_slot_offset(node, offset_grid, o.grid)
+                            } else {
+                                offset_grid * o.grid
+                            };
+                            min = min.max(pos + o.corner);
                         }
+                        PortConstraint::FixedRatio { ratio, .. } => {
+                            if ratio <= 0. || ratio >= 1. {
+                                return Err(Error::Layout(
+                                    "ratio ports must lie strictly inside a side".into(),
+                                ));
+                            }
+                            min = min.max(o.corner / ratio.min(1. - ratio));
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -691,7 +779,7 @@ fn compute_base_sizes(
                     .max((fixed_count.saturating_sub(1)) as f64 * o.port_spacing + 2. * o.corner);
             }
             if named_ratios.len() >= 3 {
-                named_ratios.sort_by(|a, b| a.0.total_cmp(&b.0));
+                named_ratios.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
                 for pair in named_ratios.windows(2) {
                     let diff = pair[1].0 - pair[0].0;
                     if diff > 1e-6 {
@@ -710,6 +798,16 @@ fn compute_base_sizes(
         }
         if let Some(lh) = locks.locked_sizes[i].1 {
             h = lh;
+        }
+        if crate::shapes::circular(&node.shape) {
+            // With a single dimension locked the second dimension follows it.
+            if locks.w_locked[i] && !locks.h_locked[i] {
+                h = w;
+            } else if locks.h_locked[i] && !locks.w_locked[i] {
+                w = h;
+            }
+            w = circle_diameter(node, w, h, locks.w_locked[i], locks.h_locked[i])?;
+            h = w;
         }
         if !w.is_finite() || !h.is_finite() {
             return Err(Error::Layout("non-finite port perimeter dimensions".into()));
@@ -749,7 +847,7 @@ fn candidate_compatible_with_relations(scene: &SceneGraph, plan: &TopologyPlan) 
             let first_rank = plan.ranks[ids[0]];
             let same_rank = ids.iter().all(|&id| plan.ranks[id] == first_rank);
             let mut distinct_ranks: Vec<i32> = ids.iter().map(|&id| plan.ranks[id]).collect();
-            distinct_ranks.sort_unstable();
+            distinct_ranks.stable_sort_by(Ord::cmp);
             distinct_ranks.dedup();
             let all_distinct = distinct_ranks.len() == ids.len();
             match (rel.axis, plan.axis) {
@@ -764,24 +862,6 @@ fn candidate_compatible_with_relations(scene: &SceneGraph, plan: &TopologyPlan) 
     true
 }
 
-fn has_named_multiport(scene: &SceneGraph, node_idx: usize) -> bool {
-    if is_record_shape(&scene.nodes[node_idx].shape) {
-        return false;
-    }
-    let mut count = 0usize;
-    for e in &scene.edges {
-        if (scene.index(&e.source.node) == Some(node_idx) && e.source.port.is_some())
-            || (scene.index(&e.target.node) == Some(node_idx) && e.target.port.is_some())
-        {
-            count += 1;
-            if count >= 3 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn effective_ep_side(scene: &SceneGraph, ep: &Endpoint, node_idx: usize) -> Option<Side> {
     ep.constraint.side().or_else(|| {
         ep.port
@@ -791,208 +871,13 @@ fn effective_ep_side(scene: &SceneGraph, ep: &Endpoint, node_idx: usize) -> Opti
     })
 }
 
-fn is_wrong_way_side(self_r: Rect, peer_r: Rect, side: Side) -> bool {
+pub(crate) fn is_wrong_way_side(self_r: Rect, peer_r: Rect, side: Side) -> bool {
     match side {
         Side::E => peer_r.right() < self_r.left() - 8.0,
         Side::W => peer_r.left() > self_r.right() + 8.0,
         Side::S => peer_r.bottom() < self_r.top() - 8.0,
         Side::N => peer_r.top() > self_r.bottom() + 8.0,
     }
-}
-
-fn named_port_corridor_width(
-    scene: &SceneGraph,
-    edge: &Edge,
-    _a: usize,
-    _b: usize,
-    lanes: usize,
-    o: &LayoutOptions,
-) -> f64 {
-    let text = crate::labels::connection_text(scene, edge);
-    let edge_w = if text.trim().is_empty() {
-        0.
-    } else {
-        crate::labels::text_width(&text) + 16.
-    };
-    let lanes_w = (lanes + 1) as f64 * o.lane_spacing.max(12.);
-    (lanes_w + edge_w + 2. * o.stub + 2. * o.margin).min(220.)
-}
-
-fn has_labeled_parallel_bundle(scene: &SceneGraph) -> bool {
-    let mut pair_counts: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
-    for e in &scene.edges {
-        let (Some(a), Some(b)) = (scene.index(&e.source.node), scene.index(&e.target.node)) else {
-            continue;
-        };
-        if a == b {
-            continue;
-        }
-        let key = (a.min(b), a.max(b));
-        let entry = pair_counts.entry(key).or_insert((0, 0));
-        entry.0 += 1;
-        if !crate::labels::connection_text(scene, e).trim().is_empty() {
-            entry.1 += 1;
-        }
-    }
-    pair_counts
-        .values()
-        .any(|&(total, labeled)| total >= 2 && labeled >= 2)
-}
-
-fn fixed_pos_side(scene: &SceneGraph, ep: &Endpoint, idx: usize) -> Option<Side> {
-    let named = ep
-        .port
-        .as_ref()
-        .and_then(|p| scene.nodes[idx].ports.get(p))
-        .map(|p| &p.constraint);
-    [Some(&ep.constraint), named]
-        .into_iter()
-        .flatten()
-        .find_map(|c| match *c {
-            PortConstraint::FixedPos { side, .. } => Some(side),
-            _ => None,
-        })
-}
-
-/// Record-style node (e.g. a `sql_table`) whose single face carries at least
-/// four fixed-position slot edges.
-fn slot_face_node(scene: &SceneGraph, i: usize) -> bool {
-    let mut counts = [0usize; 4];
-    for e in &scene.edges {
-        for ep in [&e.source, &e.target] {
-            if scene.index(&ep.node) == Some(i)
-                && let Some(side) = fixed_pos_side(scene, ep, i)
-            {
-                counts[side_index(side)] += 1;
-            }
-        }
-    }
-    counts.iter().any(|&c| c >= 4)
-}
-
-/// E–W corridor reserved beside a slot face so every slot edge (plus its
-/// caption) fits inside the corridor instead of wrapping around the record.
-fn slot_face_corridor_width(scene: &SceneGraph, a: usize, b: usize, o: &LayoutOptions) -> f64 {
-    let slot = if slot_face_node(scene, b) { b } else { a };
-    let mut lanes = 0usize;
-    let mut max_label_w = 0f64;
-    for e in &scene.edges {
-        let (Some(sa), Some(sb)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-        else {
-            continue;
-        };
-        if sa == sb || (sa != slot && sb != slot) {
-            continue;
-        }
-        lanes += 1;
-        let text = crate::labels::connection_text(scene, e);
-        if !text.trim().is_empty() {
-            max_label_w = max_label_w.max(crate::labels::text_width(&text));
-        }
-    }
-    (lanes + 2) as f64 * o.lane_spacing.max(12.) + max_label_w.min(140.)
-}
-
-/// Corridor width needed by a labeled parallel bundle between `a` and `b`.
-/// `horizontal` selects the E–W corridor; endpoints fixed to the orthogonal
-/// faces (e.g. `reconciler.N -> apiserver.N`) use the perimeter instead and do
-/// not occupy that corridor.
-#[allow(clippy::too_many_arguments)]
-fn parallel_bundle_corridor_width(
-    scene: &SceneGraph,
-    ra: Rect,
-    rb: Rect,
-    a: usize,
-    b: usize,
-    left_is_a: bool,
-    horizontal: bool,
-    o: &LayoutOptions,
-) -> Option<f64> {
-    if a == b {
-        return None;
-    }
-    let mut pair_count = 0usize;
-    let mut widths = Vec::new();
-    for e in &scene.edges {
-        let (Some(sa), Some(sb)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-        else {
-            continue;
-        };
-        if !((sa == a && sb == b) || (sa == b && sb == a)) {
-            continue;
-        }
-        let (ep_a, ep_b) = if sa == a {
-            (&e.source, &e.target)
-        } else {
-            (&e.target, &e.source)
-        };
-        let side_a = effective_ep_side(scene, ep_a, a);
-        let side_b = effective_ep_side(scene, ep_b, b);
-        if horizontal {
-            let (side_left, side_right) = if left_is_a {
-                (side_a, side_b)
-            } else {
-                (side_b, side_a)
-            };
-            if matches!(side_left, Some(Side::N | Side::S | Side::W))
-                || matches!(side_right, Some(Side::N | Side::S | Side::E))
-            {
-                continue;
-            }
-        } else {
-            let (side_top, side_bot) = if ra.y <= rb.y {
-                (side_a, side_b)
-            } else {
-                (side_b, side_a)
-            };
-            if matches!(side_top, Some(Side::E | Side::W | Side::N))
-                || matches!(side_bot, Some(Side::E | Side::W | Side::S))
-            {
-                continue;
-            }
-        }
-        pair_count += 1;
-        let text = crate::labels::connection_text(scene, e);
-        if !text.trim().is_empty() {
-            widths.push(crate::labels::text_width(&text));
-        }
-    }
-    if pair_count < 2 || widths.len() < 2 {
-        return None;
-    }
-    widths.sort_by(|x, y| y.total_cmp(x));
-    let top2 = widths[0] + widths[1];
-    let (left_idx, rl, right_idx, rr) = if left_is_a {
-        (a, ra, b, rb)
-    } else {
-        (b, rb, a, ra)
-    };
-    let face_inset = |idx: usize, r: Rect, side: Side| -> f64 {
-        let corner = o.corner.min(r.h / 4.);
-        let max_half = (r.h * 0.5 - corner).max(0.);
-        let half_span =
-            ((pair_count.saturating_sub(1)) as f64 * 0.5 * o.port_spacing).min(max_half);
-        let mid = r.h * 0.5;
-        let att_top = crate::shapes::attachment(
-            &scene.nodes[idx].shape,
-            r,
-            side,
-            (mid - half_span).clamp(0., r.h),
-        );
-        let att_bot = crate::shapes::attachment(
-            &scene.nodes[idx].shape,
-            r,
-            side,
-            (mid + half_span).clamp(0., r.h),
-        );
-        match side {
-            Side::E => (r.right() - att_top.x).max(r.right() - att_bot.x).max(0.),
-            Side::W => (att_top.x - r.left()).max(att_bot.x - r.left()).max(0.),
-            _ => 0.,
-        }
-    };
-    let shape_side_inset = face_inset(left_idx, rl, Side::E) + face_inset(right_idx, rr, Side::W);
-    Some((top2 + 2. * o.stub + 2. * o.margin + 48. + shape_side_inset).min(320.))
 }
 
 fn guide_corridor_gaps(plan: &TopologyPlan, members: &[usize], step: f64) -> Vec<f64> {
@@ -1008,15 +893,15 @@ fn guide_corridor_gaps(plan: &TopologyPlan, members: &[usize], step: f64) -> Vec
         }
         let lo = plan.order[u].min(plan.order[v]) as f64;
         let hi = plan.order[u].max(plan.order[v]) as f64;
-        let count = plan
+        // Each long edge leaves one guide per intermediate rank. Query
+        // the open interval instead of rescanning all paths at each gap.
+        let first = plan
             .edge_guides
-            .values()
-            .filter(|pts| {
-                pts.iter()
-                    .any(|&(r, pos)| r == rank && pos > lo + 1e-6 && pos < hi - 1e-6)
-            })
-            .count();
-        gaps[k - 1] = count as f64 * step;
+            .partition_point(|g| g.rank < rank || (g.rank == rank && g.position <= lo + 1e-6));
+        let end = plan
+            .edge_guides
+            .partition_point(|g| g.rank < rank || (g.rank == rank && g.position < hi - 1e-6));
+        gaps[k - 1] = end.saturating_sub(first) as f64 * step;
     }
     gaps
 }
@@ -1024,6 +909,7 @@ fn guide_corridor_gaps(plan: &TopologyPlan, members: &[usize], step: f64) -> Vec
 #[allow(clippy::needless_range_loop)]
 fn build_plan_rects(
     scene: &SceneGraph,
+    corridors: &Corridors,
     base_sizes: &[Point],
     plan: &TopologyPlan,
     o: &LayoutOptions,
@@ -1042,10 +928,10 @@ fn build_plan_rects(
     match plan.axis {
         FlowAxis::QuadrantCross => {
             let mut cols: Vec<i32> = plan.ranks.clone();
-            cols.sort_unstable();
+            cols.stable_sort_by(Ord::cmp);
             cols.dedup();
             let mut rows: Vec<i32> = plan.order.clone();
-            rows.sort_unstable();
+            rows.stable_sort_by(Ord::cmp);
             rows.dedup();
             let mut col_w = vec![0f64; cols.len()];
             let mut row_h = vec![0f64; rows.len()];
@@ -1095,81 +981,74 @@ fn build_plan_rects(
             }
         }
         FlowAxis::LeftToRight => {
-            // Normalize fold columns: if higher fold_rows already share rank coordinates,
-            // treat plan.ranks directly as visual X column; otherwise snake-fold disjoint rows.
-            let mut row_bounds: BTreeMap<usize, (i32, i32)> = BTreeMap::new();
-            for i in 0..n {
-                let b = row_bounds
-                    .entry(plan.fold_row[i])
-                    .or_insert((i32::MAX, i32::MIN));
-                b.0 = b.0.min(plan.ranks[i]);
-                b.1 = b.1.max(plan.ranks[i]);
-            }
-            let overlapping_cols = row_bounds.len() <= 1 || {
-                let rows: Vec<_> = row_bounds.values().copied().collect();
-                rows.windows(2).any(|w| w[1].0 <= w[0].1)
-            };
-            let mut col_idx = vec![0i32; n];
-            if overlapping_cols {
-                col_idx.copy_from_slice(&plan.ranks);
-            } else {
-                let mut by_fold: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-                for i in 0..n {
-                    by_fold.entry(plan.fold_row[i]).or_default().push(i);
+            // Gather rows once, preserving explicit fold numbers even
+            // when they are sparse. Equal ranks share a visual column.
+            let mut ordered: Vec<usize> = (0..n).collect();
+            ordered.stable_sort_by_key(|&i| (plan.fold_row[i], plan.ranks[i]));
+            let mut folds: Vec<_> = ordered
+                .chunk_by_mut(|&a, &b| plan.fold_row[a] == plan.fold_row[b])
+                .collect();
+            let single_fold = folds.len() <= 1;
+            let overlap = single_fold
+                || folds
+                    .windows(2)
+                    .any(|r| plan.ranks[r[1][0]] <= plan.ranks[*r[0].last().unwrap()]);
+            let mut row = vec![0; n];
+            let mut col_idx = plan.ranks.clone();
+            for (ri, group) in folds.iter_mut().enumerate() {
+                if !overlap && plan.fold_row[group[0]] % 2 == 1 {
+                    group.reverse();
                 }
-                for (f, members) in by_fold {
-                    let mut ur: Vec<i32> = members.iter().map(|&i| plan.ranks[i]).collect();
-                    ur.sort_unstable();
-                    ur.dedup();
-                    let k = ur.len() as i32;
-                    for i in members {
-                        let p = ur.binary_search(&plan.ranks[i]).unwrap() as i32;
-                        col_idx[i] = if f % 2 == 1 { k - 1 - p } else { p };
+                let mut column = 0;
+                for (j, &i) in group.iter().enumerate() {
+                    row[i] = ri;
+                    if !overlap {
+                        if j > 0 && plan.ranks[i] != plan.ranks[group[j - 1]] {
+                            column += 1;
+                        }
+                        col_idx[i] = column;
                     }
                 }
             }
             let mut cols: Vec<i32> = col_idx.clone();
-            cols.sort_unstable();
+            cols.stable_sort_by(Ord::cmp);
             cols.dedup();
             let mut col_w = vec![0f64; cols.len()];
             for i in 0..n {
                 let ci = cols.binary_search(&col_idx[i]).unwrap();
                 col_w[ci] = col_w[ci].max(rects[i].w);
             }
-            let mut folds: Vec<usize> = plan.fold_row.clone();
-            folds.sort_unstable();
-            folds.dedup();
-            let single_fold = folds.len() <= 1;
             let row_cross_gap = if single_fold {
                 cross_gap.max(56. * spacing)
             } else {
                 cross_gap
             };
-            let named_port_corridors = (0..n).any(|i| has_named_multiport(scene, i));
-            let has_labeled_parallel = has_labeled_parallel_bundle(scene);
-            let mut corridor_edge_counts = vec![0usize; cols.len().saturating_sub(1)];
-            let mut adj_hop_counts = vec![0usize; cols.len().saturating_sub(1)];
-            for e in &scene.edges {
-                let (Some(a), Some(b)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-                else {
-                    continue;
-                };
-                if plan.fold_row[a] != plan.fold_row[b] || col_idx[a] == col_idx[b] {
-                    continue;
-                }
-                let ca = cols.binary_search(&col_idx[a]).unwrap();
-                let cb = cols.binary_search(&col_idx[b]).unwrap();
-                let (lo, hi) = (ca.min(cb), ca.max(cb));
-                for c in lo..hi {
-                    corridor_edge_counts[c] += 1;
-                }
-                if hi == lo + 1 {
-                    adj_hop_counts[lo] += 1;
+            let named_port_corridors = corridors.has_named;
+            let has_labeled_parallel = corridors.has_parallel;
+            let column: Vec<_> = col_idx
+                .iter()
+                .map(|c| cols.binary_search(c).unwrap())
+                .collect();
+            // Count also the long links spanning multiple gutters. Every
+            // adjacent hop is already included in this prefix sum.
+            let mut loads = vec![0_isize; cols.len()];
+            for link in &corridors.links {
+                let (a, b) = (link.a, link.b);
+                if row[a] == row[b] {
+                    let (ca, cb) = (column[a], column[b]);
+                    loads[ca.min(cb)] += 1;
+                    loads[ca.max(cb)] -= 1;
                 }
             }
-            let has_dense_corridor = adj_hop_counts.iter().any(|&c| c >= 6)
-                || corridor_edge_counts.iter().any(|&c| c >= 6);
+            for i in 1..loads.len() {
+                loads[i] += loads[i - 1];
+            }
+            let has_dense_corridor = loads.iter().any(|&count| count >= 6);
+            // A one-row flow needs a clear run on both sides of every numbered
+            // badge. A fixed center pitch can put it flush against a wide node.
+            let flow_row = single_fold && n == cols.len() && !scene.flows.is_empty();
             let is_default_lr = single_fold
+                && !flow_row
                 && plan.search_states == 0
                 && plan.side_hints.is_empty()
                 && plan.edge_guides.is_empty()
@@ -1188,101 +1067,57 @@ fn build_plan_rects(
             }
             let mut gap_after = vec![min_gap.max(72. * spacing); cols.len().saturating_sub(1)];
             if !single_fold
+                || flow_row
                 || spacing > 1.
                 || named_port_corridors
                 || has_labeled_parallel
                 || has_dense_corridor
             {
                 for (c, g) in gap_after.iter_mut().enumerate() {
-                    if corridor_edge_counts[c] >= 6 {
+                    if loads[c] >= 6 {
                         *g = g.max(
-                            ((corridor_edge_counts[c] + 2) as f64 * o.lane_spacing.max(13.))
-                                .min(240.)
-                                * spacing,
+                            ((loads[c] + 2) as f64 * o.lane_spacing.max(13.)).min(240.) * spacing,
                         );
                     }
                 }
-                for e in &scene.edges {
-                    let (Some(a), Some(b)) =
-                        (scene.index(&e.source.node), scene.index(&e.target.node))
-                    else {
-                        continue;
-                    };
-                    if plan.fold_row[a] != plan.fold_row[b] || col_idx[a] == col_idx[b] {
+                for link in &corridors.links {
+                    let (a, b) = (link.a, link.b);
+                    let (ca, cb) = (column[a], column[b]);
+                    if row[a] != row[b] || ca == cb {
                         continue;
                     }
-                    let ca = cols.binary_search(&col_idx[a]).unwrap();
-                    let cb = cols.binary_search(&col_idx[b]).unwrap();
                     let (lo, hi) = (ca.min(cb), ca.max(cb));
                     let span = (hi - lo) as f64;
-                    let text = crate::labels::connection_text(scene, e);
-                    if !text.trim().is_empty() {
-                        let is_diamond =
+                    if link.labeled {
+                        let diamond =
                             matches!(scene.nodes[a].shape.as_str(), "diamond" | "decision")
                                 || matches!(scene.nodes[b].shape.as_str(), "diamond" | "decision");
-                        let extra = if is_diamond { 32. } else { 0. };
-                        let lw =
-                            crate::labels::text_width(&text) + 2. * o.stub + 2. * o.margin + extra;
-                        let is_parallel = scene
-                            .edges
-                            .iter()
-                            .filter(|other| {
-                                let (Some(oa), Some(ob)) = (
-                                    scene.index(&other.source.node),
-                                    scene.index(&other.target.node),
-                                ) else {
-                                    return false;
-                                };
-                                (oa == a && ob == b) || (oa == b && ob == a)
-                            })
-                            .count()
-                            >= 2;
-                        for (ci, g) in gap_after[lo..hi].iter_mut().enumerate() {
-                            let c = lo + ci;
-                            let cap = if is_diamond && !is_parallel && corridor_edge_counts[c] <= 2
-                            {
-                                144.
-                            } else {
-                                180.
-                            };
-                            let per_hop = (lw.min(cap) / span).max(min_gap);
-                            *g = g.max(per_hop * spacing);
+                        let extra = if diamond { 32. } else { 0. };
+                        let lw = link.size.x + 2. * o.stub + 2. * o.margin + extra;
+                        let narrow = diamond && !corridors.parallel(a, b);
+                        for c in lo..hi {
+                            let cap = if narrow && loads[c] <= 2 { 144. } else { 180. };
+                            let width = if flow_row { lw } else { lw.min(cap) };
+                            gap_after[c] = gap_after[c].max((width / span).max(min_gap) * spacing);
                         }
                     }
-                    if named_port_corridors
-                        && (has_named_multiport(scene, a) || has_named_multiport(scene, b))
-                    {
-                        let lanes = corridor_edge_counts[lo..hi]
-                            .iter()
-                            .copied()
-                            .max()
-                            .unwrap_or(1);
-                        let corridor_w = named_port_corridor_width(scene, e, a, b, lanes, o) / span;
+                    if corridors.named_pair(a, b) {
+                        let lanes = loads[lo..hi].iter().copied().max().unwrap_or(1) as usize;
+                        let corridor_w = link.named_width(lanes, o) / span;
                         for g in &mut gap_after[lo..hi] {
                             *g = g.max(corridor_w * spacing);
                         }
                     }
-                    if hi == lo + 1 && (slot_face_node(scene, a) || slot_face_node(scene, b)) {
-                        let slot_w = slot_face_corridor_width(scene, a, b, o);
-                        for g in &mut gap_after[lo..hi] {
-                            *g = g.max(slot_w * spacing);
+                    if hi == lo + 1 {
+                        let (left, right) = if ca < cb { (a, b) } else { (b, a) };
+                        if let Some(width) = corridors.slot_width(a, b) {
+                            gap_after[lo] = gap_after[lo].max(width * spacing);
                         }
-                    }
-                    if hi == lo + 1
-                        && let Some(par_w) = parallel_bundle_corridor_width(
-                            scene,
-                            rects[a],
-                            rects[b],
-                            a,
-                            b,
-                            ca < cb,
-                            true,
-                            o,
-                        )
-                    {
-                        let per_hop = (par_w / span).max(min_gap);
-                        for g in &mut gap_after[lo..hi] {
-                            *g = g.max(per_hop * spacing);
+                        if link.bundle_start
+                            && let Some(width) =
+                                corridors.parallel_width(scene, &rects, left, right, o)
+                        {
+                            gap_after[lo] = gap_after[lo].max(width.max(min_gap) * spacing);
                         }
                     }
                 }
@@ -1297,52 +1132,64 @@ fn build_plan_rects(
                 };
                 col_x[c] = col_x[c - 1] + step;
             }
-            let mut by_fold_col: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-            for i in 0..n {
-                let ci = cols.binary_search(&col_idx[i]).unwrap();
-                by_fold_col
-                    .entry((plan.fold_row[i], ci))
-                    .or_default()
-                    .push(i);
+            // Reserve clearance for transitions between neighboring
+            // folds. Each destination only needs to inspect its own
+            // incoming spans when advancing the row skyline.
+            let mut spans = vec![Vec::new(); n];
+            let mut parallel = vec![false; folds.len()];
+            let mut caption = vec![false; folds.len()];
+            let mut pairs = BTreeSet::new();
+            if !single_fold {
+                for link in &corridors.links {
+                    let (a, b) = (link.a, link.b);
+                    if row[a].abs_diff(row[b]) != 1 {
+                        continue;
+                    }
+                    let lower = if row[a] > row[b] { a } else { b };
+                    let fi = row[lower];
+                    parallel[fi] |= !pairs.insert((a.min(b), a.max(b)));
+                    caption[fi] |= link.labeled;
+                    let (ca, cb) = (column[a], column[b]);
+                    spans[lower].push((ca.min(cb), ca.max(cb)));
+                }
+            }
+            // Each one-elbow branch uses space in two columns. Reserve
+            // its horizontal run in the column of the split or merge too,
+            // even when the following row has only one node.
+            let mut wings = vec![Vec::new(); n];
+            for (e, hint) in scene.edges.iter().zip(&plan.side_hints) {
+                let (anchor, arm) = match hint {
+                    Some((Side::S, Side::W | Side::E)) => (&e.source, &e.target),
+                    Some((Side::E | Side::W, Side::S)) => (&e.target, &e.source),
+                    _ => continue,
+                };
+                if let (Some(a), Some(b)) = (scene.index(&anchor.node), scene.index(&arm.node))
+                    && plan.fold_row[a] == plan.fold_row[b]
+                {
+                    wings[b].push(column[a]);
+                }
             }
             let mut fold_cursor_y = 0f64;
             let mut prev_fold_center_y = 0f64;
             let mut col_bottom = vec![f64::NEG_INFINITY; cols.len()];
-            for (fi, &f) in folds.iter().enumerate() {
+            for (fi, fold) in folds.into_iter().enumerate() {
                 let mut col_max_half_up = 0f64;
                 let mut col_max_half_down = 0f64;
                 let mut fold_rel_y = Vec::new();
-                let row_cells: Vec<(usize, Vec<usize>)> = by_fold_col
-                    .iter()
-                    .filter(|((ff, _), _)| *ff == f)
-                    .map(|((_, c), v)| (*c, v.clone()))
-                    .collect();
-                let has_single = row_cells.iter().any(|(_, m)| m.len() == 1);
-                let max_single_half_h = row_cells
-                    .iter()
-                    .filter(|(_, m)| m.len() == 1)
-                    .map(|(_, m)| (rects[m[0]].h + top_extra(&scene.nodes[m[0]])) * 0.5)
-                    .fold(0.0f64, f64::max);
-                let is_south_wing = |s1: usize| -> bool {
-                    scene.edges.iter().enumerate().any(|(ei, e)| {
-                        let Some(h) = plan.side_hints.get(ei).copied().flatten() else {
-                            return false;
-                        };
-                        let (Some(a), Some(b)) =
-                            (scene.index(&e.source.node), scene.index(&e.target.node))
-                        else {
-                            return false;
-                        };
-                        plan.fold_row[a] == f
-                            && plan.fold_row[b] == f
-                            && ((b == s1 && matches!(h, (Side::S, Side::W | Side::E)))
-                                || (a == s1 && matches!(h, (Side::E | Side::W, Side::S))))
-                    })
-                };
-                for (_, mut members) in row_cells {
-                    members.sort_by_key(|&i| (plan.order[i], i));
-                    let extra_gaps = guide_corridor_gaps(plan, &members, 24. * spacing);
-                    if has_single && members.len() == 2 && is_south_wing(members[1]) {
+                // Within this fold, visit each occupied cell in visual
+                // order and its members in the same stable stacking order.
+                fold.stable_sort_by_key(|&i| (col_idx[i], plan.order[i], i));
+                let cells = || fold.chunk_by(|&i, &j| col_idx[i] == col_idx[j]);
+                let max_single_half_h = cells()
+                    .filter(|m| m.len() == 1)
+                    .map(|m| (rects[m[0]].h + top_extra(&scene.nodes[m[0]])) * 0.5)
+                    .reduce(f64::max);
+                for members in cells() {
+                    let extra_gaps = guide_corridor_gaps(plan, members, 24. * spacing);
+                    if let Some(max_single_half_h) = max_single_half_h
+                        && members.len() == 2
+                        && !wings[members[1]].is_empty()
+                    {
                         let i0 = members[0];
                         let i1 = members[1];
                         let extra0 = top_extra(&scene.nodes[i0]);
@@ -1366,7 +1213,7 @@ fn build_plan_rects(
                             + (members.len().saturating_sub(1)) as f64 * row_cross_gap
                             + extra_gaps.iter().sum::<f64>();
                         let mut cursor = -total * 0.5;
-                        for (idx, i) in members.into_iter().enumerate() {
+                        for (idx, &i) in members.iter().enumerate() {
                             let extra = top_extra(&scene.nodes[i]);
                             let y = cursor + extra + rects[i].h * 0.5;
                             col_max_half_up = col_max_half_up.max(-(y - extra - rects[i].h * 0.5));
@@ -1379,31 +1226,8 @@ fn build_plan_rects(
                 }
                 let mut row_center_y = 0f64;
                 if fi > 0 {
-                    let prev_f = folds[fi - 1];
-                    let mut cross_pair_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-                    let mut has_cross_fold_caption = false;
-                    let mut cross_col_spans: Vec<(usize, usize, usize)> = Vec::new();
-                    for e in &scene.edges {
-                        let (Some(a), Some(b)) =
-                            (scene.index(&e.source.node), scene.index(&e.target.node))
-                        else {
-                            continue;
-                        };
-                        let crosses = (plan.fold_row[a] == prev_f && plan.fold_row[b] == f)
-                            || (plan.fold_row[b] == prev_f && plan.fold_row[a] == f);
-                        if crosses {
-                            *cross_pair_counts.entry((a.min(b), a.max(b))).or_default() += 1;
-                            if !crate::labels::connection_text(scene, e).trim().is_empty() {
-                                has_cross_fold_caption = true;
-                            }
-                            let ca = cols.binary_search(&col_idx[a]).unwrap();
-                            let cb = cols.binary_search(&col_idx[b]).unwrap();
-                            let dst = if plan.fold_row[a] == f { a } else { b };
-                            cross_col_spans.push((dst, ca.min(cb), ca.max(cb)));
-                        }
-                    }
-                    let has_cross_fold_parallel =
-                        cross_pair_counts.values().any(|&count| count >= 2);
+                    let has_cross_fold_caption = caption[fi];
+                    let has_cross_fold_parallel = parallel[fi];
                     let fold_gap = if has_cross_fold_parallel {
                         let extra_caption_gap = if has_cross_fold_caption { 28. } else { 0. };
                         (2. * o.stub + 2. * o.margin + 48.).max(96.) + extra_caption_gap
@@ -1423,13 +1247,11 @@ fn build_plan_rects(
                                 skyline_y =
                                     skyline_y.max(col_bottom[ci] + fold_gap * spacing - rel_top);
                             }
-                            for &(dst, c_lo, c_hi) in &cross_col_spans {
-                                if dst == i {
-                                    for &cb in &col_bottom[c_lo..=c_hi] {
-                                        if cb.is_finite() {
-                                            skyline_y =
-                                                skyline_y.max(cb + fold_gap * spacing - rel_top);
-                                        }
+                            for &(c_lo, c_hi) in &spans[i] {
+                                for &cb in &col_bottom[c_lo..=c_hi] {
+                                    if cb.is_finite() {
+                                        skyline_y =
+                                            skyline_y.max(cb + fold_gap * spacing - rel_top);
                                     }
                                 }
                             }
@@ -1446,6 +1268,11 @@ fn build_plan_rects(
                     rects[i].x = col_x[ci];
                     rects[i].y = row_center_y + ry;
                     col_bottom[ci] = col_bottom[ci].max(rects[i].bottom());
+                    for &col in &wings[i] {
+                        // The next row adds clearance for two stubs, but
+                        // there is no terminal at the return elbow itself.
+                        col_bottom[col] = col_bottom[col].max(rects[i].y - 2. * o.stub * spacing);
+                    }
                 }
                 prev_fold_center_y = row_center_y;
                 fold_cursor_y = fold_cursor_y.max(row_center_y + col_max_half_down);
@@ -1453,7 +1280,7 @@ fn build_plan_rects(
         }
         FlowAxis::TopToBottom => {
             let mut rows: Vec<i32> = plan.ranks.clone();
-            rows.sort_unstable();
+            rows.stable_sort_by(Ord::cmp);
             rows.dedup();
             let mut row_h = vec![0f64; rows.len()];
             for i in 0..n {
@@ -1461,21 +1288,17 @@ fn build_plan_rects(
                 row_h[ri] = row_h[ri].max(rects[i].h + top_extra(&scene.nodes[i]));
             }
             let mut gap_after = vec![min_gap.max(64. * spacing); rows.len().saturating_sub(1)];
-            for e in &scene.edges {
-                let (Some(a), Some(b)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-                else {
-                    continue;
-                };
+            for link in &corridors.links {
+                let (a, b) = (link.a, link.b);
                 if plan.ranks[a] == plan.ranks[b] {
                     continue;
                 }
                 let ra = rows.binary_search(&plan.ranks[a]).unwrap();
                 let rb = rows.binary_search(&plan.ranks[b]).unwrap();
                 let (lo, hi) = (ra.min(rb), ra.max(rb));
-                let text = crate::labels::connection_text(scene, e);
-                if !text.trim().is_empty() {
-                    let lh = (crate::labels::text_height(&text) + 2. * o.stub - 4.)
-                        .max(2. * o.stub + 2. * o.margin + 24.);
+                if link.labeled {
+                    let lh =
+                        (link.size.y + 2. * o.stub - 4.).max(2. * o.stub + 2. * o.margin + 24.);
                     let per_hop = lh.max(min_gap) * spacing;
                     for g in &mut gap_after[lo..hi] {
                         *g = g.max(per_hop);
@@ -1490,13 +1313,13 @@ fn build_plan_rects(
                     cur_y += row_h[r] + gap_after[r];
                 }
             }
-            let mut by_row: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            let mut by_row = vec![Vec::new(); rows.len()];
             for i in 0..n {
                 let ri = rows.binary_search(&plan.ranks[i]).unwrap();
-                by_row.entry(ri).or_default().push(i);
+                by_row[ri].push(i);
             }
-            for (ri, mut members) in by_row {
-                members.sort_by_key(|&i| (plan.order[i], i));
+            for (ri, mut members) in by_row.into_iter().enumerate() {
+                members.stable_sort_by_key(|&i| (plan.order[i], i));
                 let x_gap = 48. * spacing;
                 let extra_gaps = guide_corridor_gaps(plan, &members, 24. * spacing);
                 let total: f64 = members.iter().map(|&i| rects[i].w).sum::<f64>()
@@ -1557,7 +1380,7 @@ fn scanline_overlapping_pairs(rects: &[Rect], nodes: &[usize]) -> Vec<(usize, us
         return Vec::new();
     }
     let mut x_order: Vec<usize> = nodes.to_vec();
-    x_order.sort_by(|&a, &b| rects[a].left().total_cmp(&rects[b].left()).then(a.cmp(&b)));
+    x_order.stable_sort_by(|&a, &b| rects[a].left().total_cmp(&rects[b].left()).then(a.cmp(&b)));
     let eff_left: Vec<f64> = x_order.iter().map(|&i| rects[i].left()).collect();
     let eff_right: Vec<f64> = x_order.iter().map(|&i| rects[i].right()).collect();
     #[derive(Clone, Copy)]
@@ -1579,7 +1402,7 @@ fn scanline_overlapping_pairs(rects: &[Rect], nodes: &[usize]) -> Vec<(usize, us
             rank,
         });
     }
-    events.sort_by(|a, b| {
+    events.stable_sort_by(|a, b| {
         a.y.total_cmp(&b.y)
             .then_with(|| a.is_open.cmp(&b.is_open))
             .then_with(|| a.rank.cmp(&b.rank))
@@ -1612,12 +1435,13 @@ fn scanline_overlapping_pairs(rects: &[Rect], nodes: &[usize]) -> Vec<(usize, us
             seg_update(&mut seg, cap, ev.rank, f64::NEG_INFINITY);
         }
     }
-    pairs.sort_unstable();
+    pairs.stable_sort_by(Ord::cmp);
     pairs.dedup();
     pairs
 }
 
 struct Stage1bEnv<'a> {
+    corridors: &'a Corridors<'a>,
     scene: &'a SceneGraph,
     o: &'a LayoutOptions,
     spacing: f64,
@@ -1631,115 +1455,6 @@ struct Stage1bEnv<'a> {
     stub_sides: &'a [[bool; 4]],
     ancestry: &'a [BTreeSet<String>],
     postorder: &'a [usize],
-}
-
-fn solve_incremental_partitioned(
-    desired: &[f64],
-    weights: &[f64],
-    constraints: &[Constraint],
-    prev_vals: &[Option<f64>],
-    is_elastic_wall: &[bool],
-    flip_penalty: f64,
-) -> Result<Vec<f64>, Error> {
-    let n = desired.len();
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    let mut parent: Vec<usize> = (0..n).collect();
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
-    fn unite(p: &mut [usize], a: usize, b: usize) {
-        let ra = find(p, a);
-        let rb = find(p, b);
-        if ra != rb {
-            p[rb] = ra;
-        }
-    }
-    for c in constraints {
-        if let Some(&(first, _)) = c.coefficients.first() {
-            for &(other, _) in &c.coefficients[1..] {
-                unite(&mut parent, first, other);
-            }
-        }
-    }
-    let mut comp_vars: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..n {
-        let r = find(&mut parent, i);
-        comp_vars.entry(r).or_default().push(i);
-    }
-    let mut comp_cs: BTreeMap<usize, Vec<&Constraint>> = BTreeMap::new();
-    for c in constraints {
-        if let Some(&(first, _)) = c.coefficients.first() {
-            let r = find(&mut parent, first);
-            comp_cs.entry(r).or_default().push(c);
-        }
-    }
-    let mut out = vec![0.; n];
-    for (root, vars) in comp_vars {
-        let cs = comp_cs.get(&root).map(Vec::as_slice).unwrap_or(&[]);
-        let unchanged_vars = vars
-            .iter()
-            .all(|&v| prev_vals[v].is_some_and(|pv| (desired[v] - pv).abs() < 1e-9));
-        let all_feasible = unchanged_vars
-            && cs.iter().all(|c| {
-                let lhs: f64 = c
-                    .coefficients
-                    .iter()
-                    .map(|&(v, a)| a * prev_vals[v].unwrap())
-                    .sum();
-                if c.equality {
-                    (lhs - c.rhs).abs() <= 1e-6
-                } else {
-                    lhs >= c.rhs - 1e-6
-                }
-            });
-        if all_feasible {
-            for &v in &vars {
-                out[v] = prev_vals[v].unwrap();
-            }
-            continue;
-        }
-        let mut local_idx = vec![usize::MAX; n];
-        for (k, &v) in vars.iter().enumerate() {
-            local_idx[v] = k;
-        }
-        let comp_d: Vec<f64> = vars.iter().map(|&v| desired[v]).collect();
-        let comp_w: Vec<f64> = vars.iter().map(|&v| weights[v]).collect();
-        let comp_prev: Vec<Option<f64>> = vars
-            .iter()
-            .map(|&v| {
-                if is_elastic_wall[v] {
-                    None
-                } else {
-                    prev_vals[v]
-                }
-            })
-            .collect();
-        let local_cs: Vec<Constraint> = cs
-            .iter()
-            .map(|c| Constraint {
-                coefficients: c
-                    .coefficients
-                    .iter()
-                    .map(|&(v, a)| (local_idx[v], a))
-                    .collect(),
-                rhs: c.rhs,
-                equality: c.equality,
-            })
-            .collect();
-        let solved = solver::project_stable(&comp_d, &comp_w, &local_cs, &comp_prev, flip_penalty)
-            .or_else(|_| solver::project_stable(&comp_d, &comp_w, &local_cs, &comp_prev, 0.))
-            .or_else(|_| solver::project(&comp_d, &comp_w, &local_cs))?;
-        for (k, &v) in vars.iter().enumerate() {
-            out[v] = solved[k];
-        }
-    }
-    Ok(out)
 }
 
 fn endpoint_axis_expr(
@@ -1768,7 +1483,13 @@ fn endpoint_axis_expr(
             side: cs,
             offset_grid,
         } if cs == side => {
-            let offset = offset_grid * env.o.grid;
+            // The row index on an east or west face starts below the
+            // class header. Project the same point that assign_ports paints.
+            let offset = if is_x {
+                offset_grid * env.o.grid
+            } else {
+                record_slot_offset(&env.scene.nodes[node_idx], offset_grid, env.o.grid)
+            };
             match var {
                 AxisVar::Leaf(v) => (vec![(v, 1.)], -dim * 0.5 + offset),
                 AxisVar::Walls { lo, .. } => (vec![(lo, 1.)], offset),
@@ -1787,6 +1508,7 @@ fn solve_stage1b(
     env: &Stage1bEnv,
     rects: &mut [Rect],
     min_spans: &[(f64, f64)],
+    free_gap: f64,
 ) -> Result<(), Error> {
     let n = env.scene.nodes.len();
     if n == 0 {
@@ -2199,7 +1921,7 @@ fn solve_stage1b(
         }
     }
 
-    if env.previous.is_none() {
+    if env.previous.is_none() && env.corridors.has_parallel {
         let has_locked_w_ancestor = |mut idx: usize| -> bool {
             while let Some(parent_id) = env.scene.nodes[idx].parent.as_deref() {
                 let Some(pi) = env.scene.index(parent_id) else {
@@ -2228,18 +1950,9 @@ fn solve_stage1b(
                 }
             }
         }
-        let mut checked_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
-        for e in &env.scene.edges {
-            let (Some(a), Some(b)) = (
-                env.scene.index(&e.source.node),
-                env.scene.index(&e.target.node),
-            ) else {
-                continue;
-            };
-            if a == b
-                || x_locked_pairs.contains(&(a.min(b), a.max(b)))
-                || !checked_pairs.insert((a.min(b), a.max(b)))
-            {
+        for link in &env.corridors.links {
+            let (a, b) = (link.a, link.b);
+            if !link.bundle_start || x_locked_pairs.contains(&(a.min(b), a.max(b))) {
                 continue;
             }
             let same_row = (rects[a].y - rects[b].y).abs() <= (rects[a].h + rects[b].h) * 0.5 + 32.;
@@ -2260,16 +1973,10 @@ fn solve_stage1b(
             } else {
                 (b, a)
             };
-            if let Some(req_gap) = parallel_bundle_corridor_width(
-                env.scene,
-                rects[left],
-                rects[right],
-                left,
-                right,
-                true,
-                true,
-                env.o,
-            ) {
+            if let Some(req_gap) = env
+                .corridors
+                .parallel_width(env.scene, rects, left, right, env.o)
+            {
                 let scaled_gap = req_gap * env.spacing;
                 let (rx, rc) = x_vars[right].min_edge_terms(rects[right].w * 0.5);
                 let (lx, lc) = x_vars[left].max_edge_terms(rects[left].w * 0.5);
@@ -2282,40 +1989,6 @@ fn solve_stage1b(
 
     // Build gentle L1 transverse alignment terms for unpinned/slot-anchored fresh layouts,
     // without collapsing rank spacing or multi-neighbor hubs.
-    let sides: BTreeMap<_, _> = env
-        .requests
-        .iter()
-        .cloned()
-        .map(|p| (p.key, p.side))
-        .collect();
-    let mut node_deg = vec![0usize; n];
-    let mut anchored_face_counts: BTreeMap<(usize, Side), usize> = BTreeMap::new();
-    for e in &env.scene.edges {
-        if let (Some(a), Some(b)) = (
-            env.scene.index(&e.source.node),
-            env.scene.index(&e.target.node),
-        ) && a != b
-        {
-            node_deg[a] += 1;
-            node_deg[b] += 1;
-            if matches!(
-                e.source.constraint,
-                PortConstraint::FixedPos { .. } | PortConstraint::FixedRatio { .. }
-            ) {
-                *anchored_face_counts
-                    .entry((a, sides[&port_key(e, true)]))
-                    .or_default() += 1;
-            }
-            if matches!(
-                e.target.constraint,
-                PortConstraint::FixedPos { .. } | PortConstraint::FixedRatio { .. }
-            ) {
-                *anchored_face_counts
-                    .entry((b, sides[&port_key(e, false)]))
-                    .or_default() += 1;
-            }
-        }
-    }
     let pin_fixed_x: Vec<bool> = (0..n)
         .map(|i| {
             env.pins[i].0.is_some()
@@ -2332,12 +2005,43 @@ fn solve_stage1b(
         .collect();
     let mut l1_x = Vec::new();
     let mut l1_y = Vec::new();
-    let mut face_peers_map: BTreeMap<(usize, Side), Vec<usize>> = BTreeMap::new();
+    // Node indices are dense and every node has four faces. Direct indexing
+    // also keeps the N, E, S, W iteration order when two faces share a hub.
+    let mut face_peers: Vec<Vec<usize>> = Vec::new();
     let mut aligned_bundles: BTreeSet<(usize, usize)> = BTreeSet::new();
     if env.previous.is_none() {
-        let mut side_counts: BTreeMap<(usize, Side), usize> = BTreeMap::new();
+        // Resolve shared named ports once. Bundle multiplicities include both
+        // directions, while one-to-one alignment uses directed degrees.
+        let by_key = port_indices(env.requests);
+        let mut endpoints = Vec::with_capacity(env.scene.edges.len());
+        let mut incoming = vec![0usize; n];
+        let mut outgoing = vec![0usize; n];
+        let mut degree = vec![0usize; n];
+        let mut anchored = vec![[0_usize; 4]; n];
+        for e in &env.scene.edges {
+            let src = &env.requests[by_key[port_key(e, true).as_str()]];
+            let dst = &env.requests[by_key[port_key(e, false).as_str()]];
+            let (a, b) = (src.node, dst.node);
+            endpoints.push((a, b, src.side, dst.side));
+            outgoing[a] += 1;
+            incoming[b] += 1;
+            if a != b {
+                degree[a] += 1;
+                degree[b] += 1;
+                for (p, ep) in [(src, &e.source), (dst, &e.target)] {
+                    if matches!(
+                        ep.constraint,
+                        PortConstraint::FixedPos { .. } | PortConstraint::FixedRatio { .. }
+                    ) {
+                        anchored[p.node][side_index(p.side)] += 1;
+                    }
+                }
+            }
+        }
+        face_peers.resize_with(4 * n, Vec::new);
+        let mut side_counts = vec![[0_usize; 4]; n];
         for req in env.requests {
-            *side_counts.entry((req.node, req.side)).or_default() += 1;
+            side_counts[req.node][side_index(req.side)] += 1;
         }
         let push_diff = |out: &mut Vec<L1Term>,
                          ta: &[(usize, f64)],
@@ -2368,17 +2072,17 @@ fn solve_stage1b(
         };
 
         for (edge_idx, e) in env.scene.edges.iter().enumerate() {
-            let (a, b) = (
-                env.scene.index(&e.source.node).unwrap(),
-                env.scene.index(&e.target.node).unwrap(),
-            );
+            let (a, b, sa, sb) = endpoints[edge_idx];
             if a == b {
                 continue;
             }
-            let sa = sides[&port_key(e, true)];
-            let sb = sides[&port_key(e, false)];
-            face_peers_map.entry((a, sa)).or_default().push(b);
-            face_peers_map.entry((b, sb)).or_default().push(a);
+            // A return on two equal faces folds back beside its peers.
+            // Centering the hub on their median would place it directly
+            // on the middle peer when there are an odd number of them.
+            if sa != sb {
+                face_peers[4 * a + side_index(sa)].push(b);
+                face_peers[4 * b + side_index(sb)].push(a);
+            }
 
             let src_anchor = matches!(
                 e.source.constraint,
@@ -2389,9 +2093,8 @@ fn solve_stage1b(
                 PortConstraint::FixedPos { .. } | PortConstraint::FixedRatio { .. }
             );
             let has_anchor = src_anchor || dst_anchor;
-            let dense_anchored_face = (src_anchor
-                && anchored_face_counts.get(&(a, sa)).copied().unwrap_or(0) > 2)
-                || (dst_anchor && anchored_face_counts.get(&(b, sb)).copied().unwrap_or(0) > 2);
+            let dense_anchored_face = (src_anchor && anchored[a][side_index(sa)] > 2)
+                || (dst_anchor && anchored[b][side_index(sb)] > 2);
             let hinted_facing = matches!(
                 env.plan_hints.get(edge_idx).and_then(|h| *h),
                 Some((h_sa, h_sb))
@@ -2404,14 +2107,14 @@ fn solve_stage1b(
                                 | (Side::E, Side::W)
                                 | (Side::W, Side::E)
                         )
-                        && side_counts.get(&(a, sa)).copied().unwrap_or(0) == 1
-                        && side_counts.get(&(b, sb)).copied().unwrap_or(0) == 1
+                        && side_counts[a][side_index(sa)] == 1
+                        && side_counts[b][side_index(sb)] == 1
             );
             let ortho_w = if has_anchor && !dense_anchored_face {
                 env.o.weights.length.max(1.5) * 4.0
             } else if hinted_facing && !dense_anchored_face {
                 env.o.weights.length.max(1.5) * 2.0
-            } else if !has_anchor && node_deg[a] <= 2 && node_deg[b] <= 2 && n <= 10 {
+            } else if !has_anchor && degree[a] <= 2 && degree[b] <= 2 && n <= 10 {
                 0.02
             } else {
                 0.
@@ -2460,11 +2163,7 @@ fn solve_stage1b(
 
         // Preserve tangential straightening on 1-to-1 / parallel bundles,
         // and center 1-to-many (deg >= 3) fan hubs on the median of their leaves.
-        for e in &env.scene.edges {
-            let (a, b) = (
-                env.scene.index(&e.source.node).unwrap(),
-                env.scene.index(&e.target.node).unwrap(),
-            );
+        for (e, (a, b, sa, sb)) in env.scene.edges.iter().zip(endpoints) {
             let pair_bundle = a != b
                 && matches!(
                     e.source.constraint,
@@ -2474,36 +2173,10 @@ fn solve_stage1b(
                     e.target.constraint,
                     PortConstraint::Free | PortConstraint::FixedSide { .. }
                 )
-                && env
-                    .scene
-                    .edges
-                    .iter()
-                    .filter(|x| {
-                        (x.source.node == e.source.node && x.target.node == e.target.node)
-                            || (x.source.node == e.target.node && x.target.node == e.source.node)
-                    })
-                    .count()
-                    >= 2;
-            if !pair_bundle
-                && (env
-                    .scene
-                    .edges
-                    .iter()
-                    .filter(|x| x.source.node == e.source.node)
-                    .count()
-                    != 1
-                    || env
-                        .scene
-                        .edges
-                        .iter()
-                        .filter(|x| x.target.node == e.target.node)
-                        .count()
-                        != 1)
-            {
+                && env.corridors.parallel(a, b);
+            if !pair_bundle && (outgoing[a] != 1 || incoming[b] != 1) {
                 continue;
             }
-            let sa = sides[&port_key(e, true)];
-            let sb = sides[&port_key(e, false)];
             let same_row = (rects[a].y - rects[b].y).abs() <= (rects[a].h + rects[b].h) * 0.5 + 32.;
             let same_col = (rects[a].x - rects[b].x).abs() <= (rects[a].w + rects[b].w) * 0.5 + 32.;
             if same_row && matches!((sa, sb), (Side::E, Side::W) | (Side::W, Side::E)) {
@@ -2561,68 +2234,80 @@ fn solve_stage1b(
                 }
             }
         }
-        for ((hub, side), peers) in &face_peers_map {
-            if aligned_bundles.iter().any(|&(a, b)| a == *hub || b == *hub) {
+    }
+
+    // Keep both faces of a hub on a common axis. For even fan-outs
+    // every point between the middle two centers minimizes total L1
+    // distance. Prefer the middle of the visible gap, even when one
+    // neighbor is a tall decision. Collect peers only once per solve.
+    let mut fans = Vec::new();
+    for (face, mut peers) in face_peers.into_iter().enumerate() {
+        if peers.len() < 3 {
+            continue;
+        }
+        peers.stable_sort_by(Ord::cmp);
+        peers.dedup();
+        let hub = face / 4;
+        if peers.len() >= 3 && !aligned_bundles.iter().any(|&(a, b)| a == hub || b == hub) {
+            let trunk = env.stub_sides[hub][(face + 2) % 4];
+            fans.push((hub, face % 2 == 1, peers, trunk));
+        }
+    }
+    let recenter = |rects: &[Rect], desired_x: &mut [f64], desired_y: &mut [f64]| {
+        for &(hub, ew, ref peers, trunk) in &fans {
+            let (var, pin, desired) = if ew {
+                (y_vars[hub], env.pins[hub].1, &mut *desired_y)
+            } else {
+                (x_vars[hub], env.pins[hub].0, &mut *desired_x)
+            };
+            let (AxisVar::Leaf(v), None) = (var, pin) else {
                 continue;
-            }
-            let mut unique_peers: Vec<usize> = peers.clone();
-            unique_peers.sort_unstable();
-            unique_peers.dedup();
-            if unique_peers.len() < 3 {
-                continue;
-            }
-            let is_ew = matches!(side, Side::E | Side::W);
-            let span = unique_peers
+            };
+            let span = peers
                 .iter()
-                .map(|&p| if is_ew { rects[p].x } else { rects[p].y })
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                    (lo.min(v), hi.max(v))
+                .map(|&p| if ew { rects[p].x } else { rects[p].y })
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                    (lo.min(x), hi.max(x))
                 });
             if span.1 - span.0 > 64. {
                 continue;
             }
-            if is_ew && env.pins[*hub].1.is_none() {
-                if let AxisVar::Leaf(vh) = y_vars[*hub] {
-                    let mut ys: Vec<f64> = unique_peers.iter().map(|&p| rects[p].y).collect();
-                    ys.sort_by(f64::total_cmp);
-                    let mid = if ys.len() % 2 == 1 {
-                        ys[ys.len() / 2]
-                    } else {
-                        0.5 * (ys[ys.len() / 2 - 1] + ys[ys.len() / 2])
-                    };
-                    desired_y[vh] = mid;
+            let mut centers: Vec<_> = peers
+                .iter()
+                .map(|&p| {
+                    let r = rects[p];
+                    if ew { (r.y, r.h) } else { (r.x, r.w) }
+                })
+                .collect();
+            centers.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
+            let k = centers.len() / 2;
+            desired[v] = if centers.len().is_multiple_of(2) {
+                let (lo, a) = centers[k - 1];
+                let (hi, b) = centers[k];
+                // The exact midpoint can also be the centerline of
+                // a straight link on the opposite face. Sliding the
+                // hub over a few pixels would kink that link.
+                let mid = (lo + hi) * 0.5;
+                if trunk && (mid - desired[v]).abs() < 1e-6 {
+                    continue;
                 }
-            } else if !is_ew
-                && env.pins[*hub].0.is_none()
-                && let AxisVar::Leaf(vh) = x_vars[*hub]
-            {
-                let mut xs: Vec<f64> = unique_peers.iter().map(|&p| rects[p].x).collect();
-                xs.sort_by(f64::total_cmp);
-                let mid = if xs.len() % 2 == 1 {
-                    xs[xs.len() / 2]
-                } else {
-                    0.5 * (xs[xs.len() / 2 - 1] + xs[xs.len() / 2])
-                };
-                desired_x[vh] = mid;
-            }
+                (mid + (a - b) * 0.25).clamp(lo, hi)
+            } else {
+                centers[k].0
+            };
         }
-    }
+    };
+    recenter(rects, &mut desired_x, &mut desired_y);
 
     // Pre-group siblings for O(n log n) scanline visibility separation.
-    let mut sibling_groups: BTreeMap<Option<&str>, Vec<usize>> = BTreeMap::new();
-    for (i, node) in env.scene.nodes.iter().enumerate() {
-        sibling_groups
-            .entry(node.parent.as_deref())
-            .or_default()
-            .push(i);
-    }
-    let exact_nodes: Vec<usize> = (0..n)
-        .filter(|&i| {
-            env.pins[i].0.is_some()
-                && env.pins[i].1.is_some()
-                && env.relatives[i].0.is_none()
-                && env.relatives[i].1.is_none()
-        })
+    // Keep declaration order within a parent and reuse the same
+    // contiguous sibling slices on every separation pass.
+    let parent = |&i: &usize| env.scene.nodes[i].parent.as_deref();
+    let mut by_parent: Vec<_> = (0..n).collect();
+    by_parent.stable_sort_by_key(parent);
+    let sibling_groups: Vec<_> = by_parent
+        .chunk_by(|a, b| parent(a) == parent(b))
+        .filter(|siblings| siblings.len() > 1)
         .collect();
     let exact_flag: Vec<bool> = (0..n)
         .map(|i| {
@@ -2633,11 +2318,11 @@ fn solve_stage1b(
         })
         .collect();
 
+    let exact_nodes: Vec<_> = (0..n).filter(|&i| exact_flag[i]).collect();
     let mut sep_cx: Vec<Constraint> = Vec::new();
     let mut sep_cy: Vec<Constraint> = Vec::new();
     let mut l1_active = env.previous.is_some() || (l1_x.is_empty() && l1_y.is_empty());
     let mut post_l1_iters = 0usize;
-
     for _ in 0..n * 2 + 8 {
         let mut all_cx = base_cx.clone();
         all_cx.extend(sep_cx.iter().cloned());
@@ -2660,7 +2345,7 @@ fn solve_stage1b(
 
         let (xs, ys) = if env.previous.is_some() {
             (
-                solve_incremental_partitioned(
+                solver::project_incremental(
                     &desired_x,
                     &weights_x,
                     &all_cx,
@@ -2668,7 +2353,7 @@ fn solve_stage1b(
                     &elastic_x,
                     env.o.weights.flip,
                 )?,
-                solve_incremental_partitioned(
+                solver::project_incremental(
                     &desired_y,
                     &weights_y,
                     &all_cy,
@@ -2701,54 +2386,7 @@ fn solve_stage1b(
             }
         }
 
-        // Re-center 1-to-many (deg >= 3) fan hubs to the median midpoint after leaves shift.
-        if env.previous.is_none() {
-            for ((hub, side), peers) in &face_peers_map {
-                if aligned_bundles.iter().any(|&(a, b)| a == *hub || b == *hub) {
-                    continue;
-                }
-                let mut unique_peers: Vec<usize> = peers.clone();
-                unique_peers.sort_unstable();
-                unique_peers.dedup();
-                if unique_peers.len() < 3 {
-                    continue;
-                }
-                let is_ew = matches!(side, Side::E | Side::W);
-                let span = unique_peers
-                    .iter()
-                    .map(|&p| if is_ew { rects[p].x } else { rects[p].y })
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                        (lo.min(v), hi.max(v))
-                    });
-                if span.1 - span.0 > 64. {
-                    continue;
-                }
-                if is_ew && env.pins[*hub].1.is_none() {
-                    if let AxisVar::Leaf(vh) = y_vars[*hub] {
-                        let mut ys_p: Vec<f64> = unique_peers.iter().map(|&p| rects[p].y).collect();
-                        ys_p.sort_by(f64::total_cmp);
-                        let mid = if ys_p.len() % 2 == 1 {
-                            ys_p[ys_p.len() / 2]
-                        } else {
-                            0.5 * (ys_p[ys_p.len() / 2 - 1] + ys_p[ys_p.len() / 2])
-                        };
-                        desired_y[vh] = mid;
-                    }
-                } else if !is_ew
-                    && env.pins[*hub].0.is_none()
-                    && let AxisVar::Leaf(vh) = x_vars[*hub]
-                {
-                    let mut xs_p: Vec<f64> = unique_peers.iter().map(|&p| rects[p].x).collect();
-                    xs_p.sort_by(f64::total_cmp);
-                    let mid = if xs_p.len() % 2 == 1 {
-                        xs_p[xs_p.len() / 2]
-                    } else {
-                        0.5 * (xs_p[xs_p.len() / 2 - 1] + xs_p[xs_p.len() / 2])
-                    };
-                    desired_x[vh] = mid;
-                }
-            }
-        }
+        recenter(rects, &mut desired_x, &mut desired_y);
 
         if exact_nodes.len() >= 2 {
             let exact_inflated: Vec<Rect> =
@@ -2787,10 +2425,7 @@ fn solve_stage1b(
             .collect();
 
         let mut added = false;
-        for group in sibling_groups.values() {
-            if group.len() < 2 {
-                continue;
-            }
+        for &group in &sibling_groups {
             for (a, b) in scanline_overlapping_pairs(&broad_rects, group) {
                 let exact = exact_flag[a] && exact_flag[b];
                 if exact {
@@ -2832,7 +2467,7 @@ fn solve_stage1b(
                             !fresh_unpinned && !env.stub_sides[a][3] && env.stub_sides[b][1],
                         )
                 };
-                let x_extra = env.o.margin + x_stubs as f64 * env.o.stub;
+                let x_extra = env.o.margin + free_gap.max(x_stubs as f64 * env.o.stub);
                 let xgap = (rects[a].w + rects[b].w) * 0.5 + x_extra;
                 let y_stubs = if exact {
                     0
@@ -2856,7 +2491,8 @@ fn solve_stage1b(
                 } else {
                     top_extra(&env.scene.nodes[a])
                 };
-                let y_extra = env.o.margin + title_extra + y_stubs as f64 * env.o.stub;
+                let y_extra =
+                    env.o.margin + title_extra + free_gap.max(y_stubs as f64 * env.o.stub);
                 let ygap = (rects[a].h + rects[b].h) * 0.5 + y_extra;
                 let row_align = env.scene.relations.iter().any(|r| {
                     !r.distribute
@@ -3107,50 +2743,158 @@ fn score_candidate_preview(
     plan: &TopologyPlan,
     layout: &Layout,
 ) -> f64 {
-    let mut crossings = 0usize;
-    let mut wire_length = 0.;
-    let mut bends = 0usize;
+    let axis_tiebreak =
+        if plan.axis == FlowAxis::LeftToRight && candidate_is_flat_chain_or_star(scene, plan) {
+            -35.
+        } else {
+            0.
+        };
+
+    let port_axis_mismatches = scene
+        .edges
+        .iter()
+        .filter(|e| {
+            let (Some(a), Some(b)) = (scene.index(&e.source.node), scene.index(&e.target.node))
+            else {
+                return false;
+            };
+            if a == b || plan.fold_row[a] != plan.fold_row[b] || plan.ranks[a] == plan.ranks[b] {
+                return false;
+            }
+            let (Some(sa), Some(sb)) = (e.source.constraint.side(), e.target.constraint.side())
+            else {
+                return false;
+            };
+            match plan.axis {
+                FlowAxis::TopToBottom => {
+                    matches!(sa, Side::E | Side::W) && matches!(sb, Side::E | Side::W)
+                }
+                FlowAxis::LeftToRight => {
+                    matches!(sa, Side::N | Side::S) && matches!(sb, Side::N | Side::S)
+                }
+                FlowAxis::QuadrantCross => false,
+            }
+        })
+        .count();
+
+    geometry_score(scene, o, layout) + 1600. * port_axis_mismatches as f64 + axis_tiebreak
+}
+
+fn leader_cost(o: &LayoutOptions, label: &crate::labels::LabelPlacement) -> f64 {
+    if label.callout {
+        let gap = crate::labels::box_to_point_dist(label.bounds, label.anchor);
+        (7. + gap / o.margin.max(1.)) * o.weights.pill
+    } else {
+        0.
+    }
+}
+
+/// Compare routed candidates in the same units as the router. A port stub
+/// can subdivide a straight run at an intersection or in the middle of a
+/// usable caption slot. Evaluate each complete run once.
+pub(crate) fn geometry_score(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout) -> f64 {
     let route_list: Vec<_> = scene
         .edges
         .iter()
-        .filter_map(|e| layout.routes.get(&e.id).map(|r| (e, r)))
+        .filter_map(|e| {
+            layout
+                .routes
+                .get(&e.id)
+                .map(|r| (e, crate::routing::coalesced(&r.points)))
+        })
         .collect();
-    for (idx, (_, ra)) in route_list.iter().enumerate() {
-        wire_length += ra
-            .points
-            .windows(2)
-            .map(|p| p[0].distance(p[1]))
-            .sum::<f64>();
-        bends += crate::routing::coalesced(&ra.points)
-            .len()
-            .saturating_sub(2);
-        for (_, rb) in &route_list[idx + 1..] {
-            for pa in ra.points.windows(2) {
-                for pb in rb.points.windows(2) {
-                    if crate::routing::proper_crossing(pa[0], pa[1], pb[0], pb[1]) {
-                        crossings += 1;
+    let mut routing_cost = 0.;
+    for (i, (edge, run)) in route_list.iter().enumerate() {
+        let Some(first) = run.first() else {
+            return f64::INFINITY;
+        };
+        let length: f64 = run.windows(2).map(|p| p[0].distance(p[1])).sum();
+        let turns = run.len().saturating_sub(2);
+        routing_cost += length / o.grid * o.weights.length + turns as f64 * o.weights.bend;
+        if edge.source.node != edge.target.node {
+            let direct = first
+                .manhattan_distance(*run.last().unwrap())
+                .max(2. * o.stub);
+            routing_cost += (length / direct - 1.6).max(0.) * o.weights.bend * 4.;
+        }
+        for p in run.windows(4) {
+            if p[1].distance(p[2]) < (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6 {
+                routing_cost += o.weights.bend * 4.;
+            }
+        }
+        for (other_edge, other) in &route_list[i + 1..] {
+            // Judge coincident turns after lane separation. During routing,
+            // free bends can still move apart without introducing a jog.
+            if crate::routing::touching_elbows(run, other) {
+                return f64::INFINITY;
+            }
+            for p in run.windows(2) {
+                for q in other.windows(2) {
+                    if crate::routing::proper_crossing(p[0], p[1], q[0], q[1]) {
+                        routing_cost += o.weights.crossing;
+                        // A crossing right at the arrowhead leaves very
+                        // little shaft on which to draw the break.
+                        let pt = if (p[0].y - p[1].y).abs() < 1e-6 {
+                            Point::new(q[0].x, p[0].y)
+                        } else {
+                            Point::new(p[0].x, q[0].y)
+                        };
+                        if [run, other]
+                            .iter()
+                            .any(|r| r.last().unwrap().manhattan_distance(pt) < o.stub - 1e-6)
+                        {
+                            routing_cost += o.weights.crossing * 0.5;
+                        }
+                    }
+                    if crate::routing::unwanted_overlap(
+                        scene,
+                        layout,
+                        &edge.id,
+                        &other_edge.id,
+                        p,
+                        q,
+                    ) > 1e-6
+                    {
+                        // A shared shaft obscures which transition goes where.
+                        routing_cost += o.weights.crossing.max(2000.) * 50.;
                     }
                 }
             }
         }
     }
-
-    let mut placed_labels: Vec<Rect> = Vec::new();
+    // Geometry-only topology previews use a cheap caption estimate. For
+    // finalists, score actual placements, including leader length outside
+    // the text box. A wide caption directly beside a line is still local.
+    let mut placed_labels: Vec<Rect> = Vec::with_capacity(layout.labels.len());
+    for label in &layout.labels {
+        let r = label.bounds;
+        placed_labels.push(r.inflate(4.));
+        if crate::labels::interrupted(layout, label) {
+            routing_cost += 8. * o.weights.pill;
+        }
+        if label.callout {
+            routing_cost += leader_cost(o, label);
+        } else if label.knockout {
+            routing_cost += o.weights.pill;
+        } else if crate::labels::detached(layout, label) {
+            routing_cost += 2. * o.weights.pill;
+        }
+    }
     let mut estimated_callouts = 0usize;
-    for (e, r) in &route_list {
+    for (e, points) in route_list.iter().filter(|_| layout.labels.is_empty()) {
         let text = crate::labels::connection_text(scene, e);
         if text.trim().is_empty() {
             continue;
         }
-        let tw = crate::labels::text_width(&text) + 8.;
+        let tw = crate::labels::text_width(&text) + 16.;
         let th = crate::labels::text_height(&text) + 4.;
         let mut found = None;
-        for seg in r.points.windows(2) {
+        for seg in points.windows(2) {
             let len = seg[0].distance(seg[1]);
             let mid = Point::new((seg[0].x + seg[1].x) * 0.5, (seg[0].y + seg[1].y) * 0.5);
             let horiz = (seg[0].y - seg[1].y).abs() < 1e-6;
             let req = if horiz { tw } else { th };
-            if len + 1e-6 < req && len < 20. {
+            if len < req.min(24.) {
                 continue;
             }
             let offsets = if horiz {
@@ -3171,7 +2915,12 @@ fn score_candidate_preview(
                     .values()
                     .any(|nr| nr.inflate(2.).intersects(cand));
                 let hits_lbl = placed_labels.iter().any(|lr| lr.intersects(cand));
-                if !hits_node && !hits_lbl {
+                if !hits_node
+                    && !hits_lbl
+                    && !route_list
+                        .iter()
+                        .any(|(_, run)| run.windows(2).any(|line| cand.blocks(line[0], line[1])))
+                {
                     found = Some(cand);
                     break;
                 }
@@ -3208,92 +2957,18 @@ fn score_candidate_preview(
         bounds = Some(bounds.map_or(*lb, |b| b.union(*lb)));
     }
     let (bw, bh) = bounds.map_or((1., 1.), |b| ((b.w + 48.).max(1.), (b.h + 48.).max(1.)));
-    let vw = 730.;
-    let vh = 450.;
-    let fit_scale = (vw / bw).min(vh / bh).min(1.);
-    let fitted_pt = 15. * fit_scale;
-    let shortfall = (1. / fit_scale - 1.).max(0.);
-    let min_fit_text_penalty = 180. * shortfall + 80. * (10.5 - fitted_pt).max(0.).powi(2);
-    let min_fit_cliff = if fitted_pt < 8.5 {
-        12_000. + 25_000. * (8.5 - fitted_pt)
-    } else {
-        0.
-    };
-    let detour_penalty: f64 = route_list
-        .iter()
-        .map(|(_, r)| {
-            let (Some(first), Some(last)) = (r.points.first(), r.points.last()) else {
-                return 0.;
-            };
-            let cb = crate::routing::coalesced(&r.points).len().saturating_sub(2);
-            let route_len: f64 = r.points.windows(2).map(|p| p[0].distance(p[1])).sum();
-            let port_manhattan = (first.x - last.x).abs() + (first.y - last.y).abs();
-            let dr = route_len / port_manhattan.max(32.);
-            500. * cb.saturating_sub(4) as f64 + 1200. * (dr - 2.5).max(0.)
-        })
-        .sum();
-
-    let ratio = (bw / bh).max(bh / bw);
-    let aspect_penalty = if bw <= vw && bh <= vh {
-        4. * (ratio - 4.0).max(0.)
-    } else {
-        150. * ((bw - vw).max(0.) / vw + (bh - vh).max(0.) / vh)
-            + 40. * (ratio - o.target_aspect_ratio.max(2.5)).max(0.)
-    };
-    let axis_tiebreak =
-        if plan.axis == FlowAxis::LeftToRight && candidate_is_flat_chain_or_star(scene, plan) {
-            -35.
-        } else {
-            0.
-        };
-
-    let constraint_side = |c: &PortConstraint| -> Option<Side> {
-        match *c {
-            PortConstraint::Free => None,
-            PortConstraint::FixedSide { side }
-            | PortConstraint::FixedOrder { side, .. }
-            | PortConstraint::FixedRatio { side, .. }
-            | PortConstraint::FixedPos { side, .. } => Some(side),
-        }
-    };
-    let port_axis_mismatches = route_list
-        .iter()
-        .filter(|(e, _)| {
-            let (Some(a), Some(b)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-            else {
-                return false;
-            };
-            if a == b || plan.fold_row[a] != plan.fold_row[b] || plan.ranks[a] == plan.ranks[b] {
-                return false;
-            }
-            let (Some(sa), Some(sb)) = (
-                constraint_side(&e.source.constraint),
-                constraint_side(&e.target.constraint),
-            ) else {
-                return false;
-            };
-            match plan.axis {
-                FlowAxis::TopToBottom => {
-                    matches!(sa, Side::E | Side::W) && matches!(sb, Side::E | Side::W)
-                }
-                FlowAxis::LeftToRight => {
-                    matches!(sa, Side::N | Side::S) && matches!(sb, Side::N | Side::S)
-                }
-                FlowAxis::QuadrantCross => false,
-            }
-        })
-        .count();
-
-    2000. * crossings as f64
-        + 800. * estimated_callouts as f64
-        + 1600. * port_axis_mismatches as f64
-        + wire_length
-        + 24. * bends as f64
-        + aspect_penalty
-        + min_fit_text_penalty
-        + min_fit_cliff
-        + detour_penalty
-        + axis_tiebreak
+    // Fit to a nominal 30 lines of text at the requested aspect ratio.
+    // A continuous penalty keeps subpixel changes from outweighing several
+    // crossings at an arbitrary zoom threshold.
+    let vh = 30. * 15.;
+    let vw = vh * o.target_aspect_ratio;
+    let scale = (vw / bw).min(vh / bh).min(1.);
+    let shortfall = (1. / scale - 1.).max(0.);
+    let fit = 180. * shortfall
+        + 80. * (10.5 - 15. * scale).max(0.).powi(2)
+        + 1100. * (9. - 15. * scale).max(0.).powi(2);
+    let aspect = ((bw / bh) / o.target_aspect_ratio).ln().abs();
+    routing_cost + fit + 120. * aspect.powi(2) + 4. * o.weights.pill * estimated_callouts as f64
 }
 
 pub fn layout(
@@ -3305,9 +2980,20 @@ pub fn layout(
     // fresh layout so topology presentation also works in a running editor.
     let previous =
         previous.filter(|prior| scene.nodes.iter().any(|n| prior.nodes.contains_key(&n.id)));
-    layout_pass(scene, options, previous, 1.)
+    layout_pass(scene, options, previous, 1., Packing::Normal, None)
+}
+
+/// Project only the edges internal to a stratum. Its terminal dimensions
+/// still include the ports on connections to the other strata.
+pub(crate) fn layout_plane(
+    scene: &SceneGraph,
+    options: &LayoutOptions,
+    sizes: &[Point],
+) -> Result<Layout, Error> {
+    layout_pass(scene, options, None, 1., Packing::Normal, Some(sizes))
 }
 struct CandidateInput<'a> {
+    corridors: &'a Corridors<'a>,
     scene: &'a SceneGraph,
     options: &'a LayoutOptions,
     annotations: &'a [Vec<Annotation>],
@@ -3316,118 +3002,7 @@ struct CandidateInput<'a> {
     plan: Option<&'a TopologyPlan>,
     previous: Option<&'a Layout>,
     spacing: f64,
-}
-
-fn widen_column_corridors(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOptions, spacing: f64) {
-    let n = rects.len();
-    let has_named = (0..n).any(|i| has_named_multiport(scene, i));
-    let has_parallel = has_labeled_parallel_bundle(scene);
-    let slot_nodes: Vec<bool> = (0..n).map(|i| slot_face_node(scene, i)).collect();
-    let has_slot = slot_nodes.iter().any(|&s| s);
-    if n < 2 || (!has_named && !has_parallel && !has_slot) {
-        return;
-    }
-    let mut xs: Vec<f64> = rects.iter().map(|r| r.x).collect();
-    xs.sort_by(f64::total_cmp);
-    xs.dedup_by(|a, b| (*a - *b).abs() < 1.);
-    if xs.len() < 2 {
-        return;
-    }
-    let col_of = |x: f64| -> usize {
-        xs.iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| (*a - x).abs().total_cmp(&(*b - x).abs()))
-            .map_or(0, |(c, _)| c)
-    };
-    let mut extra_after: Vec<f64> = vec![0.; xs.len() - 1];
-    for e in &scene.edges {
-        let (Some(a), Some(b)) = (scene.index(&e.source.node), scene.index(&e.target.node)) else {
-            continue;
-        };
-        let named_pair =
-            has_named && (has_named_multiport(scene, a) || has_named_multiport(scene, b));
-        let ca = col_of(rects[a].x);
-        let cb = col_of(rects[b].x);
-        if ca == cb {
-            continue;
-        }
-        let (left_idx, right_idx, lo_c, hi_c) = if ca < cb {
-            (a, b, ca, cb)
-        } else {
-            (b, a, cb, ca)
-        };
-        if hi_c != lo_c + 1 {
-            continue;
-        }
-        let cur_gap = rects[right_idx].left() - rects[left_idx].right();
-        let mut req_gap = 0f64;
-        if named_pair {
-            let (ep_left, ep_right) = if left_idx == a {
-                (&e.source, &e.target)
-            } else {
-                (&e.target, &e.source)
-            };
-            let side_left = effective_ep_side(scene, ep_left, left_idx);
-            let side_right = effective_ep_side(scene, ep_right, right_idx);
-            if !matches!(side_left, Some(Side::N | Side::S | Side::W))
-                && !matches!(side_right, Some(Side::N | Side::S | Side::E))
-            {
-                let face_edges = scene
-                    .edges
-                    .iter()
-                    .filter(|x| {
-                        let (Some(xa), Some(xb)) =
-                            (scene.index(&x.source.node), scene.index(&x.target.node))
-                        else {
-                            return false;
-                        };
-                        let c_xa = col_of(rects[xa].x);
-                        let c_xb = col_of(rects[xb].x);
-                        if c_xa.min(c_xb) != lo_c || c_xa.max(c_xb) != hi_c {
-                            return false;
-                        }
-                        let (x_left_idx, x_ep_left, x_right_idx, x_ep_right) = if c_xa < c_xb {
-                            (xa, &x.source, xb, &x.target)
-                        } else {
-                            (xb, &x.target, xa, &x.source)
-                        };
-                        !matches!(
-                            effective_ep_side(scene, x_ep_left, x_left_idx),
-                            Some(Side::N | Side::S | Side::W)
-                        ) && !matches!(
-                            effective_ep_side(scene, x_ep_right, x_right_idx),
-                            Some(Side::N | Side::S | Side::E)
-                        )
-                    })
-                    .count();
-                req_gap =
-                    req_gap.max(named_port_corridor_width(scene, e, a, b, face_edges, o) * spacing);
-            }
-        }
-        if has_parallel
-            && let Some(par_w) =
-                parallel_bundle_corridor_width(scene, rects[a], rects[b], a, b, ca < cb, true, o)
-        {
-            req_gap = req_gap.max(par_w * spacing);
-        }
-        if slot_nodes[a] || slot_nodes[b] {
-            req_gap = req_gap.max(slot_face_corridor_width(scene, a, b, o) * spacing);
-        }
-        if cur_gap < req_gap {
-            extra_after[lo_c] = extra_after[lo_c].max(req_gap - cur_gap);
-        }
-    }
-    if extra_after.iter().all(|&d| d <= 1e-6) {
-        return;
-    }
-    let mut cum_shift = vec![0.; xs.len()];
-    for c in 1..xs.len() {
-        cum_shift[c] = cum_shift[c - 1] + extra_after[c - 1];
-    }
-    for r in rects.iter_mut() {
-        let c = col_of(r.x);
-        r.x += cum_shift[c];
-    }
+    packing: Packing,
 }
 
 fn compact_unlabeled_fan_column(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOptions) {
@@ -3469,7 +3044,7 @@ fn compact_unlabeled_fan_column(scene: &SceneGraph, rects: &mut [Rect], o: &Layo
     if !leaves.iter().all(|&i| (rects[i].x - x0).abs() < 1.0) {
         return;
     }
-    leaves.sort_by(|&a, &b| rects[a].y.total_cmp(&rects[b].y).then(a.cmp(&b)));
+    leaves.stable_sort_by(|&a, &b| rects[a].y.total_cmp(&rects[b].y).then(a.cmp(&b)));
     let max_h = leaves.iter().map(|&i| rects[i].h).fold(0.0f64, f64::max);
     let step = max_h + o.margin * 2.;
     let mid_y = rects[hub].y;
@@ -3498,10 +3073,10 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
     } else {
         o.max_layer_width
     };
-    let cg_ranks = crate::topology::coffman_graham(scene, layer_width);
+    let cg_ranks = std::cell::LazyCell::new(|| crate::topology::coffman_graham(scene, layer_width));
 
     let mut rects = if let Some(p) = plan {
-        build_plan_rects(scene, base_sizes, p, o, spacing)
+        build_plan_rects(scene, input.corridors, base_sizes, p, o, spacing)
     } else {
         let mut rows = BTreeMap::new();
         let mut out_rects = Vec::with_capacity(n);
@@ -3531,73 +3106,15 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
         out_rects
     };
 
-    let mut pins = vec![(None, None); n];
-    let mut relatives = vec![(None, None); n];
-    // Evaluate pins iteratively first so seed desired positions resolve relational chains.
-    for _ in 0..=n {
-        let before = rects.clone();
-        for i in 0..n {
-            for a in annotations[i].iter().filter(|a| a.name == "pin") {
-                if let Some(v) = a.attrs.get("grid") {
-                    let pair: Vec<_> = v.text.split(',').filter_map(number).collect();
-                    if pair.len() != 2 {
-                        return Err(Error::Layout("@pin(grid:) requires two numbers".into()));
-                    }
-                    pins[i] = (Some(pair[0] * o.grid), Some(pair[1] * o.grid));
-                }
-                if let Some(v) = a.attrs.get("x") {
-                    pins[i].0 = Some(coordinate(
-                        &v.text,
-                        scene,
-                        &rects,
-                        true,
-                        o.grid,
-                        scene.nodes[i].parent.as_deref(),
-                    )?);
-                    relatives[i].0 = relative_constraint(
-                        &v.text,
-                        scene,
-                        &rects,
-                        true,
-                        o.grid,
-                        scene.nodes[i].parent.as_deref(),
-                    )?;
-                }
-                if let Some(v) = a.attrs.get("y") {
-                    pins[i].1 = Some(coordinate(
-                        &v.text,
-                        scene,
-                        &rects,
-                        false,
-                        o.grid,
-                        scene.nodes[i].parent.as_deref(),
-                    )?);
-                    relatives[i].1 = relative_constraint(
-                        &v.text,
-                        scene,
-                        &rects,
-                        false,
-                        o.grid,
-                        scene.nodes[i].parent.as_deref(),
-                    )?;
-                }
-            }
-            if let Some(x) = pins[i].0 {
-                rects[i].x = x;
-            }
-            if let Some(y) = pins[i].1 {
-                rects[i].y = y;
-            }
-        }
-        if before == rects {
-            break;
-        }
-    }
-    check_pin_cycles(scene, annotations)?;
+    let PositionPins {
+        mut pins,
+        relatives,
+    } = position_pins(scene, annotations, o)?;
+    resolve_pins(&mut rects, &mut pins, &relatives)?;
 
     let has_containers = scene.nodes.iter().any(|nd| nd.container);
     let plan_hints: &[Option<(Side, Side)>] = plan.map(|p| p.side_hints.as_slice()).unwrap_or(&[]);
-    let init_requests = choose_port_sides(scene, &rects, plan_hints, o, previous);
+    let init_requests = choose_port_sides(scene, &rects, plan_hints, o, previous, None);
     let fixed_init: Vec<PortRequest>;
     let pre_pack_requests = if previous.is_none() && !locks.has_pos_pin && has_containers {
         fixed_init = init_requests
@@ -3617,8 +3134,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
         &locks.h_locked,
         o,
     )?;
-    let has_custom_corridor =
-        (0..n).any(|i| has_named_multiport(scene, i)) || has_labeled_parallel_bundle(scene);
+    let has_custom_corridor = input.corridors.has_named || input.corridors.has_parallel;
     let has_custom_plan = plan.is_some_and(|p| {
         p.axis != FlowAxis::LeftToRight
             || p.fold_row.iter().any(|&f| f > 0)
@@ -3633,7 +3149,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
         && let Some(p) = plan
     {
         let grown_sizes: Vec<Point> = rects.iter().map(|r| Point::new(r.w, r.h)).collect();
-        rects = build_plan_rects(scene, &grown_sizes, p, o, spacing);
+        rects = build_plan_rects(scene, input.corridors, &grown_sizes, p, o, spacing);
     }
 
     let is_lr_unfolded =
@@ -3673,7 +3189,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
             compact_unlabeled_fan_column(scene, &mut rects, o);
         }
         if !locks.has_pos_pin && !has_containers {
-            widen_column_corridors(scene, &mut rects, o, spacing);
+            input.corridors.widen(scene, &mut rects, o, spacing);
         }
         if !has_custom_plan && spacing > 1. && (plan.is_none() || concept_sides.is_some()) {
             for r in &mut rects {
@@ -3682,7 +3198,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
             }
         }
         if !locks.has_pos_pin {
-            crate::ownership::pack(scene, &mut rects, o, spacing);
+            crate::ownership::pack(scene, &mut rects, o, spacing, input.packing);
         }
     } else if previous.is_none() && !has_custom_plan && spacing > 1. {
         for r in &mut rects {
@@ -3716,7 +3232,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
                             rects[k].bottom() + 48. + top_extra(&scene.nodes[j]) - rects[j].top();
                         let id = scene.nodes[j].id.clone();
                         for (t, rect) in rects.iter_mut().enumerate() {
-                            if t == j || ancestors(scene, &scene.nodes[t].id).contains(&id) {
+                            if t == j || has_ancestor(scene, &scene.nodes[t].id, &id) {
                                 rect.y += delta;
                             }
                         }
@@ -3760,136 +3276,126 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
             .relations
             .iter()
             .flat_map(|r| r.members.iter().map(String::as_str))
-            .collect();
-        let mut by_col: BTreeMap<(Option<String>, usize), Vec<usize>> = BTreeMap::new();
-        for (i, nd) in scene.nodes.iter().enumerate() {
-            if !nd.container
-                && pins[i].0.is_none()
-                && pins[i].1.is_none()
-                && !rel_nodes.contains(nd.id.as_str())
-            {
-                by_col
-                    .entry((nd.parent.clone(), cg_ranks[i]))
-                    .or_default()
-                    .push(i);
-            }
-        }
-        let cols: Vec<Vec<usize>> = by_col
-            .into_values()
-            .filter(|col| {
-                if col.len() < 2 {
-                    return false;
-                }
-                let ids: BTreeSet<&str> = col.iter().map(|&i| scene.nodes[i].id.as_str()).collect();
-                !scene.edges.iter().any(|e| {
-                    ids.contains(e.source.node.as_str()) && ids.contains(e.target.node.as_str())
-                })
+            .collect_tree();
+        let members = scene
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, nd)| {
+                (!nd.container && pins[i] == (None, None) && !rel_nodes.contains(nd.id.as_str()))
+                    .then_some(i)
             })
             .collect();
-        for sweep in 0..4 {
-            let iter: Box<dyn Iterator<Item = &Vec<usize>>> = if sweep % 2 == 0 {
-                Box::new(cols.iter())
-            } else {
-                Box::new(cols.iter().rev())
-            };
-            for col in iter {
-                let mut cur = col.clone();
-                cur.sort_by(|&a, &b| rects[a].y.total_cmp(&rects[b].y));
-                let top = cur
-                    .iter()
-                    .map(|&i| with_top_extra(&scene.nodes[i], rects[i]).top())
-                    .fold(f64::INFINITY, f64::min);
-                let bottom = cur
-                    .iter()
-                    .map(|&i| rects[i].bottom())
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let body: f64 = cur
-                    .iter()
-                    .map(|&i| rects[i].h + top_extra(&scene.nodes[i]))
-                    .sum();
-                let gap = ((bottom - top - body) / (cur.len() - 1) as f64).max(32.);
-                let mut keyed: Vec<(f64, usize, usize)> = cur
-                    .iter()
-                    .enumerate()
-                    .map(|(slot, &i)| {
-                        let id = &scene.nodes[i].id;
-                        let mut sum = 0.;
-                        let mut wsum = 0.;
-                        for e in &scene.edges {
-                            let peer = if &e.source.node == id {
-                                scene.index(&e.target.node)
-                            } else if &e.target.node == id {
-                                scene.index(&e.source.node)
-                            } else {
-                                None
-                            };
-                            if let Some(j) = peer {
-                                let w = if pins[j].1.is_some() { 2. } else { 1. };
-                                sum += w * rects[j].y;
-                                wsum += w;
-                            }
-                        }
-                        let bary = if wsum > 0. { sum / wsum } else { rects[i].y };
-                        (bary, slot, i)
-                    })
-                    .collect();
-                keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-                let mut cursor = top;
-                for (_, _, i) in keyed {
-                    let extra = top_extra(&scene.nodes[i]);
-                    rects[i].y = cursor + extra + rects[i].h * 0.5;
-                    cursor += extra + rects[i].h + gap;
-                }
+        let columns = crate::ownership::column_groups(members, |i| {
+            (scene.nodes[i].parent.as_deref(), cg_ranks[i])
+        });
+        let mut peers = vec![Vec::new(); n];
+        for e in &scene.edges {
+            let a = scene.index(&e.source.node).unwrap();
+            let b = scene.index(&e.target.node).unwrap();
+            peers[a].push(b);
+            if a != b {
+                peers[b].push(a);
             }
         }
+        crate::ownership::sweep_columns(scene, rects.as_mut_slice(), columns, 32., &|i, rects| {
+            let (mut sum, mut wsum) = (0., 0.);
+            for &j in &peers[i] {
+                let w = if pins[j].1.is_some() { 2. } else { 1. };
+                sum += w * rects[j].y;
+                wsum += w;
+            }
+            if wsum > 0. { sum / wsum } else { rects[i].y }
+        });
     }
 
+    let mut branches = false;
+    if o.explore_candidates
+        && o.shape_budget > 0
+        && pins.iter().all(|(x, y)| x.is_some() && y.is_some())
+        && let Some(graph) = crate::presentation::eligible(scene, base_sizes, o, spacing, true)
+        && let Some(present) = graph.nearby(scene, &rects)
+    {
+        branches = present.branches;
+        concept_sides = present.sides;
+    }
     if concept_sides.is_none() {
         concept_sides = crate::topology::readable_concept(scene, &mut rects, o, false);
     }
 
-    let sync_requests = |rects: &[Rect], prior: Option<&Layout>| -> Vec<PortRequest> {
-        let mut reqs = choose_port_sides(scene, rects, plan_hints, o, prior);
-        if let Some(ref sides) = concept_sides {
-            for (edge, hint) in scene.edges.iter().zip(sides) {
-                let Some((source_side, target_side)) = *hint else {
-                    continue;
-                };
-                for (source, side, other) in [
-                    (true, source_side, &edge.target),
-                    (false, target_side, &edge.source),
-                ] {
-                    if let Some(request) = reqs.iter_mut().find(|p| p.key == port_key(edge, source))
-                    {
-                        request.side = side;
-                        let other_idx = scene.index(&other.node).unwrap();
-                        let opposite = rects[other_idx];
-                        request.target = port_target(
-                            &scene.nodes[other_idx],
-                            opposite,
-                            &other.constraint,
-                            side,
-                            if source { target_side } else { source_side },
-                            o.grid,
-                        );
-                    }
-                }
-            }
-        }
-        let endpoint_sides: BTreeMap<_, _> = reqs.iter().map(|p| (p.key.clone(), p.side)).collect();
-        for edge in &scene.edges {
-            let sa = endpoint_sides[&port_key(edge, true)];
-            let sb = endpoint_sides[&port_key(edge, false)];
-            for source in [true, false] {
-                if let Some(request) = reqs.iter_mut().find(|p| p.key == port_key(edge, source))
-                    && let Some(target) =
-                        parallel_order(scene, edge, source, sa, sb, &endpoint_sides, request.target)
-                {
-                    request.target = target;
-                }
-            }
-        }
-        reqs
+    finish_candidate(
+        input,
+        crate::presentation::Placement {
+            rects,
+            sides: concept_sides,
+            search_states: plan.map_or(0, |p| p.search_states) + shape_stats.searched_states,
+            branches,
+        },
+        &pins,
+        &relatives,
+        &postorder,
+    )
+}
+
+/// All placement strategies share port growth, hard projection and routing.
+fn finish_candidate(
+    input: &CandidateInput<'_>,
+    placement: crate::presentation::Placement,
+    pins: &[(Option<f64>, Option<f64>)],
+    relatives: &[(Option<RelativePin>, Option<RelativePin>)],
+    postorder: &[usize],
+) -> Result<(Layout, bool, bool), Error> {
+    // If growing perimeters collapse a gap, leave room for two facing
+    // stubs during projection. Enlarging one channel can block another, so
+    // retry the original placement with the hard clearance alone.
+    let attempt = |seed, gap| project_candidate(input, seed, pins, relatives, postorder, gap);
+    if input.previous.is_none()
+        && input.options.explore_candidates
+        && input.options.shape_budget > 0
+        && placement.rects.len() <= 64
+        && input.scene.relations.is_empty()
+        && postorder.is_empty()
+        && pins.iter().all(|p| *p == (None, None))
+        && relatives.iter().all(|p| p.0.is_none() && p.1.is_none())
+        && let Ok(result) = attempt(placement.clone(), 2. * input.options.stub)
+    {
+        return Ok(result);
+    }
+    attempt(placement, 0.)
+}
+
+fn project_candidate(
+    input: &CandidateInput<'_>,
+    placement: crate::presentation::Placement,
+    pins: &[(Option<f64>, Option<f64>)],
+    relatives: &[(Option<RelativePin>, Option<RelativePin>)],
+    postorder: &[usize],
+    free_gap: f64,
+) -> Result<(Layout, bool, bool), Error> {
+    let crate::presentation::Placement {
+        mut rects,
+        sides: concept_sides,
+        search_states: total_states,
+        branches,
+    } = placement;
+    let scene = input.scene;
+    let o = input.options;
+    let locks = input.locks;
+    let base_sizes = input.base_sizes;
+    let previous = input.previous;
+    let spacing = input.spacing;
+    let n = scene.nodes.len();
+    let plan_hints = input.plan.map_or(&[][..], |p| p.side_hints.as_slice());
+
+    let sync_requests = |rects: &[Rect], prior: Option<&Layout>| {
+        choose_port_sides(
+            scene,
+            rects,
+            plan_hints,
+            o,
+            prior,
+            concept_sides.as_ref().map(|sides| (sides, branches)),
+        )
     };
 
     let mut min_spans: Vec<(f64, f64)> = base_sizes.iter().map(|s| (s.x, s.y)).collect();
@@ -3932,21 +3438,22 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
     let mut stub_sides = build_stub_sides(&requests);
     {
         let env = Stage1bEnv {
+            corridors: input.corridors,
             scene,
             o,
             spacing,
             requests: &requests,
             plan_hints,
-            pins: &pins,
-            relatives: &relatives,
+            pins,
+            relatives,
             w_locked: &locks.w_locked,
             h_locked: &locks.h_locked,
             previous,
             stub_sides: &stub_sides,
             ancestry: &ancestry,
-            postorder: &postorder,
+            postorder,
         };
-        solve_stage1b(&env, &mut rects, &min_spans)?;
+        solve_stage1b(&env, &mut rects, &min_spans, free_gap)?;
     }
 
     if previous.is_none() {
@@ -3994,26 +3501,26 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
             if grew {
                 stub_sides = build_stub_sides(&requests);
                 let env2 = Stage1bEnv {
+                    corridors: input.corridors,
                     scene,
                     o,
                     spacing,
                     requests: &requests,
                     plan_hints,
-                    pins: &pins,
-                    relatives: &relatives,
+                    pins,
+                    relatives,
                     w_locked: &locks.w_locked,
                     h_locked: &locks.h_locked,
                     previous: None,
                     stub_sides: &stub_sides,
                     ancestry: &ancestry,
-                    postorder: &postorder,
+                    postorder,
                 };
-                solve_stage1b(&env2, &mut rects, &min_spans)?;
+                solve_stage1b(&env2, &mut rects, &min_spans, free_gap)?;
             }
         }
     }
 
-    let total_states = plan.map_or(0, |p| p.search_states) + shape_stats.searched_states;
     let mut out = Layout {
         solved_nodes: n,
         shape_search_states: if o.shape_budget > 0 {
@@ -4026,27 +3533,35 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
     for (i, node) in scene.nodes.iter().enumerate() {
         out.nodes.insert(node.id.clone(), rects[i]);
     }
-    assign_ports(
-        scene,
-        o,
-        &requests,
-        &rects,
-        &pins,
-        previous.is_none(),
-        &mut out,
-    )?;
-    crate::routing::route_all(scene, o, previous, &mut out)?;
-    crate::routing::nudge_channels(scene, o, &mut out);
-
     let is_star_fan = n > 2
         && scene.edges.len() + 1 == n
         && scene.nodes.iter().any(|nd| {
             scene.edges.iter().all(|e| e.source.node == nd.id)
                 || scene.edges.iter().all(|e| e.target.node == nd.id)
         });
-    let coordinated_fan = concept_sides.is_some()
-        && is_star_fan
-        && crate::routing::coordinate_fan(scene, o, &mut out);
+    let bundle = concept_sides.is_some() && (is_star_fan || branches);
+    // Independent facing-port snaps can pull the center pair of an
+    // even fan off its row. Allocate the whole bundle together.
+    assign_ports(
+        scene,
+        o,
+        &requests,
+        &rects,
+        pins,
+        if bundle {
+            PortAlignment::Bundle
+        } else if previous.is_none() {
+            PortAlignment::Facing
+        } else {
+            PortAlignment::Retained
+        },
+        &mut out,
+    )?;
+    let coordinated_fan = bundle && crate::routing::coordinate_fan(scene, o, &mut out);
+    if !coordinated_fan {
+        crate::routing::route_all(scene, o, previous, &mut out)?;
+        crate::routing::nudge_channels(scene, o, &mut out);
+    }
 
     let has_route_ann = scene.edges.iter().any(|e| {
         effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref())
@@ -4071,33 +3586,26 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
     Ok((out, coordinated_fan, coordinated_loops))
 }
 
+/// Size required by the text, explicit ports and authored constraints,
+/// before the router asks for additional attachment slots.
+pub(crate) fn intrinsic_sizes(scene: &SceneGraph, o: &LayoutOptions) -> Result<Vec<Point>, Error> {
+    let annotations: Vec<_> = scene
+        .nodes
+        .iter()
+        .map(|n| effective_annotations(scene, &n.id, &n.annotations, o.variant.as_deref()))
+        .collect();
+    compute_base_sizes(scene, &parse_pin_locks(&annotations, o)?, o)
+}
+
 fn layout_pass(
     scene: &SceneGraph,
     options: &LayoutOptions,
     previous: Option<&Layout>,
     spacing: f64,
+    packing: Packing,
+    plane_sizes: Option<&[Point]>,
 ) -> Result<Layout, Error> {
     let o = options;
-    if !o.grid.is_finite()
-        || o.grid <= 0.
-        || [
-            o.margin,
-            o.stub,
-            o.port_spacing,
-            o.corner,
-            o.lane_spacing,
-            o.container_padding,
-        ]
-        .iter()
-        .any(|x| !x.is_finite() || *x <= 0.)
-        || !o.target_aspect_ratio.is_finite()
-        || o.target_aspect_ratio <= 0.
-        || o.stub < o.margin
-    {
-        return Err(Error::Layout(
-            "layout distances must be positive and stub >= margin".into(),
-        ));
-    }
     validate_model(scene, o)?;
     // Build each semantic entity key once. Previously the global key serialized
     // all entities again, making a small container edit pay twice for the graph.
@@ -4110,20 +3618,13 @@ fn layout_pass(
         cached.reused_routes = cached.routes.len();
         cached.solved_nodes = 0;
         cached.stability = StabilityMetrics::default();
-        for label in &mut cached.labels {
-            if let Some(edge) = scene.edge(&label.feature) {
-                label.text = crate::labels::connection_text(scene, edge);
-            } else if let Some(node) = scene.node(&label.feature) {
-                label.text = crate::labels::node_title(node);
-            } else if let Some((node, port)) = label.feature.rsplit_once('#')
-                && let Some(p) = scene.node(node).and_then(|n| n.ports.get(port))
-            {
-                label.text = p.label.clone();
-            }
-        }
-        if validate(scene, &cached, o).is_ok() && crate::labels::placements_clear(scene, &cached) {
+        refresh_labels(scene, &mut cached);
+        if validate(scene, &cached, o).is_ok() {
             return Ok(cached);
         }
+        // The semantic key matched but the cached geometry was damaged.
+        // Do not feed that same layout back into the incremental solver.
+        return layout_pass(scene, options, None, spacing, packing, plane_sizes);
     }
     if let Some(prior) = previous.filter(|p| p.cache_config == cache_config)
         && let Some(mut local) = local_query(scene, options, prior, &entity_keys)
@@ -4144,116 +3645,427 @@ fn layout_pass(
         .map(|node| effective_annotations(scene, &node.id, &node.annotations, o.variant.as_deref()))
         .collect();
     let locks = parse_pin_locks(&annotations, o)?;
-    let base_sizes = compute_base_sizes(scene, &locks, o)?;
+    let base_sizes = match plane_sizes {
+        Some(sizes) => sizes.to_vec(),
+        None => compute_base_sizes(scene, &locks, o)?,
+    };
 
-    let (mut out, coordinated_fan, coordinated_loops) = if previous.is_none() && !locks.has_pos_pin
-    {
-        let all_plans = crate::topology::candidates(scene, &base_sizes, o);
-        let mut plans: Vec<TopologyPlan> = all_plans
+    let input = CandidateInput {
+        corridors: &Corridors::new(scene, o),
+        scene,
+        options: o,
+        annotations: &annotations,
+        locks: &locks,
+        base_sizes: &base_sizes,
+        plan: None,
+        previous,
+        spacing,
+        packing,
+    };
+    let fresh = previous.is_none() && !locks.has_pos_pin;
+    let can_arrange = fresh && o.explore_candidates && o.shape_budget != 0;
+    let graph = if can_arrange {
+        crate::presentation::eligible(scene, &base_sizes, o, spacing, false)
+    } else {
+        None
+    };
+    let project = |seed| {
+        let result = finish_candidate(
+            &input,
+            seed,
+            &vec![(None, None); n],
+            &vec![(None, None); n],
+            &[],
+        )
+        .ok()?;
+        validate_geometry(scene, &result.0, o).ok()?;
+        Some(result)
+    };
+    let structured = graph
+        .as_ref()
+        .and_then(|g| g.arrange(scene))
+        .or_else(|| {
+            if can_arrange && o.max_layer_width == 0 {
+                crate::presentation::port_fan(scene, &base_sizes, o, spacing, None)
+            } else {
+                None
+            }
+        })
+        .and_then(project);
+    let compact = graph.as_ref().filter(|_| {
+        structured.is_none()
+            && scene.relations.is_empty()
+            && (5..=24).contains(&n)
+            && (n..=3 * n).contains(&scene.edges.len())
+    });
+    let (mut out, mut coordinated_fan, mut coordinated_loops) = if let Some(result) = structured {
+        result
+    } else if fresh {
+        // A single cyclic component can otherwise exhaust the budget on
+        // permutations of its own nodes before we compare whole drawings.
+        let local;
+        let options = if compact.is_some() && o.shape_budget >= 4 * n * n {
+            local = LayoutOptions {
+                shape_budget: o.shape_budget / 4,
+                ..o.clone()
+            };
+            &local
+        } else {
+            o
+        };
+        let input = CandidateInput { options, ..input };
+        let all_plans = crate::topology::candidates(scene, &base_sizes, options);
+        let mut plans: Vec<_> = all_plans
             .iter()
             .filter(|p| candidate_compatible_with_relations(scene, p))
-            .cloned()
             .collect();
         if plans.is_empty() {
-            plans = all_plans.into_iter().take(1).collect();
+            plans.extend(all_plans.first());
         }
         if spacing > 1.0 {
             plans.truncate(1);
         }
         if plans.len() <= 1 {
-            let input = CandidateInput {
-                scene,
-                options: o,
-                annotations: &annotations,
-                locks: &locks,
-                base_sizes: &base_sizes,
-                plan: plans.first(),
-                previous: None,
-                spacing,
-            };
-            solve_candidate_layout(&input)?
+            solve_candidate_layout(&CandidateInput {
+                plan: plans.first().copied(),
+                ..input
+            })?
         } else {
-            let mut best: Option<(f64, Layout, bool, bool)> = None;
-            let mut first_err: Option<Error> = None;
-            for plan in &plans {
-                let input = CandidateInput {
-                    scene,
-                    options: o,
-                    annotations: &annotations,
-                    locks: &locks,
-                    base_sizes: &base_sizes,
+            let mut best: Option<(f64, (Layout, bool, bool))> = None;
+            let mut first_err = None;
+            for plan in plans {
+                let trial = solve_candidate_layout(&CandidateInput {
                     plan: Some(plan),
-                    previous: None,
-                    spacing,
-                };
-                match solve_candidate_layout(&input) {
-                    Ok((cand_out, fan, loops)) => {
-                        if let Err(ve) = validate(scene, &cand_out, o) {
-                            if first_err.is_none() {
-                                first_err = Some(ve);
-                            }
-                            continue;
-                        }
-                        let s = score_candidate_preview(scene, o, plan, &cand_out);
-                        let replace = match &best {
-                            None => true,
-                            Some((best_s, _, _, _)) => s < *best_s - 1e-6,
-                        };
-                        if replace {
-                            best = Some((s, cand_out, fan, loops));
+                    ..input
+                })
+                .and_then(|result| {
+                    validate_geometry(scene, &result.0, o)?;
+                    Ok(result)
+                });
+                match trial {
+                    Ok(result) => {
+                        let score = score_candidate_preview(scene, o, plan, &result.0);
+                        if best.as_ref().is_none_or(|(prev, _)| score < *prev - 1e-6) {
+                            best = Some((score, result));
                         }
                     }
                     Err(e) => {
-                        if first_err.is_none() {
-                            first_err = Some(e);
-                        }
+                        first_err.get_or_insert(e);
                     }
                 }
             }
-            if let Some((_, cand_out, fan, loops)) = best {
-                (cand_out, fan, loops)
-            } else {
-                return Err(first_err
-                    .unwrap_or_else(|| Error::Layout("no feasible candidate layout".into())));
-            }
+            best.map(|(_, result)| result).ok_or_else(|| {
+                first_err.unwrap_or_else(|| Error::Layout("no feasible candidate layout".into()))
+            })?
         }
     } else {
-        let input = CandidateInput {
-            scene,
-            options: o,
-            annotations: &annotations,
-            locks: &locks,
-            base_sizes: &base_sizes,
-            plan: None,
-            previous,
-            spacing,
-        };
         solve_candidate_layout(&input)?
     };
 
-    let has_hard_geometry = annotations
-        .iter()
-        .any(|list| list.iter().any(|a| a.name == "pin"))
-        || scene.edges.iter().any(|e| {
-            effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref())
-                .iter()
-                .any(|a| a.name == "route")
-        })
-        || scene.relations.iter().any(|r| r.gap_grid.is_some());
-    out.labels = match crate::labels::place(scene, o, &out) {
-        Ok(labels) => labels,
-        Err(Error::Layout(message)) if message.starts_with("no feasible label position") => {
-            if previous.is_none() && spacing < 2.25 && !has_hard_geometry {
-                // Caption space is part of fresh layout feasibility. Retry with
-                // more whitespace rather than rejecting an unconstrained graph.
-                return layout_pass(scene, options, None, spacing * 1.5);
+    let score = |layout: &mut Layout, incumbent: f64, crossings: usize| {
+        let Ok(labels) = crate::labels::place(scene, o, layout) else {
+            return f64::INFINITY;
+        };
+        layout.labels = labels;
+        let cost = geometry_score(scene, o, layout);
+        // Opening a crowded lane can remove both the obstruction and
+        // the leader it forced. Credit both when deciding whether the
+        // trial is close enough to warrant reflow.
+        let mut recoverable = 0.;
+        let mut leaders = 0.;
+        for p in &layout.labels {
+            if crate::labels::interrupted(layout, p) {
+                recoverable += 8. * o.weights.pill;
+                leaders += leader_cost(o, p);
             }
-            crate::labels::place_with_fallback(scene, o, &out)?
         }
-        Err(error) => return Err(error),
+        if crossings > 0
+            && leaders > 0.
+            && crate::routing::route_crossings_and_overlaps(scene, layout).0 < crossings
+        {
+            recoverable += leaders;
+        }
+        if fresh && recoverable > 0. && cost - recoverable < incumbent {
+            fit_short_captions(scene, o, layout, true);
+            geometry_score(scene, o, layout)
+        } else {
+            cost
+        }
     };
+    let align = |drawing: &mut Layout, cost| {
+        if let Some(mut trial) = crate::routing::separate_facing_turns(scene, o, drawing)
+            && validate_geometry(scene, &trial, o).is_ok()
+            && score(&mut trial, cost, 0) < geometry_score(scene, o, drawing) - 1e-6
+            && trial.labels.iter().filter(|lb| lb.callout).count()
+                <= drawing.labels.iter().filter(|lb| lb.callout).count()
+            && crate::labels::placements_clear(scene, &trial)
+        {
+            *drawing = trial;
+        }
+    };
+    let defects = |l: &Layout| {
+        let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, l);
+        let [interrupted, leaders, detached] = crate::labels::caption_defects(l);
+        let minimum = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+        let jogs = l
+            .routes
+            .values()
+            .map(|r| crate::labels::interior_micro_jog_count(&r.points, minimum))
+            .sum();
+        [crossings, overlaps, interrupted, leaders, detached, jogs]
+    };
+    if let Some(g) = compact {
+        let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, &out);
+        let mut bends = 0;
+        let mut detour = false;
+        for e in &scene.edges {
+            if e.source.node == e.target.node {
+                continue;
+            }
+            let p = crate::routing::coalesced(&out.routes[&e.id].points);
+            if let (Some(a), Some(b)) = (p.first(), p.last()) {
+                bends += p.len().saturating_sub(2);
+                let length = p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+                detour |= length > 2. * a.manhattan_distance(*b).max(2. * o.stub);
+            }
+        }
+        let mut best = score(&mut out, f64::INFINITY, 0);
+        let frame = crate::render::bounds(scene, &out);
+        // Even a crossing-free candidate can collapse into a strip with
+        // unreadable captions when fit to the requested viewport.
+        let width = frame.w / o.target_aspect_ratio;
+        let strip = width.max(frame.h) > 450. && width.max(frame.h) > 1.6 * width.min(frame.h);
+        if crossings > 0
+            || overlaps > 0
+            || bends > 2 * scene.edges.len()
+            || strip
+            || detour
+            || !best.is_finite()
+            || out.labels.iter().any(|l| {
+                l.callout || crate::labels::interrupted(&out, l) || crate::labels::detached(&out, l)
+            })
+        {
+            use crate::presentation::SearchRound::{Shuffle, Walk};
+            // Keep the original share for each descent. Reserve provably
+            // dominated swaps for a separate round on the finished layout.
+            let mut saved = 0;
+            for round in [Walk, Shuffle] {
+                let repair = round == Shuffle;
+                if repair
+                    && best.is_finite()
+                    && matches!(
+                        crate::routing::route_crossings_and_overlaps(scene, &out),
+                        (0, 0, _, _)
+                    )
+                {
+                    break;
+                }
+                let prior_states = out.shape_search_states;
+                let (alternatives, pruned) =
+                    g.compact(o.shape_budget.saturating_sub(prior_states + saved), round);
+                saved += pruned;
+                let examined = alternatives.first().map_or(0, |a| a.search_states);
+                for (index, seed) in alternatives.into_iter().enumerate() {
+                    if best.is_finite()
+                        && (repair
+                            || (index >= 3 && best < o.weights.bend * scene.edges.len() as f64))
+                        && !out
+                            .labels
+                            .iter()
+                            .any(|l| l.callout || crate::labels::interrupted(&out, l))
+                        && matches!(
+                            crate::routing::route_crossings_and_overlaps(scene, &out),
+                            (0, 0, _, _)
+                        )
+                    {
+                        break;
+                    }
+                    if let Some((mut trial, fan, loops)) = project(seed) {
+                        let cost = score(&mut trial, best, 0);
+                        if cost < best - 1e-6 {
+                            (out, coordinated_fan, coordinated_loops) = (trial, fan, loops);
+                            best = cost;
+                        }
+                    }
+                }
+                out.shape_search_states = prior_states + examined;
+            }
+        }
+        let finish = |drawing: &mut Layout, cost: f64| {
+            crate::routing::improve_attachments(scene, o, drawing, Some(cost));
+            fit_short_captions(scene, o, drawing, true);
+            align(drawing, cost);
+        };
+        // A free port move can already remove the last crossing. Compare
+        // fully attached drawings before changing a successful order.
+        if best.is_finite() {
+            finish(&mut out, best);
+            best = geometry_score(scene, o, &out);
+        }
+        let mut current = defects(&out);
+        let turns = |l: &Layout| {
+            l.routes
+                .values()
+                .map(|r| crate::routing::coalesced(&r.points).len().saturating_sub(2))
+                .sum::<usize>()
+        };
+        use crate::presentation::SearchRound;
+        // A circuitous drawing can be free of crossings. Spend leftover
+        // states on simpler alternatives while the average connector
+        // still turns at least once.
+        let settled = |drawing: &Layout| turns(drawing) < scene.edges.len();
+        for round in [SearchRound::Refine, SearchRound::Restart] {
+            if best.is_finite() && current == [0; 6] && settled(&out) {
+                break;
+            }
+            let prior = out.shape_search_states;
+            let (extra, _) = g.compact(o.shape_budget.saturating_sub(prior), round);
+            let examined = extra.first().map_or(0, |a| a.search_states);
+            for seed in extra {
+                let Some((mut trial, fan, loops)) = project(seed) else {
+                    continue;
+                };
+                let cost = score(&mut trial, best, current[0]);
+                if cost >= best - 1e-6 {
+                    continue;
+                }
+                finish(&mut trial, cost);
+                let cost = geometry_score(scene, o, &trial);
+                let after = defects(&trial);
+                // The last round is for resolving visible problems. A
+                // narrower frame alone need not justify extra corners.
+                if round == SearchRound::Restart
+                    && after == current
+                    && best.is_finite()
+                    && turns(&trial) >= turns(&out)
+                {
+                    continue;
+                }
+                if cost < best - 1e-6
+                    && (!best.is_finite() || after.iter().zip(current).all(|(&a, b)| a <= b))
+                {
+                    (out, coordinated_fan, coordinated_loops) = (trial, fan, loops);
+                    current = after;
+                    best = cost;
+                    if current == [0; 6] && settled(&out) {
+                        break;
+                    }
+                }
+            }
+            out.shape_search_states = prior + examined;
+        }
+    }
+    let mut edge_annotations = false;
+    let routed = scene.edges.iter().any(|e| {
+        let rules = effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref());
+        edge_annotations |= !rules.is_empty();
+        rules.iter().any(|a| a.name == "route")
+    });
+    let has_hard_geometry = routed
+        || annotations.iter().flatten().any(|a| a.name == "pin")
+        || scene.relations.iter().any(|r| r.gap_grid.is_some());
+    if out.labels.is_empty() {
+        out.labels = match crate::labels::place(scene, o, &out) {
+            Ok(labels) => labels,
+            Err(Error::Layout(message)) if message.starts_with("no feasible label position") => {
+                if previous.is_none() && spacing < 2.25 && !has_hard_geometry {
+                    // Caption space is part of fresh layout feasibility. Retry with
+                    // more whitespace rather than rejecting an unconstrained graph.
+                    return layout_pass(scene, options, None, spacing * 1.5, packing, plane_sizes);
+                }
+                crate::labels::place_with_fallback(scene, o, &out)?
+            }
+            Err(error) => return Err(error),
+        };
+    }
+    let adjust = compact.is_none()
+        && previous.is_none()
+        && o.explore_candidates
+        && o.shape_budget != 0
+        && !edge_annotations;
+    if adjust
+        && n <= 64
+        && scene
+            .nodes
+            .iter()
+            .all(|n| !n.container && n.parent.is_none() && n.ports.is_empty())
+    {
+        fit_short_captions(scene, o, &mut out, fresh && !has_hard_geometry);
+        // A position pin locks the box. Unconstrained endpoints may
+        // still meet on a common track if their centers remain fixed.
+        if locks.has_pos_pin
+            && scene.edges.iter().all(|e| {
+                e.source.constraint == PortConstraint::Free
+                    && e.target.constraint == PortConstraint::Free
+            })
+        {
+            align(&mut out, f64::INFINITY);
+        }
+    }
+    let grouped = adjust && fresh && !has_hard_geometry && scene.nodes.iter().any(|n| n.container);
+    if grouped && n <= 64 {
+        let mut trial = out.clone();
+        let cost = geometry_score(scene, o, &out);
+        crate::routing::improve_attachments(scene, o, &mut trial, Some(cost));
+        fit_short_captions(scene, o, &mut trial, false);
+        if crate::labels::caption_defects(&trial) <= crate::labels::caption_defects(&out)
+            && geometry_score(scene, o, &trial) < cost - 1e-6
+            && crate::labels::placements_clear(scene, &trial)
+            && validate_geometry(scene, &trial, o).is_ok()
+        {
+            out = trial;
+        }
+    }
     if !coordinated_fan && !coordinated_loops {
         crate::labels::polish_channels(scene, o, &mut out);
+    }
+    // The continuous channel shifts can move a crossing back over the
+    // arrowhead. Check the actual final channels before building zones.
+    if compact.is_some() && crate::routing::route_crossings_and_overlaps(scene, &out).0 > 0 {
+        crate::routing::space_crossings(scene, o, &mut out);
+    }
+    if compact.is_some() || (grouped && n <= 64) {
+        crate::routing::resolve_last_crossing(scene, o, &mut out);
+    }
+    if grouped && n <= 128 {
+        if n <= 64 {
+            crate::routing::groups::shorten_pair(scene, o, &mut out);
+        }
+        crate::routing::groups::space_walls(scene, o, &mut out);
+        if packing == Packing::Normal
+            && n <= 32
+            && o.shape_budget >= 3
+            && scene.nodes.iter().all(|n| n.ports.is_empty())
+        {
+            let mut current = defects(&out);
+            // Only revisit a constrained channel if the final routes still
+            // have a visible defect. Compare complete, validated drawings.
+            for candidate in [Packing::Open, Packing::Reverse] {
+                if current == [0; 6] {
+                    break;
+                }
+                let Ok(trial) = layout_pass(scene, o, None, spacing, candidate, plane_sizes) else {
+                    continue;
+                };
+                let after = defects(&trial);
+                if after == current || after.iter().zip(current).any(|(&a, b)| a > b) {
+                    continue;
+                }
+                let cost = geometry_score(scene, o, &out);
+                // Give a clear drawing a little more room. The viewport
+                // penalty rises sharply at small text sizes and can
+                // otherwise prefer a label beside the wrong arrow.
+                let allowance = if after == [0; 6] {
+                    (cost * 0.15).min(o.weights.crossing * 0.5)
+                } else {
+                    0.
+                };
+                if geometry_score(scene, o, &trial) < cost + allowance {
+                    current = after;
+                    out = trial;
+                }
+            }
+        }
     }
     populate_zones(scene, &mut out, o.grid);
     if let Some(prior) = previous {
@@ -4262,9 +4074,201 @@ fn layout_pass(
     out.cache_key = cache_key;
     out.cache_config = cache_config;
     out.entity_keys = entity_keys;
-    validate(scene, &out, o)?;
+    validate_drawing(scene, &out, o)?;
     Ok(out)
 }
+/// Projecting ports can leave a label across a neighboring lane. First try
+/// moving those lanes together. For a short straight link we can also
+/// stretch a column. Check constraints and the fitted score after reflow.
+pub(crate) fn fit_short_captions(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    out: &mut Layout,
+    can_stretch: bool,
+) {
+    let fit = |l: &Layout| {
+        let b = crate::render::bounds(scene, l);
+        (b.w / o.target_aspect_ratio).max(b.h)
+    };
+    let needs_space = |l: &Layout, p: &crate::labels::LabelPlacement| {
+        p.callout || crate::labels::interrupted(l, p) || crate::labels::detached(l, p)
+    };
+    let crowded: Vec<_> = out
+        .labels
+        .iter()
+        .filter(|p| needs_space(out, p))
+        .take(3)
+        .map(|p| p.feature.clone())
+        .collect();
+    'caption: for feature in crowded {
+        let Some(label) = out
+            .labels
+            .iter()
+            .find(|p| p.feature == feature && needs_space(out, p))
+        else {
+            continue;
+        };
+        let Some(route) = out.routes.get(&label.feature) else {
+            continue;
+        };
+        let p = crate::routing::coalesced(&route.points);
+        let horizontal = !crate::labels::is_vertical_at_arc(&p, label.slide);
+        let before = crate::labels::caption_defects(out);
+        let acceptable = |trial: &mut Layout| {
+            if validate_geometry(scene, trial, o).is_err() {
+                return false;
+            }
+            let Ok(labels) = crate::labels::place(scene, o, trial) else {
+                return false;
+            };
+            trial.labels = labels;
+            let after = crate::labels::caption_defects(trial);
+            after[0] <= before[0]
+                && after[1] <= before[1]
+                && after < before
+                && crate::labels::placements_clear(scene, trial)
+                && (fit(trial) <= 1.08 * fit(out)
+                    || geometry_score(scene, o, trial) < geometry_score(scene, o, out) - 1e-6)
+        };
+        // A guard on one of two opposing transitions can be crowded
+        // by a third wire. Try the other outside band without moving
+        // either box or changing the underlying paths.
+        let free = |e: &Edge| {
+            e.source.node != e.target.node
+                && [&e.source, &e.target]
+                    .iter()
+                    .all(|p| p.port.is_none() && p.constraint == PortConstraint::Free)
+                && crate::routing::coalesced(&out.routes[&e.id].points).len() == 2
+                && effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref())
+                    .is_empty()
+        };
+        if let Some(a) = scene.edge(&feature).filter(|e| free(e))
+            && let Some(b) = scene.edges.iter().find(|b| {
+                b.source.node == a.target.node && b.target.node == a.source.node && free(b)
+            })
+        {
+            let mut trial = out.clone();
+            for (from, to) in [(a, b), (b, a)] {
+                let mut points = out.routes[&from.id].points.clone();
+                points.reverse();
+                trial.routes.get_mut(&to.id).unwrap().points = points;
+                for start in [true, false] {
+                    let key = port_key(to, start);
+                    let mut port = out.ports[&port_key(from, !start)].clone();
+                    port.key.clone_from(&key);
+                    trial.ports.insert(key, port);
+                }
+            }
+            if acceptable(&mut trial) {
+                *out = trial;
+                continue;
+            }
+        }
+        for opposite in [false, true] {
+            if let Some(mut trial) =
+                crate::routing::open_caption_band(scene, o, out, label, horizontal, opposite)
+                && acceptable(&mut trial)
+            {
+                *out = trial;
+                continue 'caption;
+            }
+        }
+        // A pinned drawing can move a free lane but its node and port
+        // coordinates must remain untouched.
+        if !can_stretch {
+            continue;
+        }
+        let stretch = |x_axis: bool, cut: f64, extra: f64| {
+            let mut trial = crate::routing::stretch_band(scene, out, x_axis, cut, extra)?;
+            acceptable(&mut trial).then_some(trial)
+        };
+
+        if p.len() == 2 {
+            // A crossing or elbow can divide a long segment into two short
+            // runs. Keep the stubs attached and try room for one caption on
+            // either end, even if the whole segment is already wide enough.
+            let along = |p: Point| if horizontal { p.x } else { p.y };
+            let size = if horizontal {
+                label.bounds.w
+            } else {
+                label.bounds.h
+            };
+            let (a, b) = (along(p[0]), along(p[1]));
+            let (lo, hi) = (a.min(b), a.max(b));
+            let gap = size + 2. * o.margin;
+            // A long run may be just a few pixels short of a clear
+            // stretch on either side of an elbow. Try one smaller
+            // expansion before inserting a whole caption of whitespace.
+            let small = if label.callout {
+                (2. * o.stub).min(gap)
+            } else if crate::labels::detached(out, label) {
+                gap * 0.4
+            } else {
+                0.
+            };
+            for (cut, extra) in [
+                (
+                    (lo + hi) * 0.5,
+                    size + if crate::labels::detached(out, label) {
+                        o.margin
+                    } else {
+                        2. * o.stub
+                    } - (hi - lo),
+                ),
+                ((lo + hi) * 0.5, small),
+                (lo + o.stub, small),
+                (hi - o.stub - 1e-4, small),
+                (lo + o.stub, gap),
+                (hi - o.stub - 1e-4, gap),
+            ] {
+                if extra > 0.
+                    && cut > lo
+                    && cut < hi
+                    && let Some(trial) = stretch(horizontal, cut, extra)
+                {
+                    *out = trial;
+                    continue 'caption;
+                }
+            }
+        }
+        // The caption anchor can line up with a port on a wider
+        // neighbor in a different row. The middle of the same run
+        // may let us open the gap without splitting that node.
+        if p.len() > 2 && horizontal {
+            let a = label.anchor;
+            let mid = p
+                .windows(2)
+                .find(|s| {
+                    (a.y - s[0].y).abs() < 1e-6
+                        && (a.y - s[1].y).abs() < 1e-6
+                        && a.x >= s[0].x.min(s[1].x)
+                        && a.x <= s[0].x.max(s[1].x)
+                })
+                .map(|s| (s[0].x + s[1].x) * 0.5)
+                .filter(|x| (x - a.x).abs() > 1e-6);
+            for fraction in [0.25, 0.5] {
+                for cut in [Some(a.x), mid].into_iter().flatten() {
+                    if let Some(trial) = stretch(true, cut, fraction * label.bounds.w + o.margin) {
+                        *out = trial;
+                        continue 'caption;
+                    }
+                }
+            }
+        }
+        // On a vertical bundle an adjacent column may be the only obstacle
+        // to a flush caption. Open up to half its width on either side.
+        if !horizontal {
+            let half = label.bounds.w * 0.5 + o.margin;
+            for cut in [label.anchor.x - half, label.anchor.x + half] {
+                if let Some(trial) = stretch(true, cut, half) {
+                    *out = trial;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 pub fn effective_annotations(
     scene: &SceneGraph,
     id: &str,
@@ -4272,8 +4276,14 @@ pub fn effective_annotations(
     variant: Option<&str>,
 ) -> Vec<Annotation> {
     let mut out = inline.to_vec();
-    for rule in &scene.layout_rules {
-        if rule.target == id && (rule.variant.is_none() || rule.variant.as_deref() == variant) {
+    // Defaults override inline rules. A selected variant always takes precedence
+    // over defaults, independent of where its block appears in the file.
+    for layer in std::iter::once(None).chain(variant.map(Some)) {
+        for rule in scene
+            .layout_rules
+            .iter()
+            .filter(|r| r.target == id && r.variant.as_deref() == layer)
+        {
             for ann in &rule.annotations {
                 if let Some(i) = out.iter().position(|a| a.name == ann.name) {
                     out[i] = ann.clone();
@@ -4284,69 +4294,6 @@ pub fn effective_annotations(
         }
     }
     out
-}
-fn coordinate(
-    expr: &str,
-    scene: &SceneGraph,
-    rects: &[Rect],
-    x: bool,
-    grid: f64,
-    scope: Option<&str>,
-) -> Result<f64, Error> {
-    if let Some(n) = number(expr) {
-        return Ok(n * grid);
-    }
-    let e = expr.replace(' ', "");
-    let split = e
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| *c == '+' || *c == '-')
-        .map(|(i, _)| i);
-    let (base, delta) = if let Some(i) = split {
-        (
-            &e[..i],
-            number(&e[i..]).ok_or_else(|| Error::Layout(format!("invalid coordinate {expr}")))?
-                * grid,
-        )
-    } else {
-        (e.as_str(), 0.)
-    };
-    let (id, anchor) = base
-        .rsplit_once('.')
-        .filter(|(_, a)| matches!(*a, "N" | "E" | "S" | "W" | "x" | "y"))
-        .unwrap_or((base, if x { "x" } else { "y" }));
-    let i = coordinate_index(scene, id, scope)
-        .ok_or_else(|| Error::Layout(format!("unknown coordinate anchor {id}")))?;
-    let r = rects[i];
-    Ok(match anchor {
-        "N" => r.top(),
-        "E" => r.right(),
-        "S" => r.bottom(),
-        "W" => r.left(),
-        "x" => r.x,
-        "y" => r.y,
-        _ => unreachable!(),
-    } + delta)
-}
-fn coordinate_index(scene: &SceneGraph, id: &str, scope: Option<&str>) -> Option<usize> {
-    crate::model::resolve_scoped_index(scene, scope, id)
-}
-fn pin_anchor_raw(expr: &str) -> Option<String> {
-    let e = expr.replace(' ', "");
-    if number(&e).is_some() {
-        return None;
-    }
-    let split = e
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| *c == '+' || *c == '-')
-        .map(|(i, _)| i);
-    let base = split.map_or(e.as_str(), |i| &e[..i]);
-    let raw = base
-        .rsplit_once('.')
-        .filter(|(_, a)| matches!(*a, "N" | "E" | "S" | "W" | "x" | "y"))
-        .map_or(base, |(id, _)| id);
-    (!raw.is_empty()).then(|| raw.to_string())
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnchorPart {
@@ -4365,16 +4312,19 @@ struct RelativePin {
 fn relative_constraint(
     expr: &str,
     scene: &SceneGraph,
-    rects: &[Rect],
     x: bool,
     grid: f64,
     scope: Option<&str>,
-) -> Result<Option<RelativePin>, Error> {
-    if number(expr).is_some() {
-        return Ok(None);
-    }
-    let e = expr.replace(' ', "");
-    let base = e.split(['+', '-']).next().unwrap();
+) -> Result<RelativePin, Error> {
+    let e: String = expr.split_whitespace().collect();
+    let (base, delta) = match e.find(['+', '-']) {
+        Some(i) => (
+            &e[..i],
+            number(&e[i..]).ok_or_else(|| Error::Layout(format!("invalid coordinate {expr}")))?
+                * grid,
+        ),
+        None => (e.as_str(), 0.),
+    };
     let (id, anchor) = base
         .rsplit_once('.')
         .filter(|(_, a)| matches!(*a, "N" | "E" | "S" | "W" | "x" | "y"))
@@ -4384,63 +4334,142 @@ fn relative_constraint(
             "a relative pin must reference the same coordinate axis".into(),
         ));
     }
-    let j = coordinate_index(scene, id, scope)
+    let target = resolve_scoped_index(scene, scope, id)
         .ok_or_else(|| Error::Layout(format!("unknown coordinate anchor {id}")))?;
-    let value = coordinate(expr, scene, rects, x, grid, scope)?;
-    let (part, anchor_val) = match anchor {
-        "W" => (AnchorPart::MinWall, rects[j].x - rects[j].w * 0.5),
-        "E" => (AnchorPart::MaxWall, rects[j].x + rects[j].w * 0.5),
-        "N" => (AnchorPart::MinWall, rects[j].y - rects[j].h * 0.5),
-        "S" => (AnchorPart::MaxWall, rects[j].y + rects[j].h * 0.5),
-        "x" => (AnchorPart::Center, rects[j].x),
-        _ => (AnchorPart::Center, rects[j].y),
+    let part = match anchor {
+        "W" | "N" => AnchorPart::MinWall,
+        "E" | "S" => AnchorPart::MaxWall,
+        _ => AnchorPart::Center,
     };
-    Ok(Some(RelativePin {
-        target: j,
+    Ok(RelativePin {
+        target,
         part,
-        delta: value - anchor_val,
-    }))
+        delta,
+    })
 }
-fn check_pin_cycles(scene: &SceneGraph, anns: &[Vec<Annotation>]) -> Result<(), Error> {
-    fn visit(i: usize, edges: &[Vec<usize>], state: &mut [u8]) -> bool {
-        if state[i] == 1 {
-            return false;
-        }
-        if state[i] == 2 {
-            return true;
-        }
-        state[i] = 1;
-        for &j in &edges[i] {
-            if !visit(j, edges, state) {
-                return false;
+
+struct PositionPins {
+    pins: Vec<(Option<f64>, Option<f64>)>,
+    relatives: Vec<(Option<RelativePin>, Option<RelativePin>)>,
+}
+fn position_pins(
+    scene: &SceneGraph,
+    annotations: &[Vec<Annotation>],
+    o: &LayoutOptions,
+) -> Result<PositionPins, Error> {
+    let n = scene.nodes.len();
+    let mut pins = vec![(None, None); n];
+    let mut relatives = vec![(None, None); n];
+    for (i, list) in annotations.iter().enumerate() {
+        for a in list.iter().filter(|a| a.name == "pin") {
+            if let Some(v) = a.attrs.get("grid") {
+                let (x, y) = grid_pair(&v.text)
+                    .ok_or_else(|| Error::Layout("@pin(grid:) requires two numbers".into()))?;
+                pins[i] = (Some(x * o.grid), Some(y * o.grid));
+                relatives[i] = (None, None);
+            }
+            for (key, x) in [("x", true), ("y", false)] {
+                let Some(v) = a.attrs.get(key) else { continue };
+                let (absolute, relative) = if x {
+                    (&mut pins[i].0, &mut relatives[i].0)
+                } else {
+                    (&mut pins[i].1, &mut relatives[i].1)
+                };
+                *absolute = number(&v.text).map(|value| value * o.grid);
+                *relative = if absolute.is_some() {
+                    None
+                } else {
+                    Some(relative_constraint(
+                        &v.text,
+                        scene,
+                        x,
+                        o.grid,
+                        scene.nodes[i].parent.as_deref(),
+                    )?)
+                };
             }
         }
-        state[i] = 2;
-        true
     }
-    let mut deps = vec![Vec::new(); scene.nodes.len()];
-    for (i, list) in anns.iter().enumerate() {
-        let scope = scene.nodes[i].parent.as_deref();
-        for a in list.iter().filter(|a| a.name == "pin") {
-            for key in ["x", "y"] {
-                if let Some(v) = a.attrs.get(key)
-                    && let Some(raw) = pin_anchor_raw(&v.text)
-                    && let Some(target) = crate::model::resolve_scoped_node(scene, scope, &raw)
-                    && let Some(j) = scene.index(&target.id)
-                {
-                    deps[i].push(j);
+    Ok(PositionPins { pins, relatives })
+}
+
+/// Seed each axis in dependency order. The quadratic projection below keeps
+/// the original wall/center equations as hard constraints after resizing.
+fn resolve_pins(
+    rects: &mut [Rect],
+    pins: &mut [(Option<f64>, Option<f64>)],
+    relatives: &[(Option<RelativePin>, Option<RelativePin>)],
+) -> Result<(), Error> {
+    let n = rects.len();
+    for x in [true, false] {
+        let mut dependents = vec![Vec::new(); n];
+        let mut ready = Vec::new();
+        for (i, &(rx, ry)) in relatives.iter().enumerate() {
+            if let Some(pin) = if x { rx } else { ry } {
+                dependents[pin.target].push((i, pin));
+            } else {
+                ready.push(i);
+            }
+        }
+        let mut count = 0;
+        while let Some(i) = ready.pop() {
+            count += 1;
+            if let Some(value) = if x { pins[i].0 } else { pins[i].1 } {
+                if !value.is_finite() {
+                    return Err(Error::Layout("pin coordinates must be finite".into()));
+                }
+                if x {
+                    rects[i].x = value
+                } else {
+                    rects[i].y = value
                 }
             }
+            let r = rects[i];
+            let (center, extent) = if x { (r.x, r.w) } else { (r.y, r.h) };
+            for &(j, pin) in &dependents[i] {
+                let value = match pin.part {
+                    AnchorPart::Center => center,
+                    AnchorPart::MinWall => center - extent * 0.5,
+                    AnchorPart::MaxWall => center + extent * 0.5,
+                } + pin.delta;
+                if x {
+                    pins[j].0 = Some(value)
+                } else {
+                    pins[j].1 = Some(value)
+                }
+                ready.push(j);
+            }
         }
-    }
-    let mut state = vec![0; deps.len()];
-    for i in 0..deps.len() {
-        if !visit(i, &deps, &mut state) {
+        if count != n {
             return Err(Error::Layout("cyclic relative pin anchors".into()));
         }
     }
     Ok(())
 }
+/// Height of an east or west attachment, shared by the initial rank
+/// ordering, owner alignment and corridor bias.
+fn wall_row(node: &Node, r: Rect, spec: &PortConstraint, grid: f64) -> Option<f64> {
+    match *spec {
+        PortConstraint::FixedPos {
+            side: Side::E | Side::W,
+            offset_grid,
+        } => Some(r.top() + record_slot_offset(node, offset_grid, grid)),
+        PortConstraint::FixedRatio {
+            side: Side::E | Side::W,
+            ratio,
+        } => Some(r.top() + ratio * r.h),
+        _ => None,
+    }
+}
+
+pub(crate) fn peer_row(node: &Node, r: Rect, ep: &Endpoint, grid: f64) -> f64 {
+    ep.port
+        .as_deref()
+        .and_then(|id| node.ports.get(id))
+        .and_then(|port| wall_row(node, r, &port.constraint, grid))
+        .unwrap_or(r.y)
+}
+
 fn fixed_port_y(
     scene: &SceneGraph,
     rects: &[Rect],
@@ -4449,24 +4478,16 @@ fn fixed_port_y(
     expected_side: Side,
     o: &LayoutOptions,
 ) -> Option<f64> {
+    let node = &scene.nodes[node_idx];
     let named = ep
         .port
         .as_deref()
-        .and_then(|p| scene.nodes[node_idx].ports.get(p))
+        .and_then(|p| node.ports.get(p))
         .map(|p| &p.constraint);
-    let r = rects[node_idx];
-    [Some(&ep.constraint), named]
-        .into_iter()
-        .flatten()
-        .find_map(|c| match *c {
-            PortConstraint::FixedPos { side, offset_grid } if side == expected_side => {
-                Some(r.top() + record_slot_offset(&scene.nodes[node_idx], offset_grid, o.grid))
-            }
-            PortConstraint::FixedRatio { side, ratio } if side == expected_side => {
-                Some(r.top() + ratio * r.h)
-            }
-            _ => None,
-        })
+    std::iter::once(&ep.constraint)
+        .chain(named)
+        .filter(|c| c.side() == Some(expected_side))
+        .find_map(|c| wall_row(node, rects[node_idx], c, o.grid))
 }
 
 fn corridor_straddle_bias(
@@ -4491,6 +4512,21 @@ fn corridor_straddle_bias(
     } else {
         return bias;
     };
+    // At a turn around the outside of an owner, measure from the
+    // free-standing node's center. Otherwise the wide face of a bridge
+    // can buy more than one bend of distance and turn both connections
+    // back onto the same side, even with a clear one-elbow route.
+    if scene.nodes[u].parent.is_none()
+        && !scene.nodes[u].container
+        && let Some(owner) = scene.nodes[v]
+            .parent
+            .as_deref()
+            .and_then(|p| scene.index(p))
+        && (ru.y - rects[owner].y).abs() > rects[owner].h * 0.5
+        && (ru.x - rects[owner].x).abs() > (rects[owner].w + ru.w) * 0.5
+    {
+        bias[side_index(inner_side)] += 0.5 * (ru.w - ru.h).max(0.);
+    }
     if effective_ep_side(scene, ep_v, v) != Some(v_side) {
         return bias;
     }
@@ -4556,6 +4592,7 @@ fn corridor_straddle_bias(
 fn choose_attachment_pair(
     scene: &SceneGraph,
     rects: &[Rect],
+    obstacles: &crate::spatial::RectIndex,
     e: &Edge,
     is_reverse_return: bool,
     hint: Option<(Side, Side)>,
@@ -4568,6 +4605,12 @@ fn choose_attachment_pair(
     let mut anc = crate::model::ancestors(scene, &e.source.node);
     anc.extend(crate::model::ancestors(scene, &e.target.node));
     let is_ancestor = |k: usize| anc.contains(&scene.nodes[k].id);
+    let nearby = |a, b| {
+        let area = crate::spatial::span(a, b).inflate(o.margin.max(4.) + 1e-6);
+        obstacles
+            .locate_in_envelope_intersecting(&crate::spatial::envelope(area))
+            .map(|hit| (hit.id, &rects[hit.id]))
+    };
     let src_side = effective_ep_side(scene, &e.source, ai);
     let dst_side = effective_ep_side(scene, &e.target, bi);
     if ai == bi {
@@ -4630,6 +4673,84 @@ fn choose_attachment_pair(
     let y_ov = ra.top() < rb.bottom() && rb.top() < ra.bottom();
     let y_sep = rb.top() - ra.bottom() >= 2. * o.stub || ra.top() - rb.bottom() >= 2. * o.stub;
     let x_ov = ra.left() < rb.right() && rb.left() < ra.right();
+    // A turn between stacked groups must go around the lower title. Test
+    // a lane beyond the group wall too, including on the title's side.
+    let stacked = x_ov
+        && y_sep
+        && matches!(
+            (&scene.nodes[ai].parent, &scene.nodes[bi].parent),
+            (Some(a), Some(b)) if a != b
+        );
+    // Reciprocal diagonals between two stacked rows alternate around
+    // the central gap. Keep the descending link there and take the
+    // ascending one around the outside of the rightmost column.
+    if x_sep
+        && y_sep
+        && ra.x > rb.x
+        && src_side.is_none()
+        && dst_side.is_none()
+        && let (Some(a), Some(b)) = (&scene.nodes[ai].parent, &scene.nodes[bi].parent)
+        && a != b
+        && let (Some(u), Some(v)) = (scene.index(a), scene.index(b))
+        && (rects[u].x - rects[v].x).abs() <= o.stub
+        && (rects[u].right() - ra.right() - o.container_padding).abs() <= o.stub
+        && scene.edges.iter().any(|other| {
+            let (Some(i), Some(j)) = (
+                scene.index(&other.source.node),
+                scene.index(&other.target.node),
+            ) else {
+                return false;
+            };
+            scene.nodes[i].parent.as_ref() == Some(b)
+                && scene.nodes[j].parent.as_ref() == Some(a)
+                && rects[i].center().distance(Point::new(ra.x, rb.y)) <= o.stub
+                && rects[j].center().distance(Point::new(rb.x, ra.y)) <= o.stub
+                && other.source.constraint == PortConstraint::Free
+                && other.target.constraint == PortConstraint::Free
+        })
+    {
+        return (if ra.y < rb.y { Side::S } else { Side::E }, Side::N);
+    }
+    // Unloaded, opposing faces with an unobstructed center line
+    // attain the global lower bound on length and bends. A different
+    // hint, fixed anchor, turn bonus or prior can change the optimum.
+    if prior.is_none() && !is_reverse_return && src_side.is_none() && dst_side.is_none() {
+        let facing = if (ra.y - rb.y).abs() < 1e-7 && x_sep {
+            Some(if ra.x < rb.x {
+                (Side::E, Side::W)
+            } else {
+                (Side::W, Side::E)
+            })
+        } else if (ra.x - rb.x).abs() < 1e-7 && y_sep {
+            Some(if ra.y < rb.y {
+                (Side::S, Side::N)
+            } else {
+                (Side::N, Side::S)
+            })
+        } else {
+            None
+        };
+        if let Some((sa, sb)) = facing
+            && hint.is_none_or(|pair| pair == (sa, sb))
+            && face_peers[ai][side_index(sa)].iter().all(|&k| k == bi)
+            && face_peers[bi][side_index(sb)].iter().all(|&k| k == ai)
+        {
+            let a = point(&scene.nodes[ai], ra, sa, &src_c);
+            let b = point(&scene.nodes[bi], rb, sb, &dst_c);
+            if nearby(a, b).all(|(k, r)| {
+                if k == ai || k == bi {
+                    return true;
+                }
+                if scene.nodes[k].container && is_ancestor(k) {
+                    return container_header_rect(&scene.nodes[k], *r)
+                        .is_none_or(|h| !h.inflate(4.).blocks(a, b));
+                }
+                !r.inflate(o.margin).blocks(a, b)
+            }) {
+                return (sa, sb);
+            }
+        }
+    }
     let mut best = (f64::INFINITY, Side::E, Side::W);
     let sides = [Side::E, Side::W, Side::S, Side::N];
     for sa in sides {
@@ -4639,6 +4760,49 @@ fn choose_attachment_pair(
             }
             let a = point(&scene.nodes[ai], ra, sa, &src_c);
             let b = point(&scene.nodes[bi], rb, sb, &dst_c);
+            // Every path costs at least the distance between the two
+            // attachment points plus the side-specific terms. Apply all
+            // bonuses before pruning. The remaining penalties are nonnegative.
+            let mut side_cost = 0.;
+            let mixed_axes = matches!(sa, Side::E | Side::W) != matches!(sb, Side::E | Side::W);
+            if mixed_axes && ((x_sep && y_ov) || (y_sep && x_ov)) {
+                side_cost += o.weights.bend;
+            }
+            if is_reverse_return && sa == sb && sa == Side::N {
+                side_cost -= 0.5 * o.grid;
+            }
+            let load_a = face_peers[ai][side_index(sa)]
+                .iter()
+                .filter(|&&p| p != bi)
+                .count();
+            let load_b = face_peers[bi][side_index(sb)]
+                .iter()
+                .filter(|&&p| p != ai)
+                .count();
+            side_cost += 1.5 * (load_a + load_b) as f64;
+            if stacked && sa == sb && load_a + load_b > 0 {
+                side_cost += o.weights.bend;
+            }
+            if hint == Some((sa, sb)) {
+                side_cost -= 3. * o.stub;
+            }
+            if let Some(prior) = prior {
+                for (key, side) in [(port_key(e, true), sa), (port_key(e, false), sb)] {
+                    if prior.ports.get(&key).is_some_and(|p| p.side != side) {
+                        side_cost += 2. * o.grid;
+                    }
+                }
+            }
+            if src_side.is_none() && hint != Some((sa, sb)) && is_wrong_way_side(ra, rb, sa) {
+                side_cost += 150_000.;
+            }
+            if dst_side.is_none() && hint != Some((sa, sb)) && is_wrong_way_side(rb, ra, sb) {
+                side_cost += 150_000.;
+            }
+            side_cost += bias_a[side_index(sa)] + bias_b[side_index(sb)];
+            if a.manhattan_distance(b) + side_cost > best.0 + 1e-6 {
+                continue;
+            }
             let (ax, ay) = sa.normal();
             let (bx, by) = sb.normal();
             let u = a.offset(ax * o.stub, ay * o.stub);
@@ -4712,7 +4876,7 @@ fn choose_attachment_pair(
                             .filter(|&(k, rk)| {
                                 k != ai
                                     && k != bi
-                                    && (!scene.nodes[k].container || !is_ancestor(k))
+                                    && (stacked || !scene.nodes[k].container || !is_ancestor(k))
                                     && rk.bottom() > y_lo
                                     && rk.top() < y_hi
                                     && rk.right() >= col_left - o.stub
@@ -4736,7 +4900,7 @@ fn choose_attachment_pair(
                             .filter(|&(k, rk)| {
                                 k != ai
                                     && k != bi
-                                    && (!scene.nodes[k].container || !is_ancestor(k))
+                                    && (stacked || !scene.nodes[k].container || !is_ancestor(k))
                                     && rk.bottom() > y_lo
                                     && rk.top() < y_hi
                                     && rk.left() <= col_right + o.stub
@@ -4797,9 +4961,9 @@ fn choose_attachment_pair(
                     y_lanes.push(rk.top() - o.stub - o.margin);
                     y_lanes.push(rk.bottom() + o.stub + o.margin);
                 }
-                x_lanes.sort_by(f64::total_cmp);
+                x_lanes.stable_sort_by(f64::total_cmp);
                 x_lanes.dedup_by(|x, y| (*x - *y).abs() < 1.);
-                y_lanes.sort_by(f64::total_cmp);
+                y_lanes.stable_sort_by(f64::total_cmp);
                 y_lanes.dedup_by(|x, y| (*x - *y).abs() < 1.);
                 for lx in x_lanes {
                     if (lx - u.x).abs() > 1e-3
@@ -4820,32 +4984,11 @@ fn choose_attachment_pair(
                     }
                 }
             }
-            for path in &candidates {
+            'path: for path in &candidates {
                 let last_seg = path.len().saturating_sub(2);
                 let mut cost = path.windows(2).map(|p| p[0].distance(p[1])).sum::<f64>();
                 cost +=
                     crate::routing::coalesced(path).len().saturating_sub(2) as f64 * o.weights.bend;
-                for (index, p) in path.windows(2).enumerate() {
-                    if p[0].distance(p[1]) < 1e-6 {
-                        continue;
-                    }
-                    for (i, r) in rects.iter().enumerate() {
-                        if i == ai && index == 0 || i == bi && index == last_seg {
-                            continue;
-                        }
-                        if scene.nodes[i].container && is_ancestor(i) {
-                            if let Some(hdr) = container_header_rect(&scene.nodes[i], *r)
-                                && hdr.inflate(4.).blocks(p[0], p[1])
-                            {
-                                cost += 100000.;
-                            }
-                            continue;
-                        }
-                        if r.inflate(o.margin).blocks(p[0], p[1]) {
-                            cost += 100000.;
-                        }
-                    }
-                }
                 // Penalize departures and arrivals that immediately reverse their
                 // mandatory outward stubs, including zero-length corner legs.
                 let first_wp = path[1];
@@ -4866,39 +5009,37 @@ fn choose_attachment_pair(
                 if (before.x - last_wp.x) * bx + (before.y - last_wp.y) * by < -1e-6 {
                     cost += 100000.;
                 }
-                let mixed_axes = matches!(sa, Side::E | Side::W) != matches!(sb, Side::E | Side::W);
-                if mixed_axes && ((x_sep && y_ov) || (y_sep && x_ov)) {
-                    cost += o.weights.bend;
+                cost += side_cost;
+                if cost >= best.0 - 1e-6 {
+                    continue;
                 }
-                if is_reverse_return && sa == sb && sa == Side::N {
-                    cost -= 0.5 * o.grid;
-                }
-                let load_a = face_peers[ai][side_index(sa)]
-                    .iter()
-                    .filter(|&&p| p != bi)
-                    .count();
-                let load_b = face_peers[bi][side_index(sb)]
-                    .iter()
-                    .filter(|&&p| p != ai)
-                    .count();
-                cost += 1.5 * (load_a + load_b) as f64;
-                if hint == Some((sa, sb)) {
-                    cost -= 3. * o.stub;
-                }
-                if let Some(prior) = prior {
-                    for (key, side) in [(port_key(e, true), sa), (port_key(e, false), sb)] {
-                        if prior.ports.get(&key).is_some_and(|p| p.side != side) {
-                            cost += 2. * o.grid;
+                for (index, p) in path.windows(2).enumerate() {
+                    if p[0].distance(p[1]) < 1e-6 {
+                        continue;
+                    }
+                    for (i, r) in nearby(p[0], p[1]) {
+                        if i == ai && index == 0 || i == bi && index == last_seg {
+                            continue;
+                        }
+                        if scene.nodes[i].container && is_ancestor(i) {
+                            if let Some(hdr) = container_header_rect(&scene.nodes[i], *r)
+                                && hdr.inflate(4.).blocks(p[0], p[1])
+                            {
+                                cost += 100000.;
+                                if cost >= best.0 - 1e-6 {
+                                    continue 'path;
+                                }
+                            }
+                            continue;
+                        }
+                        if r.inflate(o.margin).blocks(p[0], p[1]) {
+                            cost += 100000.;
+                            if cost >= best.0 - 1e-6 {
+                                continue 'path;
+                            }
                         }
                     }
                 }
-                if src_side.is_none() && hint != Some((sa, sb)) && is_wrong_way_side(ra, rb, sa) {
-                    cost += 150_000.;
-                }
-                if dst_side.is_none() && hint != Some((sa, sb)) && is_wrong_way_side(rb, ra, sb) {
-                    cost += 150_000.;
-                }
-                cost += bias_a[side_index(sa)] + bias_b[side_index(sb)];
                 if cost < best.0 - 1e-6 {
                     best = (cost, sa, sb);
                 }
@@ -4963,68 +5104,113 @@ fn choose_port_sides(
     side_hints: &[Option<(Side, Side)>],
     o: &LayoutOptions,
     prior: Option<&Layout>,
+    concept: Option<(&crate::topology::SideHints, bool)>,
 ) -> Vec<PortRequest> {
     let mut face_peers: Vec<[BTreeSet<usize>; 4]> =
         vec![std::array::from_fn(|_| BTreeSet::new()); scene.nodes.len()];
-    let mut chosen_pairs = Vec::with_capacity(scene.edges.len());
-    let mut endpoint_sides = BTreeMap::new();
+    let mut directed = BTreeSet::new();
+    let mut tracks = BTreeMap::new();
+    let mut out = Vec::with_capacity(scene.edges.len() * 2);
+    let mut seen = BTreeSet::new();
+    let complete =
+        concept.is_some_and(|(h, _)| h.len() == scene.edges.len() && h.iter().all(Option::is_some));
+    let obstacles = std::cell::LazyCell::new(|| crate::spatial::index_nodes(scene, |i| rects[i]));
     for (ei, e) in scene.edges.iter().enumerate() {
-        let hint = side_hints.get(ei).copied().flatten();
-        let is_reverse_return = e.source.node != e.target.node
-            && scene.edges[..ei].iter().any(|other| {
-                other.source.node == e.target.node && other.target.node == e.source.node
-            });
-        let pair = choose_attachment_pair(
-            scene,
-            rects,
-            e,
-            is_reverse_return,
-            hint,
-            &face_peers,
-            o,
-            prior,
-        );
         let ai = scene.index(&e.source.node).unwrap();
         let bi = scene.index(&e.target.node).unwrap();
-        if ai != bi {
-            face_peers[ai][side_index(pair.0)].insert(bi);
-            face_peers[bi][side_index(pair.1)].insert(ai);
-        }
-        endpoint_sides.insert(port_key(e, true), pair.0);
-        endpoint_sides.insert(port_key(e, false), pair.1);
-        chosen_pairs.push(pair);
-    }
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for (ei, e) in scene.edges.iter().enumerate() {
-        let pair = chosen_pairs[ei];
-        for (source, ep, other) in [(true, &e.source, &e.target), (false, &e.target, &e.source)] {
-            let i = scene.index(&ep.node).unwrap();
-            let j = scene.index(&other.node).unwrap();
-            let b = rects[j];
-            let side = if source { pair.0 } else { pair.1 };
-            let other_side = if source { pair.1 } else { pair.0 };
-            let base = port_target(
-                &scene.nodes[j],
-                b,
-                &other.constraint,
-                side,
-                other_side,
-                o.grid,
+        let structural = concept.and_then(|(h, _)| h.get(ei).copied().flatten());
+        let pair = if complete {
+            structural.unwrap()
+        } else {
+            // Attachment candidates see the same unmodified load estimate
+            // throughout the pass. Apply structural overrides to the final
+            // tracks, after estimating the preferred sides.
+            let hint = side_hints.get(ei).copied().flatten();
+            let preferred = choose_attachment_pair(
+                scene,
+                rects,
+                &obstacles,
+                e,
+                directed.contains(&(bi, ai)),
+                hint,
+                &face_peers,
+                o,
+                prior,
             );
-            let target = parallel_order(scene, e, source, pair.0, pair.1, &endpoint_sides, base)
-                .unwrap_or(base);
-
-            let key = port_key(e, source);
-            if seen.insert(key.clone()) {
-                out.push(PortRequest {
-                    key,
-                    node: i,
-                    side,
-                    spec: ep.constraint.clone(),
-                    target,
-                });
+            if ai != bi {
+                directed.insert((ai, bi));
+                face_peers[ai][side_index(preferred.0)].insert(bi);
+                face_peers[bi][side_index(preferred.1)].insert(ai);
             }
+            structural.unwrap_or(preferred)
+        };
+        // Parallel and antiparallel connections with the same two faces
+        // take consecutive tracks in source order. Use the same canonical
+        // orientation from both ends, reversing one end for U-turns.
+        let forward = e.source.node <= e.target.node;
+        let ordinal = if ai == bi {
+            0
+        } else {
+            let a = 4 * ai + side_index(pair.0);
+            let b = 4 * bi + side_index(pair.1);
+            let count = tracks
+                .entry(if forward { (a, b) } else { (b, a) })
+                .or_insert(0_usize);
+            *count += 1;
+            *count - 1
+        };
+        for (source, ep, other, i, j, side, other_side) in [
+            (true, &e.source, &e.target, ai, bi, pair.0, pair.1),
+            (false, &e.target, &e.source, bi, ai, pair.1, pair.0),
+        ] {
+            let key = port_key(e, source);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            // The projected edge of a wide sibling must not reverse the
+            // branch order around the turn of a folded pipeline.
+            let mut target = if structural.is_some()
+                && concept.is_some_and(|(_, b)| b)
+                && matches!(side, Side::N | Side::S)
+            {
+                rects[j].x
+            } else {
+                port_target(
+                    &scene.nodes[j],
+                    rects[j],
+                    &other.constraint,
+                    side,
+                    other_side,
+                    o.grid,
+                )
+            };
+            if ordinal != 0
+                && ep.port.is_none()
+                && !matches!(
+                    other.constraint,
+                    PortConstraint::FixedPos { .. } | PortConstraint::FixedRatio { .. }
+                )
+                && matches!(
+                    ep.constraint,
+                    PortConstraint::Free | PortConstraint::FixedSide { .. }
+                )
+            {
+                let same_clockwise =
+                    matches!(side, Side::N | Side::E) == matches!(other_side, Side::N | Side::E);
+                target += ordinal as f64
+                    * if source != forward && same_clockwise {
+                        -1e-4
+                    } else {
+                        1e-4
+                    };
+            }
+            out.push(PortRequest {
+                key,
+                node: i,
+                side,
+                spec: ep.constraint.clone(),
+                target,
+            });
         }
     }
     for (i, n) in scene.nodes.iter().enumerate() {
@@ -5044,70 +5230,30 @@ fn choose_port_sides(
     out
 }
 pub fn port_key(edge: &Edge, source: bool) -> String {
+    // When a hidden junction contracts into several visible connections,
+    // they still refer to the same authored port, even if it was anonymous.
+    if edge.id.starts_with("summary:")
+        && let Some(key) = edge
+            .attrs
+            .get(if source { "source_port" } else { "target_port" })
+    {
+        return key.text.clone();
+    }
     let ep = if source { &edge.source } else { &edge.target };
     ep.port
         .as_ref()
         .map(|p| format!("{}#{p}", ep.node))
         .unwrap_or_else(|| format!("{}:{}", edge.id, if source { "source" } else { "target" }))
 }
-/// Parallel and antiparallel links sharing attachment sides use consistent
-/// non-crossing port order at both ends, including U-turn bundles.
-pub(crate) fn parallel_order(
-    scene: &SceneGraph,
-    e: &Edge,
-    source: bool,
-    sa: Side,
-    sb: Side,
-    endpoint_sides: &BTreeMap<String, Side>,
-    base: f64,
-) -> Option<f64> {
-    if e.source.node == e.target.node {
-        return None;
-    }
-    let u_id = e.source.node.as_str().min(e.target.node.as_str());
-    let v_id = e.source.node.as_str().max(e.target.node.as_str());
-    let (su, sv) = if e.source.node == u_id {
-        (sa, sb)
-    } else {
-        (sb, sa)
-    };
-    let pairs: Vec<_> = scene
-        .edges
+fn port_indices(requests: &[PortRequest]) -> BTreeMap<&str, usize> {
+    requests
         .iter()
-        .filter(|other| {
-            let ou = other.source.node.as_str().min(other.target.node.as_str());
-            let ov = other.source.node.as_str().max(other.target.node.as_str());
-            if (ou, ov) != (u_id, v_id) {
-                return false;
-            }
-            let osa = endpoint_sides.get(&port_key(other, true)).copied();
-            let osb = endpoint_sides.get(&port_key(other, false)).copied();
-            let (osu, osv) = if other.source.node == u_id {
-                (osa, osb)
-            } else {
-                (osb, osa)
-            };
-            osu == Some(su) && osv == Some(sv)
-        })
-        .collect();
-    if pairs.len() < 2 {
-        return None;
-    }
-    let ep = if source { &e.source } else { &e.target };
-    if ep.port.is_some()
-        || !matches!(
-            ep.constraint,
-            PortConstraint::Free | PortConstraint::FixedSide { .. }
-        )
-    {
-        return None;
-    }
-    let index = pairs.iter().position(|other| other.id == e.id)?;
-    let on_u = ep.node == u_id;
-    let same_clockwise = matches!(su, Side::N | Side::E) == matches!(sv, Side::N | Side::E);
-    Some(base + index as f64 * 1e-4 * if !on_u && same_clockwise { -1. } else { 1. })
+        .enumerate()
+        .map(|(i, p)| (p.key.as_str(), i))
+        .collect_tree()
 }
-fn side_index(side: Side) -> usize {
+
+pub(crate) fn side_index(side: Side) -> usize {
     match side {
         Side::N => 0,
         Side::E => 1,
@@ -5127,6 +5273,56 @@ fn stub_envelope(r: Rect, s: [bool; 4], stub: f64) -> Rect {
         r.h + n + south,
     )
 }
+/// Measure sends in their authored track order. The first and last
+/// captions can use the outside bands, even on a reversed row.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Bundle {
+    pub count: usize,
+    pub size: Point,
+    inner_height: f64,
+    last_height: f64,
+}
+
+impl Bundle {
+    pub fn push(&mut self, size: Point) {
+        if self.count >= 2 {
+            self.inner_height = self.inner_height.max(self.last_height);
+        }
+        self.count += 1;
+        self.size.x = self.size.x.max(size.x);
+        self.size.y = self.size.y.max(size.y);
+        self.last_height = size.y;
+    }
+
+    fn push_text(&mut self, text: &str) -> Point {
+        let size = Point::new(
+            crate::labels::text_width(text),
+            crate::labels::text_height(text),
+        );
+        self.push(size);
+        size
+    }
+
+    /// Predict post-projection face length before placing adjacent rows.
+    pub fn span(self, horizontal_face: bool, o: &LayoutOptions) -> f64 {
+        debug_assert!(self.count >= 2);
+        if horizontal_face {
+            let gap = if self.count == 2 {
+                o.port_spacing + 24.
+            } else {
+                (self.size.x * 0.65).max(o.port_spacing + 24.)
+            };
+            self.count as f64 * gap + 2. * o.corner
+        } else {
+            // Extra space between tracks keeps each internal caption
+            // closer to its own line than to its neighbor.
+            let h = self.inner_height.max(crate::labels::text_height(""));
+            let pitch = (h + if self.count > 2 { 18. } else { 12. }).max(o.port_spacing);
+            (self.count - 1) as f64 * pitch + 2. * (2. * o.corner).max(o.port_spacing).min(pitch)
+        }
+    }
+}
+
 fn grow_port_perimeters(
     scene: &SceneGraph,
     requests: &[PortRequest],
@@ -5135,10 +5331,36 @@ fn grow_port_perimeters(
     h_locked: &[bool],
     o: &LayoutOptions,
 ) -> Result<(), Error> {
-    let port_sides: BTreeMap<&str, (usize, Side)> = requests
-        .iter()
-        .map(|p| (p.key.as_str(), (p.node, p.side)))
-        .collect();
+    if requests.is_empty() {
+        return Ok(());
+    }
+    // Resolve each endpoint once, including shared named ports. Index
+    // each edge in both directions so local checks never scan the far
+    // end's keys or compare an edge against every port on a crowded face.
+    let by_key = port_indices(requests);
+    let mut incident = vec![Vec::new(); rects.len()];
+    for edge in &scene.edges {
+        // Before packing owners, either end can be absent. Only
+        // explicitly constrained ports participate in that first pass.
+        let a = by_key
+            .get(port_key(edge, true).as_str())
+            .map(|&i| &requests[i]);
+        let b = by_key
+            .get(port_key(edge, false).as_str())
+            .map(|&i| &requests[i]);
+        if let Some(p) = a {
+            incident[p.node].push((edge, p, b));
+        }
+        if let Some(q) = b
+            && a.is_none_or(|p| p.node != q.node || p.side != q.side)
+        {
+            incident[q.node].push((edge, q, a));
+        }
+    }
+    let mut by_node = vec![Vec::new(); rects.len()];
+    for p in requests {
+        by_node[p.node].push(p);
+    }
     for (i, r) in rects.iter_mut().enumerate() {
         for side in [Side::N, Side::E, Side::S, Side::W] {
             let horiz = matches!(side, Side::N | Side::S);
@@ -5149,9 +5371,10 @@ fn grow_port_perimeters(
             } else {
                 o.corner
             };
-            let ports: Vec<_> = requests
+            let ports: Vec<_> = by_node[i]
                 .iter()
-                .filter(|p| p.node == i && p.side == side)
+                .copied()
+                .filter(|p| p.side == side)
                 .collect();
             if ports.is_empty() {
                 continue;
@@ -5164,112 +5387,151 @@ fn grow_port_perimeters(
                 Side::E => Side::W,
                 Side::W => Side::E,
             };
-            if !locked && ports.len() >= 2 {
+            let reach = 2. * o.port_spacing + 2. * eff_corner;
+            let single = ports.len() == 1 && locked_dim < reach;
+            let peer_edges: Vec<_> = if locked || (ports.len() == 1 && !single) {
+                Vec::new()
+            } else {
+                incident[i]
+                    .iter()
+                    .copied()
+                    .filter(|(_, p, _)| p.side == side)
+                    .collect()
+            };
+            if ports.len() >= 2 {
                 let mut facing_counts: BTreeMap<usize, usize> = BTreeMap::new();
-                for e in &scene.edges {
-                    let Some(&(sa_i, sa)) = port_sides.get(port_key(e, true).as_str()) else {
-                        continue;
+                for &(_, _, q) in &peer_edges {
+                    let Some(q) = q else { continue };
+                    let peer_locked = if horiz {
+                        w_locked[q.node]
+                    } else {
+                        h_locked[q.node]
                     };
-                    let Some(&(sb_i, sb)) = port_sides.get(port_key(e, false).as_str()) else {
-                        continue;
-                    };
-                    if sa_i == sb_i {
-                        continue;
-                    }
-                    let peer_locked = |idx: usize| {
-                        if horiz { w_locked[idx] } else { h_locked[idx] }
-                    };
-                    if sa_i == i && sa == side && sb == opp && !peer_locked(sb_i) {
-                        *facing_counts.entry(sb_i).or_default() += 1;
-                    } else if sb_i == i && sb == side && sa == opp && !peer_locked(sa_i) {
-                        *facing_counts.entry(sa_i).or_default() += 1;
+                    if q.node != i && q.side == opp && !peer_locked {
+                        *facing_counts.entry(q.node).or_default() += 1;
                     }
                 }
-                for (_peer_idx, count) in facing_counts {
+                for (peer, count) in facing_counts {
                     if count >= 2 {
+                        // A centered bundle has to leave space on either
+                        // side for unrelated ports. Otherwise opposing
+                        // exits force the entire bundle to jog in unison.
+                        // On large faces the general crowding allowance
+                        // below already supplies two spare pitches.
+                        let reserve = if ports.len() > count
+                            && ports.iter().all(|p| p.spec == PortConstraint::Free)
+                            && peer_edges.iter().any(|(_, p, q)| {
+                                q.is_some_and(|q| q.node == peer)
+                                    && (p.target - if horiz { r.x } else { r.y }).abs() < 1e-3
+                            }) {
+                            (ports.len() - count).min(2)
+                        } else {
+                            0
+                        };
                         length = length
-                            .max(count.saturating_sub(1) as f64 * o.port_spacing + 2. * o.corner);
+                            .max((count - 1 + 2 * reserve) as f64 * o.port_spacing + 2. * o.corner);
                     }
                 }
             }
-            let peer_edges: Vec<_> = scene
-                .edges
-                .iter()
-                .filter(|e| {
-                    let node_id = &scene.nodes[i].id;
-                    (e.source.node == *node_id || e.target.node == *node_id)
-                        && (ports
-                            .iter()
-                            .any(|p| p.key == port_key(e, true) || p.key == port_key(e, false)))
-                })
-                .collect();
             let peers: BTreeSet<&str> = peer_edges
                 .iter()
-                .map(|e| {
+                .map(|(e, _, _)| {
                     if e.source.node == scene.nodes[i].id {
                         e.target.node.as_str()
                     } else {
                         e.source.node.as_str()
                     }
                 })
-                .collect();
+                .collect_tree();
+            // When both faces are busy, keep a central slot for an
+            // aligned through connection. A lone port facing three slots
+            // needs enough travel to reach the top or bottom slot too.
+            if !locked
+                && ((single && peers.len() == 1) || (ports.len() == 2 && peers.len() == 2))
+                && ports.iter().all(|p| matches!(p.spec, PortConstraint::Free))
+                && peer_edges.iter().any(|(_, p, q)| {
+                    let Some(q) = q else { return false };
+                    let center = if horiz { r.x } else { r.y };
+                    if (p.target - center).abs() > o.port_spacing * 0.5 + 1e-6 || q.side != opp {
+                        return false;
+                    }
+                    let mut slots = by_node[q.node].iter().filter(|peer| peer.side == opp);
+                    if !single {
+                        return slots.nth(1).is_some();
+                    }
+                    // A balanced fan already has a central slot.
+                    // Only asymmetric neighbors displace it.
+                    let skew = slots.fold(0i32, |s, peer| {
+                        s + if peer.target > center + 1e-3 {
+                            1
+                        } else if peer.target < center - 1e-3 {
+                            -1
+                        } else {
+                            0
+                        }
+                    });
+                    skew.abs() >= 2
+                })
+            {
+                length = length.max(reach);
+            }
+            // Match a short bundle of fixed peer anchors without depending
+            // on either center. A translation during a drag must not change
+            // the size. Skip widely separated slots on tall records.
+            if peers.len() == 1
+                && peer_edges.len() == ports.len()
+                && ports.iter().all(|p| matches!(p.spec, PortConstraint::Free | PortConstraint::FixedSide { .. }))
+                && peer_edges.iter().all(|(e, _, _)| {
+                    let peer = if e.source.node == scene.nodes[i].id { &e.target } else { &e.source };
+                    matches!(peer.constraint, PortConstraint::FixedPos { side, .. } | PortConstraint::FixedRatio { side, .. } if side == opp)
+                })
+            {
+                let (lo, hi) = ports.iter().map(|p| p.target).fold(
+                    (f64::INFINITY, f64::NEG_INFINITY),
+                    |(lo, hi), t| (lo.min(t), hi.max(t))
+                );
+                let needed = hi - lo + 2. * eff_corner;
+                if needed <= locked_dim + o.port_spacing {
+                    length = length.max(needed);
+                }
+            }
             let unconstrained_bundle = !locked
                 && ports.len() >= 2
                 && peers.len() == 1
                 && peer_edges.len() == ports.len()
-                && peer_edges.iter().all(|e| {
-                    !e.label.trim().is_empty()
-                        && matches!(
-                            e.source.constraint,
-                            PortConstraint::Free | PortConstraint::FixedSide { .. }
-                        )
-                        && matches!(
-                            e.target.constraint,
-                            PortConstraint::Free | PortConstraint::FixedSide { .. }
-                        )
+                && peer_edges
+                    .iter()
+                    .any(|(e, _, _)| !e.label.trim().is_empty())
+                && peer_edges.iter().all(|(e, _, _)| {
+                    matches!(
+                        e.source.constraint,
+                        PortConstraint::Free | PortConstraint::FixedSide { .. }
+                    ) && matches!(
+                        e.target.constraint,
+                        PortConstraint::Free | PortConstraint::FixedSide { .. }
+                    )
                 })
                 && (!horiz
-                    || peer_edges.iter().all(|e| {
-                        let Some(&(sa_i, sa)) = port_sides.get(port_key(e, true).as_str()) else {
-                            return false;
-                        };
-                        let Some(&(sb_i, sb)) = port_sides.get(port_key(e, false).as_str()) else {
-                            return false;
-                        };
-                        sa_i != sb_i
-                            && ((sa_i == i && sa == side && sb == opp)
-                                || (sb_i == i && sb == side && sa == opp))
-                    }));
+                    || peer_edges
+                        .iter()
+                        .all(|(_, _, q)| q.is_some_and(|q| q.node != i && q.side == opp)));
             if unconstrained_bundle {
-                if horiz {
-                    let caption_w = peer_edges
-                        .iter()
-                        .map(|e| {
-                            crate::labels::text_width(&crate::labels::connection_text(scene, e))
-                        })
-                        .fold(0., f64::max);
-                    let gap = (caption_w * 0.65).max(o.port_spacing + 24.);
-                    length = length.max(ports.len() as f64 * gap + 2. * eff_corner);
-                } else {
-                    let caption_space = peer_edges
-                        .iter()
-                        .map(|e| {
-                            crate::labels::text_height(&crate::labels::connection_text(scene, e))
-                        })
-                        .fold(0., f64::max)
-                        + 12.;
-                    length =
-                        length.max((ports.len() + 1) as f64 * caption_space.max(o.port_spacing));
+                let mut bundle = Bundle::default();
+                for (e, _, _) in peer_edges {
+                    bundle.push_text(&crate::labels::connection_text(scene, e));
                 }
+                length = length.max(bundle.span(horiz, o));
             }
             let unconstrained_ports = ports
                 .iter()
                 .filter(|p| !matches!(p.spec, PortConstraint::FixedPos { .. }))
                 .count();
+            // Reserve a full pitch at the corners of busy faces. It can
+            // also let two branches on the far face run straight.
             if !locked && unconstrained_ports > 3 {
                 length = length.max(
-                    (unconstrained_ports.saturating_sub(1) as f64) * (o.port_spacing + o.margin)
-                        + 2. * o.corner,
+                    (unconstrained_ports - 1) as f64 * (o.port_spacing + o.margin)
+                        + 2. * o.corner.max(o.port_spacing),
                 );
             }
             let mut ratios = Vec::new();
@@ -5328,7 +5590,7 @@ fn grow_port_perimeters(
                     _ => {}
                 }
             }
-            ratios.sort_by(f64::total_cmp);
+            ratios.stable_sort_by(f64::total_cmp);
             for pair in ratios.windows(2) {
                 let difference = pair[1] - pair[0];
                 if difference <= f64::EPSILON {
@@ -5358,9 +5620,54 @@ fn grow_port_perimeters(
                 r.h = r.h.max(length);
             }
         }
+        if crate::shapes::circular(&scene.nodes[i].shape) {
+            r.w = circle_diameter(&scene.nodes[i], r.w, r.h, w_locked[i], h_locked[i])?;
+            r.h = r.w;
+        }
     }
     Ok(())
 }
+/// Candidate lattice positions in one gap between fixed anchors. In a gap
+/// with k movable ports an optimal contiguous block of slots can be slid
+/// until it reaches a boundary or a preferred position (absolute cost).
+/// Thus k neighbors on either side of each preference suffice, even if a
+/// large size lock or tiny pitch would admit billions of unused slots.
+fn gap_slots(lo: f64, hi: f64, pitch: f64, preferred: &[f64], out: &mut Vec<f64>) {
+    if hi + 1e-6 < lo || preferred.is_empty() {
+        return;
+    }
+    let n = preferred.len();
+    let last = ((hi + 1e-6 - lo) / pitch).floor();
+    if last <= (n as f64 + 2.) * (2. * n as f64 + 1.) {
+        out.extend((0..=last as usize).map(|i| lo + i as f64 * pitch));
+        return;
+    }
+    let start = out.len();
+    for &value in preferred.iter().chain([&lo, &hi]) {
+        let slot = ((value.max(lo).min(hi) - lo) / pitch).round().min(last);
+        let center = if slot.is_finite() {
+            lo + slot * pitch
+        } else {
+            value
+        };
+        for k in -(n as isize)..=n as isize {
+            let t = center + k as f64 * pitch;
+            if lo <= t && t <= hi + 1e-6 {
+                out.push(t);
+            }
+        }
+    }
+    out[start..].stable_sort_by(f64::total_cmp);
+    out.dedup_by(|a, b| (*a - *b).abs() < pitch * 0.5 || *a == *b);
+}
+
+#[derive(PartialEq)]
+enum PortAlignment {
+    Facing,
+    Bundle,
+    Retained,
+}
+
 #[allow(clippy::needless_range_loop)]
 fn assign_ports<'a>(
     scene: &SceneGraph,
@@ -5368,12 +5675,22 @@ fn assign_ports<'a>(
     requests: &'a [PortRequest],
     rects: &[Rect],
     pins: &[(Option<f64>, Option<f64>)],
-    align_facing: bool,
+    alignment: PortAlignment,
     out: &mut Layout,
 ) -> Result<(), Error> {
+    let align_facing = alignment == PortAlignment::Facing;
+    let align_leaves = alignment == PortAlignment::Bundle;
     let mut side_orders: Vec<(usize, Side, Vec<&'a PortRequest>, bool)> = Vec::new();
-    let req_by_key: BTreeMap<&str, &PortRequest> =
-        requests.iter().map(|p| (p.key.as_str(), p)).collect();
+    // Resolve each endpoint once. A named port can occur on many edges,
+    // and a face can serve many peers. Retain declaration order in both.
+    let req_by_key = port_indices(requests);
+    let face = |i: usize, side: Side| 4 * i + side as usize;
+    let mut by_face = vec![Vec::new(); rects.len() * 4];
+    let mut node_port_count = vec![0usize; rects.len()];
+    for p in requests {
+        by_face[face(p.node, p.side)].push(p);
+        node_port_count[p.node] += 1;
+    }
     let peer_anchor_pt = |req: &PortRequest| -> Point {
         let r = rects[req.node];
         let horiz = matches!(req.side, Side::N | Side::S);
@@ -5407,38 +5724,25 @@ fn assign_ports<'a>(
             Side::W => Point::new(r.left(), t),
         }
     };
-    let mut peer_pt_map: BTreeMap<String, Point> = BTreeMap::new();
+    let mut peers = vec![None; requests.len()];
+    let mut pairs = Vec::with_capacity(scene.edges.len());
     for e in &scene.edges {
-        let ka = port_key(e, true);
-        let kb = port_key(e, false);
-        if let (Some(pa), Some(pb)) = (req_by_key.get(ka.as_str()), req_by_key.get(kb.as_str())) {
-            peer_pt_map.insert(ka, peer_anchor_pt(pb));
-            peer_pt_map.insert(kb, peer_anchor_pt(pa));
+        let (Some(&a), Some(&b)) = (
+            req_by_key.get(port_key(e, true).as_str()),
+            req_by_key.get(port_key(e, false).as_str()),
+        ) else {
+            continue;
+        };
+        peers[a] = Some(peer_anchor_pt(&requests[b]));
+        peers[b] = Some(peer_anchor_pt(&requests[a]));
+        if requests[a].node != requests[b].node {
+            pairs.push((a, b));
         }
     }
+    let peer_at = |key: &str| peers[req_by_key[key]];
     let write_port = |node: &Node, r: Rect, side: Side, t: f64, key: &str, out: &mut Layout| {
-        let box_point = match side {
-            Side::N => Point::new(r.left() + t, r.top()),
-            Side::E => Point::new(r.right(), r.top() + t),
-            Side::S => Point::new(r.left() + t, r.bottom()),
-            Side::W => Point::new(r.left(), r.top() + t),
-        };
-        let shape = if node.container && !is_record_shape(&node.shape) {
-            "container"
-        } else {
-            &node.shape
-        };
-        let point = crate::shapes::attachment(shape, r, side, t);
-        let (nx, ny) = side.normal();
-        out.ports.insert(
-            key.to_string(),
-            PortPlacement {
-                point,
-                stub: box_point.offset(nx * o.stub, ny * o.stub),
-                side,
-                key: key.to_string(),
-            },
-        );
+        out.ports
+            .insert(key.to_string(), PortPlacement::at(node, r, side, t, key, o));
     };
     let is_fixed_spec = |spec: &PortConstraint| {
         matches!(
@@ -5447,12 +5751,31 @@ fn assign_ports<'a>(
         )
     };
     let is_order_spec = |spec: &PortConstraint| matches!(spec, PortConstraint::FixedOrder { .. });
+    // Use the same corner inset in the independent and coupled projections.
+    // A single peer face gets parallel tracks, a fan keeps even intervals.
+    let track_grid = |ps: &[&PortRequest], side: Side, len: f64| {
+        let count = ps.len();
+        let pitch = len / (count + 1) as f64;
+        let inset = (2. * o.corner).max(o.port_spacing);
+        if count >= 2
+            && pitch > inset
+            && matches!(side, Side::E | Side::W)
+            && let Some(peer) = peer_at(&ps[0].key)
+            && ps.iter().all(|p| {
+                matches!(
+                    p.spec,
+                    PortConstraint::Free | PortConstraint::FixedSide { .. }
+                ) && peer_at(&p.key) == Some(peer)
+            })
+        {
+            (inset, (len - 2. * inset) / (count - 1) as f64)
+        } else {
+            (pitch, pitch)
+        }
+    };
     for (i, node) in scene.nodes.iter().enumerate() {
         for side in [Side::N, Side::E, Side::S, Side::W] {
-            let mut ps: Vec<_> = requests
-                .iter()
-                .filter(|p| p.node == i && p.side == side)
-                .collect();
+            let mut ps = by_face[face(i, side)].clone();
             if ps.is_empty() {
                 continue;
             }
@@ -5467,7 +5790,7 @@ fn assign_ports<'a>(
                 Side::W => Point::new(r.left(), r.y),
             };
             let cw_angle = |key: &str| -> f64 {
-                peer_pt_map.get(key).map_or(0., |pt| {
+                peer_at(key).map_or(0., |pt| {
                     let dx = pt.x - face_mid.x;
                     let dy = pt.y - face_mid.y;
                     let fwd = dx * nx + dy * ny;
@@ -5475,8 +5798,10 @@ fn assign_ports<'a>(
                     cw.atan2(fwd)
                 })
             };
-            ps.sort_by(|a, b| {
-                let order = if (a.target - b.target).abs() <= 1e-2 {
+            ps.stable_sort_by(|a, b| {
+                // Quantization gives a transitive tie group. Pairwise epsilon
+                // comparisons can report A=B, B=C but A<C during sort.
+                let order = if (a.target * 100.).round() == (b.target * 100.).round() {
                     cw_angle(&a.key).total_cmp(&cw_angle(&b.key))
                 } else if reverse {
                     b.target.total_cmp(&a.target)
@@ -5498,7 +5823,7 @@ fn assign_ports<'a>(
                 .map(|(k, _)| k)
                 .collect();
             let mut ordered_ports: Vec<_> = positions.iter().map(|k| ps[*k]).collect();
-            ordered_ports.sort_by_key(|p| {
+            ordered_ports.stable_sort_by_key(|p| {
                 if let PortConstraint::FixedOrder { order, .. } = p.spec {
                     order
                 } else {
@@ -5542,9 +5867,34 @@ fn assign_ports<'a>(
             }
             let fixed_order_indices: Vec<usize> =
                 (0..count).filter(|&j| is_order_spec(&ps[j].spec)).collect();
-            let mut desired: Vec<f64> = (0..count)
-                .map(|j| (j + 1) as f64 * len / (count + 1) as f64)
-                .collect();
+            let (start, pitch) = track_grid(&ps, side, len);
+            let mut desired: Vec<f64> = (0..count).map(|j| start + j as f64 * pitch).collect();
+            // A wide fan can grow its hub on one face and leave two or
+            // three near-misses on the other. Snap the entire group when
+            // the peer centers fit within two stubs of their slots,
+            // preserving order and corner clearance.
+            if !align_facing
+                && count > 1
+                && !node.container
+                && node.ports.is_empty()
+                && ps.iter().all(|p| p.spec == PortConstraint::Free)
+            {
+                let target = |p: &PortRequest| {
+                    let t = p.target - if horiz_side { r.left() } else { r.top() };
+                    if reverse { len - t } else { t }
+                };
+                if ps.iter().zip(&desired).all(|(p, &d)| {
+                    let t = target(p);
+                    t >= corner && t <= len - corner && (t - d).abs() <= 2. * o.stub
+                }) && ps
+                    .windows(2)
+                    .all(|w| target(w[1]) - target(w[0]) >= o.port_spacing)
+                {
+                    for (d, p) in desired.iter_mut().zip(&ps) {
+                        *d = target(p);
+                    }
+                }
+            }
             for j in 0..count {
                 if let Some(v) = fixed_pos[j] {
                     desired[j] = v;
@@ -5557,7 +5907,19 @@ fn assign_ports<'a>(
                 let mut anchors: Vec<(usize, f64)> = (0..count)
                     .filter_map(|j| fixed_pos[j].map(|v| (j, v)))
                     .collect();
-                anchors.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+                anchors.stable_sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+                let unfixed: Vec<usize> = (0..count)
+                    .filter(|&j| !is_fixed_spec(&ps[j].spec))
+                    .collect();
+                let mut new_desired = desired.clone();
+                if lo_bound > corner + 1e-6 && anchors.is_empty() {
+                    let scale_span = (len - corner - lo_bound).max(0.);
+                    for (idx, &j) in unfixed.iter().enumerate() {
+                        new_desired[j] =
+                            lo_bound + (idx as f64 + 0.5) * scale_span / unfixed.len() as f64;
+                    }
+                }
+                let preferred: Vec<_> = unfixed.iter().map(|&j| new_desired[j]).collect();
                 let mut available = Vec::new();
                 let mut begin = lo_bound;
                 for end in anchors
@@ -5567,31 +5929,15 @@ fn assign_ports<'a>(
                     .chain(std::iter::once(len - corner))
                 {
                     let hi = end.min(len - corner);
-                    let mut t = begin;
-                    while t <= hi + 1e-6 {
-                        available.push(t);
-                        t += o.port_spacing;
-                    }
+                    gap_slots(begin, hi, o.port_spacing, &preferred, &mut available);
                     let anchor_t = end + o.port_spacing;
                     begin = begin.max(anchor_t + o.port_spacing);
                 }
-                let unfixed: Vec<usize> = (0..count)
-                    .filter(|&j| !is_fixed_spec(&ps[j].spec))
-                    .collect();
                 if available.len() < unfixed.len() {
                     return None;
                 }
                 let m = available.len();
-                let mut new_desired = desired.clone();
                 let mut used = vec![false; m];
-                let scale_span = (len - corner - lo_bound).max(0.);
-                let unfixed_cnt = unfixed.len();
-                for (u_idx, &j) in unfixed.iter().enumerate() {
-                    if lo_bound > corner + 1e-6 && anchors.is_empty() {
-                        new_desired[j] = lo_bound
-                            + (u_idx as f64 + 0.5) * scale_span / unfixed_cnt.max(1) as f64;
-                    }
-                }
                 let k_len = fixed_order_indices.len();
                 if k_len > 0 {
                     let mut dp = vec![vec![f64::INFINITY; m]; k_len];
@@ -5649,7 +5995,7 @@ fn assign_ports<'a>(
                 }
                 let mut new_ordered: Vec<(usize, f64)> =
                     (0..count).map(|j| (j, new_desired[j])).collect();
-                new_ordered.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+                new_ordered.stable_sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
                 Some((new_desired, new_ordered))
             };
             let hdr_clear_unfixed = hdr_hi > corner + 1e-6;
@@ -5689,7 +6035,7 @@ fn assign_ports<'a>(
                 ordered = no;
                 used_hdr_lo = true;
             } else {
-                ordered.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+                ordered.stable_sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
                 if (ps.iter().any(|p| is_fixed_spec(&p.spec)) || !order_preserved(&ordered))
                     && !plan_feasible(&ordered, corner)
                     && let Some((nd, no)) = try_slot_plan(corner)
@@ -5749,37 +6095,54 @@ fn assign_ports<'a>(
             }
         }
     }
-    let edge_allows_facing_align = |e: &Edge| -> bool {
-        let (Some(ai), Some(bi)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-        else {
-            return false;
-        };
-        if ai == bi {
-            return false;
-        }
-        let ka = port_key(e, true);
-        let kb = port_key(e, false);
-        let fixed_endpoint = req_by_key
-            .get(ka.as_str())
-            .is_some_and(|r| is_fixed_spec(&r.spec))
-            || req_by_key
-                .get(kb.as_str())
-                .is_some_and(|r| is_fixed_spec(&r.spec));
-        fixed_endpoint || (align_facing && pins[ai] == (None, None) && pins[bi] == (None, None))
+    let can_align = |&(a, b): &(usize, usize)| {
+        let (ra, rb) = (&requests[a], &requests[b]);
+        let (ai, bi) = (ra.node, rb.node);
+        // At a corner of a perimeter the outer port shares a face with
+        // one spoke. Solve the facing pair together so both ends can
+        // contribute their available travel, even on a sloped outline.
+        let corner = align_leaves
+            && matches!(
+                (
+                    by_face[face(ai, ra.side)].len(),
+                    by_face[face(bi, rb.side)].len()
+                ),
+                (1, 2) | (2, 1)
+            )
+            && match ra.side {
+                Side::E | Side::W => (rects[ai].y - rects[bi].y).abs() < 1e-6,
+                Side::N | Side::S => (rects[ai].x - rects[bi].x).abs() < 1e-6,
+            };
+        is_fixed_spec(&ra.spec)
+            || is_fixed_spec(&rb.spec)
+            || corner
+            || (align_facing
+                && ((pins[ai] == (None, None) && pins[bi] == (None, None))
+                    || (rects[ai].x - rects[bi].x).abs() < 1e-6
+                    || (rects[ai].y - rects[bi].y).abs() < 1e-6))
     };
-    if scene.edges.iter().any(edge_allows_facing_align) {
-        let mut facing_peers: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
-        for e in &scene.edges {
-            if !edge_allows_facing_align(e) {
+    let diamond = |i: usize| matches!(scene.nodes[i].shape.as_str(), "diamond" | "decision");
+    let coupled = side_orders.windows(2).any(|f| {
+        f[0].0 == f[1].0
+            && diamond(f[0].0)
+            && matches!(f[0].1, Side::N | Side::S) != matches!(f[1].1, Side::N | Side::S)
+    });
+    if coupled || align_leaves || pairs.iter().any(can_align) {
+        let mut facing_peers = vec![Vec::new(); requests.len()];
+        let mut distinct = vec![Vec::new(); by_face.len()];
+        for &(a, b) in &pairs {
+            let (pa, pb) = (&requests[a], &requests[b]);
+            let (ai, bi) = (pa.node, pb.node);
+            for (p, peer) in [(pa, bi), (pb, ai)] {
+                let group = &mut distinct[face(p.node, p.side)];
+                // Only the distinction between a pair and a fan matters.
+                if group.len() < 3 && !group.contains(&peer) {
+                    group.push(peer);
+                }
+            }
+            if !can_align(&(a, b)) {
                 continue;
             }
-            let ai = scene.index(&e.source.node).unwrap();
-            let bi = scene.index(&e.target.node).unwrap();
-            let ka = port_key(e, true);
-            let kb = port_key(e, false);
-            let (Some(pa), Some(pb)) = (out.ports.get(&ka), out.ports.get(&kb)) else {
-                continue;
-            };
             let valid_facing = match (pa.side, pb.side) {
                 (Side::E, Side::W) => rects[ai].right() + 2. * o.stub <= rects[bi].left() + 1e-6,
                 (Side::W, Side::E) => rects[bi].right() + 2. * o.stub <= rects[ai].left() + 1e-6,
@@ -5788,283 +6151,299 @@ fn assign_ports<'a>(
                 _ => false,
             };
             if valid_facing {
-                facing_peers
-                    .entry(ka.clone())
-                    .or_default()
-                    .push((bi, kb.clone()));
-                facing_peers.entry(kb).or_default().push((ai, ka));
+                facing_peers[a].push(b);
+                facing_peers[b].push(a);
             }
         }
-        if !facing_peers.is_empty() {
-            let mut side_distinct_peers: BTreeMap<(usize, Side), BTreeSet<usize>> = BTreeMap::new();
-            for e in &scene.edges {
-                let ai = scene.index(&e.source.node).unwrap();
-                let bi = scene.index(&e.target.node).unwrap();
-                if ai == bi {
+        if coupled || facing_peers.iter().any(|v| !v.is_empty()) {
+            let mut port_meta = vec![None; requests.len()];
+            for (face_idx, (_, _, ps, _)) in side_orders.iter().enumerate() {
+                for (j, p) in ps.iter().enumerate() {
+                    port_meta[req_by_key[p.key.as_str()]] = Some((face_idx, j));
+                }
+            }
+            // The solver already partitions independent components. Keep the
+            // two axes in the same problem so ports on adjacent faces of a
+            // diamond can separate along the shared sloping edge.
+            let mut total_vars = 0;
+            let mut face_base = Vec::with_capacity(side_orders.len());
+            for (_, _, ps, _) in &side_orders {
+                face_base.push(total_vars);
+                total_vars += ps.len();
+            }
+            let mut desired = vec![0.; total_vars];
+            let mut weights = vec![1.; total_vars];
+            let mut cs = Vec::new();
+            let mut l1_terms = Vec::new();
+            let mut mutual_seen: BTreeSet<(usize, usize)> = BTreeSet::new();
+            let mut active = [false; 2];
+
+            for (face_idx, &(i, side, ref ps, used_hdr_lo)) in side_orders.iter().enumerate() {
+                let horiz_axis = matches!(side, Side::N | Side::S);
+                let base = face_base[face_idx];
+                let r = rects[i];
+                let len = if horiz_axis { r.w } else { r.h };
+                let corner = o.corner.min(len / 4.);
+                if len < 2. * corner - 1e-6 {
                     continue;
                 }
-                if let Some(pa) = out.ports.get(&port_key(e, true)) {
-                    side_distinct_peers
-                        .entry((ai, pa.side))
-                        .or_default()
-                        .insert(bi);
-                }
-                if let Some(pb) = out.ports.get(&port_key(e, false)) {
-                    side_distinct_peers
-                        .entry((bi, pb.side))
-                        .or_default()
-                        .insert(ai);
-                }
-            }
-            let mut node_port_count = vec![0usize; scene.nodes.len()];
-            for req in requests {
-                node_port_count[req.node] += 1;
-            }
-            let mut port_meta: BTreeMap<&str, (usize, usize, Side, bool, bool)> = BTreeMap::new();
-            for (face_idx, &(_i, side, ref ps, _)) in side_orders.iter().enumerate() {
-                for (j, p) in ps.iter().enumerate() {
-                    port_meta.insert(
-                        p.key.as_str(),
-                        (face_idx, j, side, is_fixed_spec(&p.spec), ps.len() == 1),
-                    );
-                }
-            }
-            for horiz_axis in [true, false] {
-                let axis_faces: Vec<usize> = side_orders
+                let hdr_lo = if used_hdr_lo {
+                    container_header_rect(&scene.nodes[i], r)
+                        .map(|h| (h.right() - r.left() + 12.).min(len - corner))
+                        .unwrap_or(corner)
+                        .max(corner)
+                } else {
+                    corner
+                };
+                let reverse = matches!(side, Side::S | Side::W);
+                let count = ps.len();
+                let face_origin = if horiz_axis { r.left() } else { r.top() };
+                let (aff_s, aff_c) = if reverse {
+                    (-1., face_origin + len)
+                } else {
+                    (1., face_origin)
+                };
+
+                let first_fixed = is_fixed_spec(&ps[0].spec);
+                cs.push(Constraint {
+                    coefficients: vec![(base, 1.)],
+                    rhs: if first_fixed { corner } else { hdr_lo },
+                    equality: false,
+                });
+                cs.push(Constraint {
+                    coefficients: vec![(base + count - 1, -1.)],
+                    rhs: -(len - corner),
+                    equality: false,
+                });
+                let mut order_items: Vec<(usize, u32)> = ps
                     .iter()
                     .enumerate()
-                    .filter(|(_, (_, side, _, _))| matches!(side, Side::N | Side::S) == horiz_axis)
-                    .map(|(idx, _)| idx)
+                    .filter_map(|(j, p)| match p.spec {
+                        PortConstraint::FixedOrder { order, .. } => Some((j, order)),
+                        _ => None,
+                    })
                     .collect();
-                if axis_faces.is_empty() {
-                    continue;
+                order_items.stable_sort_by_key(|&(j, order)| (order, j));
+                for pair in order_items.windows(2) {
+                    cs.push(Constraint::separation(
+                        base + pair[0].0,
+                        base + pair[1].0,
+                        o.port_spacing,
+                    ));
                 }
-                let mut total_vars = 0usize;
-                let mut face_base = BTreeMap::new();
-                for &face_idx in &axis_faces {
-                    let (_, _, ref ps, _) = side_orders[face_idx];
-                    face_base.insert(face_idx, total_vars);
-                    total_vars += ps.len();
-                }
-                let mut desired = vec![0.; total_vars];
-                let mut weights = vec![1.; total_vars];
-                let mut cs = Vec::new();
-                let mut l1_terms = Vec::new();
-                let mut mutual_seen: BTreeSet<(usize, usize)> = BTreeSet::new();
-                let mut any_axis_facing = false;
 
-                for &face_idx in &axis_faces {
-                    let (i, side, ref ps, used_hdr_lo) = side_orders[face_idx];
-                    let base = face_base[&face_idx];
-                    let r = rects[i];
-                    let len = if horiz_axis { r.w } else { r.h };
-                    let corner = o.corner.min(len / 4.);
-                    if len < 2. * corner - 1e-6 {
+                let (start, pitch) = track_grid(ps, side, len);
+                for (j, p) in ps.iter().enumerate() {
+                    let v = base + j;
+                    let base_t = start + j as f64 * pitch;
+                    let fixed = match p.spec {
+                        PortConstraint::FixedRatio { ratio, .. } => Some(if reverse {
+                            len - ratio * len
+                        } else {
+                            ratio * len
+                        }),
+                        PortConstraint::FixedPos { offset_grid, .. } => {
+                            let off = if matches!(side, Side::N | Side::S) {
+                                offset_grid * o.grid
+                            } else {
+                                record_slot_offset(&scene.nodes[i], offset_grid, o.grid)
+                            };
+                            Some(if reverse { len - off } else { off })
+                        }
+                        _ => None,
+                    };
+                    if let Some(fv) = fixed {
+                        desired[v] = fv;
+                        weights[v] = 1.;
+                        cs.push(Constraint::fixed(v, fv));
+                    } else {
+                        desired[v] = base_t;
+                        weights[v] = if node_port_count[i] >= 3 && count == 1 {
+                            0.1
+                        } else {
+                            1.
+                        };
+                        let peers = &facing_peers[req_by_key[p.key.as_str()]];
+                        if !peers.is_empty() {
+                            let mut uni_targets = Vec::new();
+                            for &other in peers {
+                                let peer = &requests[other];
+                                let peer_idx = peer.node;
+                                let peer_face = face(peer_idx, peer.side);
+                                if count == 1 && distinct[peer_face].len() >= 3 {
+                                    continue;
+                                }
+                                let pr = rects[peer_idx];
+                                let peer_len = if horiz_axis { pr.w } else { pr.h };
+                                let peer_corner = o.corner.min(peer_len / 4.);
+                                let (ov_lo, ov_hi) = if horiz_axis {
+                                    (
+                                        (r.left() + hdr_lo).max(pr.left() + peer_corner),
+                                        (r.right() - corner).min(pr.right() - peer_corner),
+                                    )
+                                } else {
+                                    (
+                                        (r.top() + hdr_lo).max(pr.top() + peer_corner),
+                                        (r.bottom() - corner).min(pr.bottom() - peer_corner),
+                                    )
+                                };
+                                if ov_lo > ov_hi + 1e-6 {
+                                    continue;
+                                }
+                                // Two faces can just touch. Their independently
+                                // computed ends can disagree by a few ulps.
+                                let ov_hi = ov_hi.max(ov_lo);
+                                let peer_pt = out.ports[&peer.key].point;
+                                let target = if horiz_axis { peer_pt.x } else { peer_pt.y };
+                                let coord = target.clamp(ov_lo, ov_hi);
+                                // Clipping a fixed peer to the nearest corner cannot
+                                // give a straight run. Keep a lone free port centered
+                                // so there is space for both turns of the offset.
+                                if count == 1
+                                    && peers.len() == 1
+                                    && is_fixed_spec(&peer.spec)
+                                    && (coord - target).abs() > 1e-6
+                                {
+                                    continue;
+                                }
+                                let (p0, p1) = if horiz_axis {
+                                    (
+                                        Point::new(coord, r.bottom().min(pr.bottom())),
+                                        Point::new(coord, r.top().max(pr.top())),
+                                    )
+                                } else {
+                                    (
+                                        Point::new(r.right().min(pr.right()), coord),
+                                        Point::new(r.left().max(pr.left()), coord),
+                                    )
+                                };
+                                let blocked = rects.iter().enumerate().any(|(k, rk)| {
+                                    k != i
+                                        && k != peer_idx
+                                        && !scene.nodes[k].container
+                                        && rk.inflate(o.margin).blocks(p0, p1)
+                                });
+                                if blocked {
+                                    continue;
+                                }
+                                active[horiz_axis as usize] = true;
+                                let peer_fan_skip = by_face[peer_face].len() == 1
+                                    && distinct[face(i, side)].len() >= 3;
+                                if peers.len() == 1
+                                    && facing_peers[other].len() == 1
+                                    && !is_fixed_spec(&peer.spec)
+                                    && !peer_fan_skip
+                                    && let Some((p_face, p_j)) = port_meta[other]
+                                {
+                                    let p_side = peer.side;
+                                    let pv = face_base[p_face] + p_j;
+                                    let pair_id = (v.min(pv), v.max(pv));
+                                    if mutual_seen.insert(pair_id) {
+                                        let p_len = if horiz_axis { pr.w } else { pr.h };
+                                        let p_orig = if horiz_axis { pr.left() } else { pr.top() };
+                                        let (ps_aff, pc_aff) =
+                                            if matches!(p_side, Side::S | Side::W) {
+                                                (-1., p_orig + p_len)
+                                            } else {
+                                                (1., p_orig)
+                                            };
+                                        l1_terms.push(L1Term::new(
+                                            vec![(v, aff_s), (pv, -ps_aff)],
+                                            pc_aff - aff_c,
+                                            500.,
+                                        ));
+                                    }
+                                } else {
+                                    let t_raw = if horiz_axis {
+                                        coord - r.left()
+                                    } else {
+                                        coord - r.top()
+                                    };
+                                    let param = if reverse { len - t_raw } else { t_raw };
+                                    uni_targets.push(param.clamp(hdr_lo, len - corner));
+                                }
+                            }
+                            if !uni_targets.is_empty() {
+                                desired[v] =
+                                    uni_targets.iter().sum::<f64>() / uni_targets.len() as f64;
+                                weights[v] = 12.;
+                            }
+                        }
+                    }
+                    if j > 0 {
+                        cs.push(Constraint::separation(v - 1, v, o.port_spacing));
+                    }
+                }
+            }
+            let base_constraints = cs.len();
+            if coupled {
+                let mut start = 0;
+                for (idx, &(i, side, ref ps, _)) in side_orders.iter().enumerate() {
+                    if side_orders[start].0 != i {
+                        start = idx;
+                    }
+                    if !diamond(i) {
                         continue;
                     }
-                    let hdr_lo = if used_hdr_lo {
-                        container_header_rect(&scene.nodes[i], r)
-                            .map(|h| (h.right() - r.left() + 12.).min(len - corner))
-                            .unwrap_or(corner)
-                            .max(corner)
-                    } else {
-                        corner
+                    // t grows clockwise on every face. The last port on
+                    // this face and the first port on the next must leave
+                    // at least one pitch along the diagonal. In fractions
+                    // of face length that distance is (1/2 - t1 + t2)
+                    // times the full diagonal of the bounding rectangle.
+                    let next = if side == Side::W { start } else { idx + 1 };
+                    let Some(&(j, adjacent, _, _)) = side_orders.get(next) else {
+                        continue;
                     };
-                    let reverse = matches!(side, Side::S | Side::W);
-                    let count = ps.len();
-                    let face_origin = if horiz_axis { r.left() } else { r.top() };
-                    let (aff_s, aff_c) = if reverse {
-                        (-1., face_origin + len)
+                    if i != j
+                        || !matches!(
+                            (side, adjacent),
+                            (Side::N, Side::E)
+                                | (Side::E, Side::S)
+                                | (Side::S, Side::W)
+                                | (Side::W, Side::N)
+                        )
+                    {
+                        continue;
+                    }
+                    let r = rects[i];
+                    let (a, b) = if matches!(side, Side::N | Side::S) {
+                        (r.w, r.h)
                     } else {
-                        (1., face_origin)
+                        (r.h, r.w)
                     };
-
-                    let first_fixed = is_fixed_spec(&ps[0].spec);
                     cs.push(Constraint {
-                        coefficients: vec![(base, 1.)],
-                        rhs: if first_fixed { corner } else { hdr_lo },
+                        coefficients: vec![
+                            (face_base[idx] + ps.len() - 1, -b / a),
+                            (face_base[next], 1.),
+                        ],
+                        rhs: b * (o.port_spacing / a.hypot(b) - 0.5),
                         equality: false,
                     });
-                    cs.push(Constraint {
-                        coefficients: vec![(base + count - 1, -1.)],
-                        rhs: -(len - corner),
-                        equality: false,
-                    });
-                    let mut order_items: Vec<(usize, u32)> = ps
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(j, p)| match p.spec {
-                            PortConstraint::FixedOrder { order, .. } => Some((j, order)),
-                            _ => None,
-                        })
-                        .collect();
-                    order_items.sort_by_key(|&(j, order)| (order, j));
-                    for pair in order_items.windows(2) {
-                        cs.push(Constraint::separation(
-                            base + pair[0].0,
-                            base + pair[1].0,
-                            o.port_spacing,
-                        ));
-                    }
-
-                    for (j, p) in ps.iter().enumerate() {
-                        let v = base + j;
-                        let base_t = (j + 1) as f64 * len / (count + 1) as f64;
-                        let fixed = match p.spec {
-                            PortConstraint::FixedRatio { ratio, .. } => Some(if reverse {
-                                len - ratio * len
-                            } else {
-                                ratio * len
-                            }),
-                            PortConstraint::FixedPos { offset_grid, .. } => {
-                                let off = if matches!(side, Side::N | Side::S) {
-                                    offset_grid * o.grid
-                                } else {
-                                    record_slot_offset(&scene.nodes[i], offset_grid, o.grid)
-                                };
-                                Some(if reverse { len - off } else { off })
-                            }
-                            _ => None,
-                        };
-                        if let Some(fv) = fixed {
-                            desired[v] = fv;
-                            weights[v] = 1.;
-                            cs.push(Constraint::fixed(v, fv));
-                        } else {
-                            desired[v] = base_t;
-                            weights[v] = if node_port_count[i] >= 3 && count == 1 {
-                                0.1
-                            } else {
-                                1.
-                            };
-                            if let Some(peers) = facing_peers.get(&p.key) {
-                                let mut uni_targets = Vec::new();
-                                for (peer_idx, peer_key) in peers {
-                                    let peer_side = out.ports[peer_key].side;
-                                    if count == 1
-                                        && side_distinct_peers
-                                            .get(&(*peer_idx, peer_side))
-                                            .is_some_and(|s| s.len() >= 3)
-                                    {
-                                        continue;
-                                    }
-                                    let pr = rects[*peer_idx];
-                                    let peer_len = if horiz_axis { pr.w } else { pr.h };
-                                    let peer_corner = o.corner.min(peer_len / 4.);
-                                    let (ov_lo, ov_hi) = if horiz_axis {
-                                        (
-                                            (r.left() + hdr_lo).max(pr.left() + peer_corner),
-                                            (r.right() - corner).min(pr.right() - peer_corner),
-                                        )
-                                    } else {
-                                        (
-                                            (r.top() + hdr_lo).max(pr.top() + peer_corner),
-                                            (r.bottom() - corner).min(pr.bottom() - peer_corner),
-                                        )
-                                    };
-                                    if ov_lo > ov_hi + 1e-6 {
-                                        continue;
-                                    }
-                                    let peer_pt = out.ports[peer_key].point;
-                                    let coord = if horiz_axis {
-                                        peer_pt.x.clamp(ov_lo, ov_hi)
-                                    } else {
-                                        peer_pt.y.clamp(ov_lo, ov_hi)
-                                    };
-                                    let (p0, p1) = if horiz_axis {
-                                        (
-                                            Point::new(coord, r.bottom().min(pr.bottom())),
-                                            Point::new(coord, r.top().max(pr.top())),
-                                        )
-                                    } else {
-                                        (
-                                            Point::new(r.right().min(pr.right()), coord),
-                                            Point::new(r.left().max(pr.left()), coord),
-                                        )
-                                    };
-                                    let blocked = rects.iter().enumerate().any(|(k, rk)| {
-                                        k != i
-                                            && k != *peer_idx
-                                            && !scene.nodes[k].container
-                                            && rk.inflate(o.margin).blocks(p0, p1)
-                                    });
-                                    if blocked {
-                                        continue;
-                                    }
-                                    any_axis_facing = true;
-                                    let peer_yields = peers.len() == 1
-                                        && facing_peers
-                                            .get(peer_key.as_str())
-                                            .is_some_and(|back| back.len() == 1)
-                                        && port_meta.get(peer_key.as_str()).is_some_and(
-                                            |&(p_face, _p_j, _, p_fixed, p_single)| {
-                                                let peer_fan_skip = p_single
-                                                    && side_distinct_peers
-                                                        .get(&(i, side))
-                                                        .is_some_and(|s| s.len() >= 3);
-                                                !p_fixed
-                                                    && !peer_fan_skip
-                                                    && face_base.contains_key(&p_face)
-                                            },
-                                        );
-                                    if peer_yields
-                                        && let Some(&(p_face, p_j, p_side, _, _)) =
-                                            port_meta.get(peer_key.as_str())
-                                    {
-                                        let pv = face_base[&p_face] + p_j;
-                                        let pair_id = (v.min(pv), v.max(pv));
-                                        if mutual_seen.insert(pair_id) {
-                                            let p_len = if horiz_axis { pr.w } else { pr.h };
-                                            let p_orig =
-                                                if horiz_axis { pr.left() } else { pr.top() };
-                                            let (ps_aff, pc_aff) =
-                                                if matches!(p_side, Side::S | Side::W) {
-                                                    (-1., p_orig + p_len)
-                                                } else {
-                                                    (1., p_orig)
-                                                };
-                                            l1_terms.push(L1Term::new(
-                                                vec![(v, aff_s), (pv, -ps_aff)],
-                                                pc_aff - aff_c,
-                                                500.,
-                                            ));
-                                        }
-                                    } else {
-                                        let t_raw = if horiz_axis {
-                                            coord - r.left()
-                                        } else {
-                                            coord - r.top()
-                                        };
-                                        let param = if reverse { len - t_raw } else { t_raw };
-                                        uni_targets.push(param.clamp(hdr_lo, len - corner));
-                                    }
-                                }
-                                if !uni_targets.is_empty() {
-                                    desired[v] =
-                                        uni_targets.iter().sum::<f64>() / uni_targets.len() as f64;
-                                    weights[v] = 12.;
-                                }
-                            }
-                        }
-                        if j > 0 {
-                            cs.push(Constraint::separation(v - 1, v, o.port_spacing));
-                        }
-                    }
                 }
-                if !any_axis_facing {
-                    continue;
-                }
-                let linear = vec![0.; total_vars];
-                if let Ok(solved) =
-                    solver::project_compacted(&desired, &weights, &cs, &linear, &l1_terms)
-                {
-                    for &face_idx in &axis_faces {
-                        let (i, side, ref ps, _) = side_orders[face_idx];
+            }
+            if active.contains(&true) || coupled {
+                let solve = |rows: &[Constraint]| {
+                    solver::project_compacted(&desired, &weights, rows, &[], &l1_terms)
+                };
+                // Explicit author positions and the face order take precedence
+                // when there is no room for a full pitch on the diagonal.
+                if let Ok(solved) = solve(&cs).or_else(|err| {
+                    if cs.len() > base_constraints {
+                        solve(&cs[..base_constraints])
+                    } else {
+                        Err(err)
+                    }
+                }) {
+                    for (face_idx, &(i, side, ref ps, _)) in side_orders.iter().enumerate() {
+                        let horiz_axis = matches!(side, Side::N | Side::S);
+                        if !active[horiz_axis as usize] && !diamond(i) {
+                            continue;
+                        }
                         let r = rects[i];
                         let len = if horiz_axis { r.w } else { r.h };
                         let corner = o.corner.min(len / 4.);
                         let reverse = matches!(side, Side::S | Side::W);
-                        let base = face_base[&face_idx];
+                        let base = face_base[face_idx];
                         let slice = &solved[base..base + ps.len()];
                         if slice
                             .iter()
@@ -6088,21 +6467,15 @@ fn assign_ports<'a>(
                     | PortConstraint::FixedOrder { .. }
             )
         };
-        for e in &scene.edges {
-            if !edge_allows_facing_align(e) {
+        for &(a, b) in &pairs {
+            let both = can_align(&(a, b));
+            if !both && !align_leaves {
                 continue;
             }
-            let (Some(ai), Some(bi)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-            else {
-                continue;
-            };
-            if ai == bi {
-                continue;
-            }
-            let ka = port_key(e, true);
-            let kb = port_key(e, false);
-            let (Some(pa), Some(pb)) = (out.ports.get(&ka).cloned(), out.ports.get(&kb).cloned())
-            else {
+            let (ra_req, rb_req) = (&requests[a], &requests[b]);
+            let (ai, bi) = (ra_req.node, rb_req.node);
+            let (ka, kb) = (&ra_req.key, &rb_req.key);
+            let (Some(pa), Some(pb)) = (out.ports.get(ka), out.ports.get(kb)) else {
                 continue;
             };
             let facing_pair = match (pa.side, pb.side) {
@@ -6116,22 +6489,8 @@ fn assign_ports<'a>(
                 continue;
             };
 
-            let req_a = req_by_key.get(ka.as_str());
-            let req_b = req_by_key.get(kb.as_str());
-            let (Some(ra_req), Some(rb_req)) = (req_a, req_b) else {
-                continue;
-            };
-            let a_sole = requests
-                .iter()
-                .filter(|p| p.node == ai && p.side == pa.side)
-                .count()
-                == 1;
-            let b_sole = requests
-                .iter()
-                .filter(|p| p.node == bi && p.side == pb.side)
-                .count()
-                == 1;
-
+            let a_sole = by_face[face(ai, pa.side)].len() == 1;
+            let b_sole = by_face[face(bi, pb.side)].len() == 1;
             let (coord_a, coord_b) = if horiz_axis {
                 (pa.point.y, pb.point.y)
             } else {
@@ -6176,9 +6535,9 @@ fn assign_ports<'a>(
                 {
                     return false;
                 }
-                let peers_ok = requests
+                let peers_ok = by_face[face(node_idx, side)]
                     .iter()
-                    .filter(|p| p.node == node_idx && p.side == side && p.key != key)
+                    .filter(|p| p.key != key)
                     .filter_map(|p| out.ports.get(&p.key).filter(|other| other.side == side))
                     .all(|other| {
                         let other_coord = if horiz_axis {
@@ -6203,26 +6562,30 @@ fn assign_ports<'a>(
                 })
             };
 
-            let a_can_snap = can_snap_end(
-                ai,
-                bi,
-                pa.side,
-                &ka,
-                &ra_req.spec,
-                coord_a,
-                coord_b,
-                pb.point,
-            );
-            let b_can_snap = can_snap_end(
-                bi,
-                ai,
-                pb.side,
-                &kb,
-                &rb_req.spec,
-                coord_b,
-                coord_a,
-                pa.point,
-            );
+            // In a bundle the pitch at the hub is already fixed. A lone
+            // port on the opposite face can still meet it directly.
+            let a_can_snap = (both || (a_sole && !b_sole && ra_req.spec == PortConstraint::Free))
+                && can_snap_end(
+                    ai,
+                    bi,
+                    pa.side,
+                    ka,
+                    &ra_req.spec,
+                    coord_a,
+                    coord_b,
+                    pb.point,
+                );
+            let b_can_snap = (both || (b_sole && !a_sole && rb_req.spec == PortConstraint::Free))
+                && can_snap_end(
+                    bi,
+                    ai,
+                    pb.side,
+                    kb,
+                    &rb_req.spec,
+                    coord_b,
+                    coord_a,
+                    pa.point,
+                );
             let snap_a = a_can_snap && (!b_can_snap || a_sole || !b_sole);
             let snap_b = !snap_a && b_can_snap;
 
@@ -6232,14 +6595,14 @@ fn assign_ports<'a>(
                 } else {
                     coord_b - ra.left()
                 };
-                write_port(&scene.nodes[ai], ra, pa.side, t, &ka, out);
+                write_port(&scene.nodes[ai], ra, pa.side, t, ka, out);
             } else if snap_b {
                 let t = if horiz_axis {
                     coord_a - rb.top()
                 } else {
                     coord_a - rb.left()
                 };
-                write_port(&scene.nodes[bi], rb, pb.side, t, &kb, out);
+                write_port(&scene.nodes[bi], rb, pb.side, t, kb, out);
             }
         }
     }
@@ -6256,7 +6619,7 @@ fn triangulated_edges(points: &[delaunator::Point]) -> Vec<(usize, usize)> {
     if edges.is_empty() {
         edges.extend((1..points.len()).map(|i| (i - 1, i)));
     }
-    edges.sort_unstable();
+    edges.stable_sort_by(Ord::cmp);
     edges.dedup();
     edges
 }
@@ -6332,11 +6695,238 @@ pub fn stability(scene: &SceneGraph, prior: &Layout, current: &Layout) -> Stabil
         proximity_distortion: distortion,
     }
 }
+/// Check the final drawing, including the features that are added only
+/// after a geometry candidate has won.
 pub fn validate(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(), Error> {
-    for (i, a) in scene.nodes.iter().enumerate() {
+    validate_model(scene, o)?;
+    validate_drawing(scene, l, o)?;
+    if scene.zones.iter().any(|z| {
+        let expected = zone_contour(scene, l, z, o.grid);
+        let actual = &l.zones[&z.id];
+        expected.len() != actual.len()
+            || expected
+                .iter()
+                .zip(actual)
+                .any(|(a, b)| a.distance(*b) > 1e-5)
+    }) {
+        return Err(Error::Layout("stale zone contour".into()));
+    }
+    if !crate::labels::placements_clear(scene, l) {
+        return Err(Error::Layout("caption collides with drawing".into()));
+    }
+    Ok(())
+}
+
+fn validate_drawing(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(), Error> {
+    validate_geometry(scene, l, o)?;
+    if scene.zones.len() != l.zones.len()
+        || scene.zones.iter().any(|z| {
+            l.zones
+                .get(&z.id)
+                .is_none_or(|pts| pts.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()))
+        })
+    {
+        return Err(Error::Layout("missing or invalid zone contour".into()));
+    }
+    if !crate::labels::captions_match(scene, l, o) {
+        return Err(Error::Layout("missing, duplicate or stale captions".into()));
+    }
+    Ok(())
+}
+
+fn validate_constraints(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(), Error> {
+    const EPS: f64 = 1e-4;
+    if !scene.layout_rules.is_empty() || scene.nodes.iter().any(|n| !n.annotations.is_empty()) {
+        let annotations: Vec<_> = scene
+            .nodes
+            .iter()
+            .map(|n| effective_annotations(scene, &n.id, &n.annotations, o.variant.as_deref()))
+            .collect();
+        let locks = parse_pin_locks(&annotations, o)?;
+        let PositionPins {
+            mut pins,
+            relatives,
+        } = position_pins(scene, &annotations, o)?;
+        // Resolve against the final walls. A group can grow after seeding.
+        let mut expected: Vec<_> = scene.nodes.iter().map(|n| l.nodes[&n.id]).collect();
+        resolve_pins(&mut expected, &mut pins, &relatives)?;
+        for (i, n) in scene.nodes.iter().enumerate() {
+            let r = l.nodes[&n.id];
+            let (w, h) = locks.locked_sizes[i];
+            if (r.x - expected[i].x).abs() > EPS
+                || (r.y - expected[i].y).abs() > EPS
+                || w.is_some_and(|v| (r.w - v).abs() > EPS)
+                || h.is_some_and(|v| (r.h - v).abs() > EPS)
+            {
+                return Err(Error::Layout(format!(
+                    "pin or size lock violated for {}",
+                    n.id
+                )));
+            }
+        }
+    }
+    for rel in &scene.relations {
+        let mut distance = rel.gap_grid.map(|v| v * o.grid);
+        for pair in rel.members.windows(2) {
+            let (Some(&a), Some(&b)) = (l.nodes.get(&pair[0]), l.nodes.get(&pair[1])) else {
+                return Err(Error::Layout("unknown relation member".into()));
+            };
+            let delta = match (rel.axis, rel.distribute, rel.gap_grid) {
+                (Axis::Row, false, _) => b.y - a.y,
+                (Axis::Col, false, _) => b.x - a.x,
+                (Axis::Row, true, Some(_)) => b.left() - a.right(),
+                (Axis::Col, true, Some(_)) => b.top() - a.bottom(),
+                (Axis::Row, true, None) => b.x - a.x,
+                (Axis::Col, true, None) => b.y - a.y,
+            };
+            let target = if rel.distribute {
+                *distance.get_or_insert(delta)
+            } else {
+                0.
+            };
+            if (delta - target).abs() > EPS {
+                return Err(Error::Layout(format!(
+                    "layout relation violated between {} and {}",
+                    pair[0], pair[1]
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+struct FaceSlot<'a> {
+    node: &'a str,
+    side: Side,
+    clockwise: f64,
+    order: Option<u32>,
+}
+
+fn validate_port<'a>(
+    node: &'a Node,
+    key: &str,
+    constraint: &PortConstraint,
+    l: &Layout,
+    o: &LayoutOptions,
+) -> Result<FaceSlot<'a>, Error> {
+    let port = l
+        .ports
+        .get(key)
+        .ok_or_else(|| Error::Layout(format!("missing port {key}")))?;
+    let r = l.nodes[&node.id];
+    let (offset, length, wall) = match port.side {
+        Side::N => (
+            port.point.x - r.left(),
+            r.w,
+            Point::new(port.point.x, r.top()),
+        ),
+        Side::S => (
+            port.point.x - r.left(),
+            r.w,
+            Point::new(port.point.x, r.bottom()),
+        ),
+        Side::E => (
+            port.point.y - r.top(),
+            r.h,
+            Point::new(r.right(), port.point.y),
+        ),
+        Side::W => (
+            port.point.y - r.top(),
+            r.h,
+            Point::new(r.left(), port.point.y),
+        ),
+    };
+    let locked = match *constraint {
+        PortConstraint::FixedPos { side, offset_grid } => {
+            Some(if matches!(side, Side::N | Side::S) {
+                offset_grid * o.grid
+            } else {
+                record_slot_offset(node, offset_grid, o.grid)
+            })
+        }
+        PortConstraint::FixedRatio { ratio, .. } => Some(ratio * length),
+        _ => None,
+    };
+    let shape = if node.container && !is_record_shape(&node.shape) {
+        "container"
+    } else {
+        &node.shape
+    };
+    let (nx, ny) = port.side.normal();
+    let corner = o.corner.min(length / 4.);
+    if offset < corner - 1e-5
+        || offset > length - corner + 1e-5
+        || constraint.side().is_some_and(|s| s != port.side)
+        || locked.is_some_and(|v| (offset - v).abs() > 1e-5)
+        || crate::shapes::attachment(shape, r, port.side, offset).distance(port.point) > 1e-5
+        || wall.offset(nx * o.stub, ny * o.stub).distance(port.stub) > 1e-5
+    {
+        return Err(Error::Layout(format!(
+            "port {key} violates its attachment or position"
+        )));
+    }
+    Ok(FaceSlot {
+        node: &node.id,
+        side: port.side,
+        clockwise: if matches!(port.side, Side::W | Side::S) {
+            length - offset
+        } else {
+            offset
+        },
+        order: match constraint {
+            PortConstraint::FixedOrder { order, .. } => Some(*order),
+            _ => None,
+        },
+    })
+}
+
+pub(crate) fn validate_geometry(
+    scene: &SceneGraph,
+    l: &Layout,
+    o: &LayoutOptions,
+) -> Result<(), Error> {
+    // Layout is public and deserializable. Establish completeness before
+    // looking up any siblings, parents, port owners or routing obstacles.
+    if let Some(node) = scene
+        .nodes
+        .iter()
+        .find(|node| !l.nodes.contains_key(&node.id))
+    {
+        return Err(Error::Layout(format!("missing geometry for {}", node.id)));
+    }
+    if scene.nodes.len() != l.nodes.len() || scene.edges.len() != l.routes.len() {
+        return Err(Error::Layout("stale node or edge geometry".into()));
+    }
+    let mut slots = Vec::with_capacity(l.ports.len());
+    let mut shared = BTreeSet::new();
+    validate_constraints(scene, l, o)?;
+    if l.labels.iter().any(|p| {
+        let r = p.bounds;
+        [r.x, r.y, r.w, r.h, p.anchor.x, p.anchor.y, p.slide]
+            .iter()
+            .any(|v| !v.is_finite())
+            || r.w < 0.
+            || r.h < 0.
+    }) {
+        return Err(Error::Layout("invalid label geometry".into()));
+    }
+    for (key, p) in &l.ports {
+        if p.key != *key
+            || [p.point.x, p.point.y, p.stub.x, p.stub.y]
+                .iter()
+                .any(|v| !v.is_finite())
+        {
+            return Err(Error::Layout(format!("invalid port geometry at {key}")));
+        }
+    }
+    for a in &scene.nodes {
         let ra = l.nodes[&a.id];
         if [ra.x, ra.y, ra.w, ra.h].iter().any(|x| !x.is_finite()) || ra.w <= 0. || ra.h <= 0. {
             return Err(Error::Layout("non-finite or empty node geometry".into()));
+        }
+        for port in a.ports.values() {
+            let key = format!("{}#{}", a.id, port.id);
+            slots.push(validate_port(a, &key, &port.constraint, l, o)?);
         }
         let title = crate::labels::node_title(a);
         let title_height = if let Some(code) = crate::highlight::measure(&a.label, &a.shape) {
@@ -6393,15 +6983,23 @@ pub fn validate(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(),
             }
         }
         if let Some(p) = &a.parent
-            && !l.nodes[p].encloses(ra)
+            && l.nodes.get(p).is_none_or(|r| !r.encloses(ra))
         {
             return Err(Error::Layout(format!("{} escapes container {p}", a.id)));
         }
-        let aa = ancestors(scene, &a.id);
-        for b in &scene.nodes[i + 1..] {
-            if !aa.contains(&b.id)
-                && !ancestors(scene, &b.id).contains(&a.id)
-                && ra.intersects(l.nodes[&b.id])
+    }
+    let index = crate::spatial::node_index(scene, l);
+    for (i, a) in scene.nodes.iter().enumerate() {
+        let ra = l.nodes[&a.id];
+        let query = crate::spatial::envelope(ra);
+        for hit in index
+            .locate_in_envelope_intersecting(&query)
+            .filter(|h| h.id > i)
+        {
+            let b = &scene.nodes[hit.id];
+            if ra.intersects(l.nodes[&b.id])
+                && !has_ancestor(scene, &a.id, &b.id)
+                && !has_ancestor(scene, &b.id, &a.id)
             {
                 return Err(Error::Layout(format!(
                     "node collision: {} and {}",
@@ -6415,44 +7013,158 @@ pub fn validate(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(),
             .routes
             .get(&e.id)
             .ok_or_else(|| Error::Layout(format!("missing route {}", e.id)))?;
-        if !crate::routing::route_is_valid(scene, l, e, route, o.margin) {
+        for (source, ep) in [(true, &e.source), (false, &e.target)] {
+            let key = port_key(e, source);
+            let Some(node) = scene.node(&ep.node) else {
+                return Err(Error::Layout(format!("missing endpoint {key}")));
+            };
+            let slot = validate_port(node, &key, &ep.constraint, l, o)?;
+            if ep.port.is_none() && (!e.id.starts_with("summary:") || shared.insert(key)) {
+                slots.push(slot);
+            }
+        }
+        if route.edge != e.id
+            || !crate::routing::route_geometry_valid_in(scene, l, e, route, o.margin, Some(&index))
+        {
             return Err(Error::Layout(format!(
                 "route {} violates attachment, clearance or simple-path constraints",
                 e.id
             )));
         }
-        if route
-            .points
-            .iter()
-            .any(|p| !p.x.is_finite() || !p.y.is_finite())
-        {
-            return Err(Error::Layout("non-finite route coordinates".into()));
+    }
+    if slots.len() != l.ports.len() {
+        return Err(Error::Layout("missing or stale port geometry".into()));
+    }
+    // A valid individual attachment can still crowd or pass a neighbor.
+    // Count physical ports once, including unused declarations, and keep
+    // the last ranked port even when free slots occur between two ranks.
+    slots.stable_sort_by(|a, b| {
+        (a.node, a.side)
+            .cmp(&(b.node, b.side))
+            .then_with(|| a.clockwise.total_cmp(&b.clockwise))
+    });
+    let mut last_order = None;
+    for (i, p) in slots.iter().enumerate() {
+        if i == 0 || (p.node, p.side) != (slots[i - 1].node, slots[i - 1].side) {
+            last_order = None;
+        } else if p.clockwise < slots[i - 1].clockwise + o.port_spacing - 1e-5 {
+            return Err(Error::Layout(format!(
+                "insufficient port spacing on {}",
+                p.node
+            )));
         }
-        if route.points.len() < 2 {
-            return Err(Error::Layout("empty route".into()));
-        }
-        let obstacles = crate::routing::obstacles(scene, l, e, o.margin);
-        for pair in route.points.windows(2) {
-            if (pair[0].x - pair[1].x).abs() > 1e-6 && (pair[0].y - pair[1].y).abs() > 1e-6 {
-                return Err(Error::Layout("non-orthogonal route".into()));
+        if let Some(order) = p.order {
+            if last_order.is_some_and(|prev| prev > order) {
+                return Err(Error::Layout(format!("port order violated on {}", p.node)));
             }
-            if obstacles.iter().any(|r| r.blocks(pair[0], pair[1])) {
-                return Err(Error::Layout(format!("route {} intersects a node", e.id)));
-            }
+            last_order = Some(order);
         }
+    }
+    if !crate::routing::separated_routes(scene, l, None) {
+        return Err(Error::Layout(
+            "routes overlap along a shared segment".into(),
+        ));
     }
     Ok(())
 }
+/// Preserve the canonical boxes across progressive steps. The visible
+/// topology may include new edges contracting hidden intermediate nodes.
+pub(crate) fn project_geometry(
+    scene: &SceneGraph,
+    canonical: &Layout,
+    o: &LayoutOptions,
+) -> Result<Layout, Error> {
+    validate_model(scene, o)?;
+    let mut out = Layout::default();
+    let mut rects = Vec::with_capacity(scene.nodes.len());
+    let mut keys = BTreeSet::new();
+    for node in &scene.nodes {
+        let r = *canonical
+            .nodes
+            .get(&node.id)
+            .ok_or_else(|| Error::Layout(format!("missing geometry for {}", node.id)))?;
+        out.nodes.insert(node.id.clone(), r);
+        rects.push(r);
+        keys.extend(node.ports.keys().map(|id| format!("{}#{id}", node.id)));
+    }
+    if scene
+        .edges
+        .iter()
+        .all(|e| canonical.routes.contains_key(&e.id))
+    {
+        for e in &scene.edges {
+            out.routes
+                .insert(e.id.clone(), canonical.routes[&e.id].clone());
+            keys.extend([port_key(e, true), port_key(e, false)]);
+        }
+        out.ports = canonical
+            .ports
+            .iter()
+            .filter(|(key, _)| keys.contains(*key))
+            .map(|(key, p)| (key.clone(), p.clone()))
+            .collect_tree();
+        out.labels = canonical
+            .labels
+            .iter()
+            .filter(|l| {
+                out.nodes.contains_key(&l.feature)
+                    || out.routes.contains_key(&l.feature)
+                    || keys.contains(&l.feature)
+            })
+            .cloned()
+            .collect();
+        refresh_labels(scene, &mut out);
+        if !crate::labels::captions_match(scene, &out, o) {
+            out.labels = crate::labels::place_with_prior(scene, o, &out, Some(canonical))?;
+        }
+        out.reused_routes = out.routes.len();
+    } else {
+        let sizes: Vec<_> = rects.iter().map(|r| Point::new(r.w, r.h)).collect();
+        let fan = crate::presentation::port_fan(scene, &sizes, o, 1., Some(canonical));
+        let hints = fan
+            .as_ref()
+            .and_then(|p| p.sides.as_ref())
+            .map(|s| (s, true));
+        let requests = choose_port_sides(scene, &rects, &[], o, Some(canonical), hints);
+        let pins: Vec<_> = rects.iter().map(|r| (Some(r.x), Some(r.y))).collect();
+        assign_ports(
+            scene,
+            o,
+            &requests,
+            &rects,
+            &pins,
+            if fan.is_some() {
+                PortAlignment::Bundle
+            } else {
+                PortAlignment::Retained
+            },
+            &mut out,
+        )?;
+        if fan.is_none() || !crate::routing::coordinate_fan(scene, o, &mut out) {
+            crate::routing::route_all(scene, o, Some(canonical), &mut out)?;
+            crate::routing::nudge_channels(scene, o, &mut out);
+        }
+        out.labels = crate::labels::place_with_prior(scene, o, &out, Some(canonical))?;
+    }
+    populate_zones(scene, &mut out, o.grid);
+    validate_drawing(scene, &out, o)?;
+    Ok(out)
+}
+
+fn zone_contour(scene: &SceneGraph, out: &Layout, zone: &Zone, grid: f64) -> Vec<Point> {
+    crate::zones::ellipse_with_grid(scene, &out.nodes, zone, grid)
+        .map(|e| e.sample_polygon(crate::zones::SAMPLES))
+        .unwrap_or_default()
+}
 fn populate_zones(scene: &SceneGraph, out: &mut Layout, grid: f64) {
+    out.zones.clear();
     for zone in &scene.zones {
-        let contour = crate::zones::ellipse_with_grid(scene, &out.nodes, zone, grid)
-            .map(|e| e.sample_polygon(64))
-            .unwrap_or_default();
-        out.zones.insert(zone.id.clone(), contour);
+        out.zones
+            .insert(zone.id.clone(), zone_contour(scene, out, zone, grid));
     }
 }
 pub fn convex_hull(mut points: Vec<Point>) -> Vec<Point> {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.stable_sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     points.dedup();
     if points.len() < 3 {
         return points;
@@ -6480,64 +7192,68 @@ pub fn convex_hull(mut points: Vec<Point>) -> Vec<Point> {
     lower
 }
 
-fn semantic_key(scene: &SceneGraph, options: &LayoutOptions) -> String {
-    fn attrs(a: &Attributes) -> Vec<(&str, &str)> {
-        a.iter()
-            .map(|(k, v)| (k.as_str(), v.text.as_str()))
-            .collect()
+// Query keys exclude source origins. Byte-only edits can reuse geometry, and local container
+// changes only invalidate an independent container when its reserved bounds remain feasible.
+fn attr_key(a: &Attributes) -> Vec<(&str, &str)> {
+    a.iter()
+        .map(|(k, v)| (k.as_str(), v.text.as_str()))
+        .collect()
+}
+fn annotation_key(a: &[Annotation]) -> Vec<(&str, Vec<(&str, &str)>)> {
+    a.iter()
+        .map(|a| (a.name.as_str(), attr_key(&a.attrs)))
+        .collect()
+}
+fn node_key(n: &Node) -> String {
+    serde_json::to_string(&(
+        &n.id,
+        title_width(n).max(112.),
+        crate::labels::node_title(n).split('\n').count(),
+        // External record titles and code blocks can change their own
+        // extent even when the ordinary title stays below the minimum.
+        (is_record_shape(&n.shape)
+            || crate::highlight::has_code_blocks(&n.label)
+            || crate::shapes::circular(&n.shape))
+        .then_some(&n.label),
+        &n.parent,
+        &n.shape,
+        n.container,
+        attr_key(&n.attrs),
+        annotation_key(&n.annotations),
+        n.ports
+            .values()
+            .map(|p| (&p.id, &p.label, &p.constraint))
+            .collect::<Vec<_>>(),
+    ))
+    .unwrap()
+}
+fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (BTreeMap<String, String>, String) {
+    let mut keys = BTreeMap::new();
+    for n in &scene.nodes {
+        keys.insert(format!("n:{}", n.id), node_key(n));
     }
-    fn anns(a: &[Annotation]) -> Vec<(&str, Vec<(&str, &str)>)> {
-        a.iter()
-            .map(|a| (a.name.as_str(), attrs(&a.attrs)))
-            .collect()
+    for e in &scene.edges {
+        let text = crate::labels::connection_text(scene, e);
+        let key = serde_json::to_string(&(
+            &e.id,
+            (&e.source.node, &e.source.port, &e.source.constraint),
+            (&e.target.node, &e.target.port, &e.target.constraint),
+            crate::labels::text_width(&text),
+            crate::labels::text_height(&text),
+            // A label equal to every use of a named port hides that port's
+            // caption. Equal-width edits can therefore add or remove ink.
+            (e.source.port.is_some() || e.target.port.is_some()).then_some(&e.label),
+            e.kind,
+            attr_key(&e.attrs),
+            annotation_key(&e.annotations),
+        ))
+        .unwrap();
+        keys.insert(format!("e:{}", e.id), key);
     }
-    let nodes: Vec<_> = scene
-        .nodes
-        .iter()
-        .map(|n| {
-            (
-                &n.id,
-                title_width(n).max(112.),
-                crate::labels::node_title(n).lines().count(),
-                &n.parent,
-                &n.shape,
-                n.container,
-                attrs(&n.attrs),
-                anns(&n.annotations),
-                n.ports
-                    .values()
-                    .map(|p| {
-                        (
-                            &p.id,
-                            crate::labels::text_width(&p.label),
-                            p.label.chars().count(),
-                            &p.constraint,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect();
-    let edges: Vec<_> = scene
-        .edges
-        .iter()
-        .map(|e| {
-            (
-                &e.id,
-                (&e.source.node, &e.source.port, &e.source.constraint),
-                (&e.target.node, &e.target.port, &e.target.constraint),
-                crate::labels::text_width(&crate::labels::connection_text(scene, e)),
-                crate::labels::text_height(&crate::labels::connection_text(scene, e)),
-                e.kind,
-                attrs(&e.attrs),
-                anns(&e.annotations),
-            )
-        })
-        .collect();
     let zones: Vec<_> = scene
         .zones
         .iter()
-        .map(|z| (&z.id, &z.label, &z.members, attrs(&z.attrs)))
+        .map(|z| (&z.id, &z.label, &z.members, attr_key(&z.attrs)))
         .collect();
     let relations: Vec<_> = scene
         .relations
@@ -6547,73 +7263,26 @@ fn semantic_key(scene: &SceneGraph, options: &LayoutOptions) -> String {
     let rules: Vec<_> = scene
         .layout_rules
         .iter()
-        .map(|r| (&r.target, &r.variant, anns(&r.annotations)))
+        .map(|r| (&r.target, &r.variant, annotation_key(&r.annotations)))
         .collect();
-    serde_json::to_string(&(nodes, edges, zones, relations, rules, options))
-        .expect("serializable semantic geometry")
+    let config = serde_json::to_string(&(zones, relations, rules, o))
+        .expect("serializable semantic geometry");
+    (keys, config)
+}
+fn refresh_labels(scene: &SceneGraph, layout: &mut Layout) {
+    for label in &mut layout.labels {
+        if let Some(edge) = scene.edge(&label.feature) {
+            label.text = crate::labels::connection_text(scene, edge);
+        } else if let Some(node) = scene.node(&label.feature) {
+            label.text = crate::labels::node_title(node);
+        } else if let Some((node, port)) = label.feature.rsplit_once('#')
+            && let Some(p) = scene.node(node).and_then(|n| n.ports.get(port))
+        {
+            label.text = p.label.clone();
+        }
+    }
 }
 
-// Query keys exclude source origins. Byte-only edits can reuse geometry, and local container
-// changes only invalidate an independent container when its reserved bounds remain feasible.
-fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (BTreeMap<String, String>, String) {
-    fn attrs(a: &Attributes) -> Vec<(&str, &str)> {
-        a.iter()
-            .map(|(k, v)| (k.as_str(), v.text.as_str()))
-            .collect()
-    }
-    fn anns(a: &[Annotation]) -> Vec<(&str, Vec<(&str, &str)>)> {
-        a.iter()
-            .map(|a| (a.name.as_str(), attrs(&a.attrs)))
-            .collect()
-    }
-    let mut keys = BTreeMap::new();
-    for n in &scene.nodes {
-        let key = serde_json::to_string(&(
-            &n.id,
-            title_width(n).max(112.),
-            crate::labels::node_title(n).lines().count(),
-            &n.parent,
-            &n.shape,
-            n.container,
-            attrs(&n.attrs),
-            anns(&n.annotations),
-            n.ports
-                .values()
-                .map(|p| {
-                    (
-                        &p.id,
-                        crate::labels::text_width(&p.label),
-                        p.label.chars().count(),
-                        &p.constraint,
-                    )
-                })
-                .collect::<Vec<_>>(),
-        ))
-        .unwrap();
-        keys.insert(format!("n:{}", n.id), key);
-    }
-    for e in &scene.edges {
-        let key = serde_json::to_string(&(
-            &e.id,
-            (&e.source.node, &e.source.port, &e.source.constraint),
-            (&e.target.node, &e.target.port, &e.target.constraint),
-            crate::labels::text_width(&crate::labels::connection_text(scene, e)),
-            crate::labels::text_height(&crate::labels::connection_text(scene, e)),
-            e.kind,
-            attrs(&e.attrs),
-            anns(&e.annotations),
-        ))
-        .unwrap();
-        keys.insert(format!("e:{}", e.id), key);
-    }
-    let config = SceneGraph {
-        zones: scene.zones.clone(),
-        relations: scene.relations.clone(),
-        layout_rules: scene.layout_rules.clone(),
-        ..Default::default()
-    };
-    (keys, semantic_key(&config, o))
-}
 fn local_query(
     scene: &SceneGraph,
     o: &LayoutOptions,
@@ -6652,6 +7321,48 @@ fn local_query(
             (None, None) => break,
         }
     }
+    reflow_component(scene, o, prior, changed, false)
+}
+
+// The document owns an immutable, already validated snapshot. A single
+// plain leaf-title patch preserves graph membership, ports and all other
+// semantic keys. Public layout callers still get full cache validation.
+pub(crate) fn relayout_leaf(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    prior: &Layout,
+    index: usize,
+) -> Option<Layout> {
+    let node = scene.nodes.get(index)?;
+    if node.parent.is_none()
+        || !prior.labels.is_empty()
+        || !scene.zones.is_empty()
+        || !scene.relations.is_empty()
+        || !scene.layout_rules.is_empty()
+        || scene
+            .nodes
+            .iter()
+            .any(|n| !n.annotations.is_empty() || !n.ports.is_empty())
+    {
+        return None;
+    }
+    let key = format!("n:{}", node.id);
+    let value = node_key(node);
+    if prior.entity_keys.get(&key)? == &value {
+        return None;
+    }
+    let mut out = reflow_component(scene, o, prior, vec![&key], true)?;
+    out.entity_keys.insert(key, value);
+    Some(out)
+}
+
+fn reflow_component(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    prior: &Layout,
+    changed: Vec<&str>,
+    plain_leaf: bool,
+) -> Option<Layout> {
     if changed.is_empty() {
         return None;
     }
@@ -6684,9 +7395,9 @@ fn local_query(
     let members: BTreeSet<_> = scene
         .nodes
         .iter()
-        .filter(|n| n.id == root || ancestors(scene, &n.id).contains(&root))
+        .filter(|n| n.id == root || has_ancestor(scene, &n.id, &root))
         .map(|n| n.id.clone())
-        .collect();
+        .collect_tree();
     if scene
         .edges
         .iter()
@@ -6698,9 +7409,8 @@ fn local_query(
     {
         return None;
     }
-    let mut graph = crate::views::filter_exact(scene, &members);
     // Outside relational anchors need the enclosing query and cannot be solved in isolation.
-    for n in &graph.nodes {
+    for n in scene.nodes.iter().filter(|n| members.contains(&n.id)) {
         for a in effective_annotations(scene, &n.id, &n.annotations, o.variant.as_deref())
             .iter()
             .filter(|a| a.name == "pin")
@@ -6716,6 +7426,7 @@ fn local_query(
             }
         }
     }
+    let mut graph = crate::views::filter_exact(scene, &members);
     let bounds = *prior.nodes.get(&root)?;
     let index = graph.index(&root)?;
     graph.nodes[index].parent = None;
@@ -6726,7 +7437,7 @@ fn local_query(
     };
     graph.nodes[index].annotations.push(Annotation {
         name: "pin".into(),
-        attrs: BTreeMap::from([
+        attrs: [
             ("x".into(), make(format!("{}g", bounds.x / o.grid))),
             ("y".into(), make(format!("{}g", bounds.y / o.grid))),
             (
@@ -6737,12 +7448,14 @@ fn local_query(
                     bounds.h / o.grid
                 )),
             ),
-        ]),
+        ]
+        .into_iter()
+        .collect_tree(),
         ..Default::default()
     });
     // A source layout rule overrides inline pins, so remove just the root's memory-only rule.
     graph.layout_rules.retain(|r| r.target != root);
-    let internal_edges: BTreeSet<_> = graph.edges.iter().map(|e| e.id.clone()).collect();
+    let internal_edges: BTreeSet<_> = graph.edges.iter().map(|e| e.id.clone()).collect_tree();
     let owned = |key: &str| {
         if let Some(edge) = key
             .strip_suffix(":source")
@@ -6754,33 +7467,42 @@ fn local_query(
                 .is_some_and(|(id, _)| members.contains(id))
         }
     };
-    let partial_prior = Layout {
+    // Both parts use the same membership predicate, including anonymous
+    // port keys and SQL captions. Do not clone and then delete an entire
+    // component before merging its replacement.
+    let subset = |inside: bool| Layout {
         nodes: prior
             .nodes
             .iter()
-            .filter(|(id, _)| members.contains(*id))
+            .filter(|(id, _)| members.contains(*id) == inside)
             .map(|(id, r)| (id.clone(), *r))
-            .collect(),
+            .collect_tree(),
         ports: prior
             .ports
             .iter()
-            .filter(|(key, _)| owned(key))
+            .filter(|(key, _)| owned(key) == inside)
             .map(|(key, p)| (key.clone(), p.clone()))
-            .collect(),
+            .collect_tree(),
         routes: prior
             .routes
             .iter()
-            .filter(|(id, _)| internal_edges.contains(*id))
+            .filter(|(id, _)| internal_edges.contains(*id) == inside)
             .map(|(id, r)| (id.clone(), r.clone()))
-            .collect(),
+            .collect_tree(),
         labels: prior
             .labels
             .iter()
-            .filter(|p| internal_edges.contains(&p.feature) || owned(&p.feature))
+            .filter(|p| {
+                (internal_edges.contains(&p.feature)
+                    || members.contains(&p.feature)
+                    || owned(&p.feature))
+                    == inside
+            })
             .cloned()
             .collect(),
         ..Default::default()
     };
+    let partial_prior = subset(true);
     let mut local = layout(&graph, o, Some(&partial_prior)).ok()?;
     let &root_rect = local.nodes.get(&root)?;
     let same_bounds = (root_rect.x - bounds.x).abs() <= 1e-6
@@ -6791,60 +7513,74 @@ fn local_query(
         return None;
     }
     local.nodes.insert(root.clone(), bounds);
-    let mut out = Layout {
-        nodes: prior.nodes.clone(),
-        ports: prior.ports.clone(),
-        routes: prior.routes.clone(),
-        labels: prior.labels.clone(),
-        zones: prior.zones.clone(),
-        diagnostics: prior.diagnostics.clone(),
-        ..Default::default()
-    };
+    // The exterior diagram cannot enter the unchanged root. Only
+    // compose independently validated drawings when every changed body
+    // and shaft remains strictly inside that boundary with clearance.
+    let inner = bounds.inflate(-o.margin);
+    if plain_leaf
+        && local.labels.is_empty()
+        && local
+            .nodes
+            .iter()
+            .all(|(id, r)| id == &root || inner.encloses(*r))
+        && local
+            .routes
+            .values()
+            .flat_map(|r| &r.points)
+            .all(|&p| inner.contains(p))
+    {
+        let mut out = prior.clone();
+        out.solved_nodes = local.solved_nodes;
+        out.reused_routes = prior.routes.len() - local.routes.len() + local.reused_routes;
+        out.nodes.extend(local.nodes);
+        out.ports.extend(local.ports);
+        out.routes.extend(local.routes);
+        out.stability = stability(scene, prior, &out);
+        return Some(out);
+    }
+    if plain_leaf {
+        return None;
+    }
+    let mut out = subset(false);
+    out.diagnostics = prior.diagnostics.clone();
     out.solved_nodes = local.solved_nodes;
-    let old_ids: BTreeSet<_> = prior
-        .nodes
-        .keys()
-        .filter(|id| *id == &root || id.starts_with(&(root.clone() + ".")))
-        .cloned()
-        .collect();
-    out.nodes.retain(|id, _| !old_ids.contains(id));
     out.nodes.extend(local.nodes);
-    let internal_edges: BTreeSet<_> = scene
-        .edges
-        .iter()
-        .filter(|e| members.contains(&e.source.node) && members.contains(&e.target.node))
-        .map(|e| e.id.clone())
-        .collect();
-    let owned_port = |key: &str| {
-        if let Some(edge) = key
-            .strip_suffix(":source")
-            .or_else(|| key.strip_suffix(":target"))
-        {
-            internal_edges.contains(edge)
-        } else {
-            key.rsplit_once('#')
-                .is_some_and(|(id, _)| old_ids.contains(id))
-        }
-    };
-    out.ports.retain(|key, _| !owned_port(key));
     out.ports.extend(local.ports);
-    out.routes.retain(|id, _| !internal_edges.contains(id));
     out.routes.extend(local.routes);
-    out.labels
-        .retain(|label| !internal_edges.contains(&label.feature) && !owned_port(&label.feature));
     out.labels.extend(local.labels);
+    refresh_labels(scene, &mut out);
     out.reused_routes = out.routes.len().saturating_sub(internal_edges.len()) + local.reused_routes;
     out.stability = stability(scene, prior, &out);
     populate_zones(scene, &mut out, o.grid);
     // Outside routes cannot enter the unchanged container boundary, so geometry validity composes.
-    if validate(scene, &out, o).is_ok() && crate::labels::placements_clear(scene, &out) {
+    if validate_drawing(scene, &out, o).is_ok() && crate::labels::placements_clear(scene, &out) {
         Some(out)
     } else {
         None
     }
 }
 
-fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<(), Error> {
+pub(crate) fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<(), Error> {
+    if !o.grid.is_finite()
+        || o.grid <= 0.
+        || [
+            o.margin,
+            o.stub,
+            o.port_spacing,
+            o.corner,
+            o.lane_spacing,
+            o.container_padding,
+        ]
+        .iter()
+        .any(|x| !x.is_finite() || *x <= 0.)
+        || !o.target_aspect_ratio.is_finite()
+        || o.target_aspect_ratio <= 0.
+        || o.stub < o.margin
+    {
+        return Err(Error::Layout(
+            "layout distances must be positive and stub >= margin".into(),
+        ));
+    }
     let weights = &o.weights;
     if [
         weights.pin,
@@ -6868,7 +7604,7 @@ fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<(), Error> {
     }
     let mut ids = BTreeSet::new();
     for node in &scene.nodes {
-        if !ids.insert(&node.id) {
+        if !ids.insert(node.id.as_str()) {
             return Err(Error::Layout(format!("duplicate node ID {}", node.id)));
         }
         if let Some(parent) = &node.parent
@@ -6890,8 +7626,46 @@ fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<(), Error> {
     };
     let mut edges = BTreeSet::new();
     for e in &scene.edges {
-        if !edges.insert(&e.id) {
+        if !edges.insert(e.id.as_str()) {
             return Err(Error::Layout(format!("duplicate edge ID {}", e.id)));
+        }
+        for a in effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref()) {
+            let attrs = &a.attrs;
+            let numeric = |key| value(attrs, key).is_some();
+            let valid = match a.name.as_str() {
+                "route" => {
+                    let segment = attrs.contains_key("segment") || attrs.contains_key("lane");
+                    let channel = attrs.contains_key("channel_x");
+                    (segment || channel)
+                        && (!channel || numeric("channel_x"))
+                        && (!segment
+                            || (numeric("lane")
+                                && value(attrs, "segment")
+                                    .is_some_and(|s| s >= 1. && s.fract() == 0.)))
+                        && attrs
+                            .keys()
+                            .all(|k| matches!(k.as_str(), "segment" | "lane" | "channel_x"))
+                }
+                "label" => {
+                    !attrs.is_empty()
+                        && crate::labels::manual_center(Some(&a), o.grid).is_ok()
+                        && (!attrs.contains_key("slide")
+                            || value(attrs, "slide").is_some_and(|s| (0. ..=1.).contains(&s)))
+                        && attrs
+                            .get("slot")
+                            .is_none_or(|s| matches!(s.text.as_str(), "above" | "below" | "inline"))
+                        && attrs
+                            .keys()
+                            .all(|k| matches!(k.as_str(), "x" | "y" | "slot" | "slide"))
+                }
+                _ => true,
+            };
+            if !valid {
+                return Err(Error::Layout(format!(
+                    "invalid @{} arguments for {}",
+                    a.name, e.id
+                )));
+            }
         }
         for ep in [&e.source, &e.target] {
             let node = scene
@@ -6911,13 +7685,35 @@ fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<(), Error> {
         }
     }
     for node in &scene.nodes {
-        if node.ports.values().any(|p| !check(&p.constraint))
-            || ancestors(scene, &node.id).contains(&node.id)
+        if node
+            .ports
+            .iter()
+            .any(|(key, p)| key != &p.id || !check(&p.constraint))
+            || has_ancestor(scene, &node.id, &node.id)
         {
             return Err(Error::Layout(format!(
                 "invalid ports or cyclic ownership at {}",
                 node.id
             )));
+        }
+    }
+    for r in &scene.relations {
+        if r.members.len() < 2
+            || r.members.iter().any(|id| !ids.contains(id.as_str()))
+            || r.members
+                .iter()
+                .map(String::as_str)
+                .collect_tree::<BTreeSet<_>>()
+                .len()
+                != r.members.len()
+            || r.gap_grid.is_some_and(|gap| !gap.is_finite() || gap < 0.)
+        {
+            return Err(Error::Layout("invalid alignment or distribution".into()));
+        }
+    }
+    for zone in &scene.zones {
+        if zone.members.iter().any(|id| !ids.contains(id.as_str())) {
+            return Err(Error::Layout(format!("unknown member of zone {}", zone.id)));
         }
     }
     Ok(())
@@ -6937,50 +7733,36 @@ fn order_flat_ranks(
             scene.nodes[idx].ports.get(port_id)?.constraint.side()
         })
     };
-    let mut degree = vec![0usize; scene.nodes.len()];
+    // Preserve edge order for barycenters. The same adjacency index
+    // serves leaf detection, source compaction and all four sweeps.
+    let mut peers = vec![Vec::new(); scene.nodes.len()];
     for e in &scene.edges {
-        if let Some(a) = scene.index(&e.source.node) {
-            degree[a] += 1;
-        }
-        if let Some(b) = scene.index(&e.target.node) {
-            degree[b] += 1;
+        if let (Some(a), Some(b)) = (scene.index(&e.source.node), scene.index(&e.target.node)) {
+            peers[a].push((b, &e.target, true));
+            peers[b].push((a, &e.source, false));
         }
     }
     let mut satellites: Vec<(usize, usize, Side)> = Vec::new();
     let mut is_sat = vec![false; scene.nodes.len()];
     for (i, node) in scene.nodes.iter().enumerate() {
-        if degree[i] != 1
-            || effective_annotations(scene, &node.id, &node.annotations, o.variant.as_deref())
+        if let &[(hub, ep, _)] = peers[i].as_slice()
+            && peers[hub].len() >= 2
+            && let Some(side @ (Side::N | Side::S)) = explicit_side(ep)
+            && !effective_annotations(scene, &node.id, &node.annotations, o.variant.as_deref())
                 .iter()
                 .any(|a| a.name == "pin")
         {
-            continue;
-        }
-        if let Some(edge) = scene
-            .edges
-            .iter()
-            .find(|e| e.source.node == node.id || e.target.node == node.id)
-        {
-            let hub_ep = if edge.source.node == node.id {
-                &edge.target
-            } else {
-                &edge.source
-            };
-            if let Some(hub) = scene.index(&hub_ep.node)
-                && hub != i
-                && degree[hub] >= 2
-                && let Some(side @ (Side::N | Side::S)) = explicit_side(hub_ep)
-            {
-                satellites.push((i, hub, side));
-                is_sat[i] = true;
-            }
+            satellites.push((i, hub, side));
+            is_sat[i] = true;
         }
     }
+    // These are nonnegative topological ranks generated by the planner.
+    // Direct indexing lets us count demand even across empty ranks.
     let mut effective_ranks = ranks.to_vec();
-    let mut by_rank: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut by_rank = vec![Vec::new(); ranks.iter().copied().max().map_or(0, |r| r + 1)];
     for (i, &r) in effective_ranks.iter().enumerate() {
         if !is_sat[i] {
-            by_rank.entry(r).or_default().push(i);
+            by_rank[r].push(i);
         }
     }
     if !satellites.is_empty() {
@@ -6988,39 +7770,28 @@ fn order_flat_ranks(
             if is_sat[i] {
                 continue;
             }
-            let id = &scene.nodes[i].id;
-            let has_in = scene.edges.iter().any(|e| &e.target.node == id);
-            if has_in {
+            if peers[i].iter().any(|&(_, _, outgoing)| !outgoing) {
                 continue;
             }
-            let min_succ = scene
-                .edges
+            let min_succ = peers[i]
                 .iter()
-                .filter(|e| &e.source.node == id)
-                .filter_map(|e| scene.index(&e.target.node))
-                .filter(|&t| !is_sat[t])
-                .map(|t| effective_ranks[t])
+                .filter(|&&(t, _, _)| !is_sat[t])
+                .map(|&(t, _, _)| effective_ranks[t])
                 .min();
             if let Some(sr) = min_succ
                 && sr > effective_ranks[i] + 1
             {
                 let target_r = sr - 1;
-                if by_rank.get(&target_r).map_or(0, Vec::len) < 4 {
-                    let old_r = effective_ranks[i];
-                    if let Some(v) = by_rank.get_mut(&old_r) {
-                        v.retain(|&x| x != i);
-                        if v.is_empty() {
-                            by_rank.remove(&old_r);
-                        }
-                    }
+                if by_rank[target_r].len() < 4 {
+                    by_rank[effective_ranks[i]].retain(|&x| x != i);
                     effective_ranks[i] = target_r;
-                    by_rank.entry(target_r).or_default().push(i);
+                    by_rank[target_r].push(i);
                 }
             }
         }
     }
     let ranks = &effective_ranks[..];
-    if !by_rank.values().any(|m| m.len() > 1) && satellites.is_empty() {
+    if !by_rank.iter().any(|m| m.len() > 1) && satellites.is_empty() {
         return;
     }
     let caption_h = scene
@@ -7033,26 +7804,28 @@ fn order_flat_ranks(
         .nodes
         .iter()
         .any(|n| is_record_shape(&n.shape) || !n.ports.is_empty());
-    let rank_list: Vec<usize> = by_rank.keys().copied().collect();
-    let mut hop_cross_counts = vec![0usize; rank_list.len().saturating_sub(1)];
-    for e in &scene.edges {
-        let (Some(a), Some(b)) = (scene.index(&e.source.node), scene.index(&e.target.node)) else {
-            continue;
-        };
-        if is_sat[a] || is_sat[b] || ranks[a] == ranks[b] {
+    let mut rank_list: Vec<_> = (0..by_rank.len())
+        .filter(|&r| !by_rank[r].is_empty())
+        .collect();
+    // Count all the gaps spanned by each edge with two endpoint updates.
+    let mut changes = vec![0isize; by_rank.len()];
+    for (a, neighbors) in peers.iter().enumerate() {
+        if is_sat[a] {
             continue;
         }
-        if let (Ok(ia), Ok(ib)) = (
-            rank_list.binary_search(&ranks[a]),
-            rank_list.binary_search(&ranks[b]),
-        ) {
-            let (lo, hi) = (ia.min(ib), ia.max(ib));
-            for count in &mut hop_cross_counts[lo..hi] {
-                *count += 1;
+        for &(b, _, outgoing) in neighbors {
+            if outgoing && !is_sat[b] && ranks[a] != ranks[b] {
+                let (ia, ib) = (ranks[a], ranks[b]);
+                changes[ia.min(ib)] += 1;
+                changes[ia.max(ib)] -= 1;
             }
         }
     }
-    let max_cross = hop_cross_counts.into_iter().max().unwrap_or(0);
+    let (mut open, mut max_cross) = (0, 0);
+    for change in changes {
+        open += change;
+        max_cross = max_cross.max(open);
+    }
     let mut corridor = if has_explicit_ports {
         160.
     } else {
@@ -7064,7 +7837,8 @@ fn order_flat_ranks(
     let mut x = 0.;
     let mut prev_r = 0usize;
     let mut prev_w = 0.;
-    for (idx, (&r, members)) in by_rank.iter().enumerate() {
+    for (idx, &r) in rank_list.iter().enumerate() {
+        let members = &by_rank[r];
         let w = members.iter().map(|&i| rects[i].w).fold(0., f64::max);
         if idx == 0 {
             x = r as f64 * 240. * spacing;
@@ -7094,102 +7868,56 @@ fn order_flat_ranks(
             cursor += extra + rects[i].h + row_gap;
         }
     };
-    for members in by_rank.values() {
+    for members in &by_rank {
         stack(members, rects);
     }
-    let endpoint_y = |ep: &Endpoint, rects: &[Rect]| -> Option<(usize, f64)> {
-        let idx = scene.index(&ep.node)?;
-        let r = rects[idx];
-        if let Some(port_id) = &ep.port
-            && let Some(port) = scene.nodes[idx].ports.get(port_id)
-        {
-            match port.constraint {
-                PortConstraint::FixedRatio {
-                    side: Side::W | Side::E,
-                    ratio,
-                } => return Some((idx, r.top() + ratio * r.h)),
-                PortConstraint::FixedPos {
-                    side: Side::W | Side::E,
-                    offset_grid,
-                } => {
-                    return Some((
-                        idx,
-                        r.top() + record_slot_offset(&scene.nodes[idx], offset_grid, o.grid),
-                    ));
-                }
-                _ => {}
-            }
-        }
-        Some((idx, r.y))
-    };
-    let rank_keys: Vec<usize> = by_rank.keys().copied().collect();
     for sweep in 0..4 {
-        let keys: Vec<usize> = if sweep % 2 == 0 {
-            rank_keys.clone()
-        } else {
-            rank_keys.iter().copied().rev().collect()
-        };
-        for r in keys {
-            let members = by_rank.get_mut(&r).unwrap();
+        for &r in &rank_list {
+            let members = &mut by_rank[r];
             if members.len() < 2 {
                 continue;
             }
-            let mut keyed: Vec<(f64, usize, usize)> = members
+            let mut keyed: Vec<_> = members
                 .iter()
                 .map(|&i| {
-                    let id = &scene.nodes[i].id;
-                    let mut ys = Vec::new();
-                    for e in &scene.edges {
-                        if &e.source.node == id {
-                            if let Some((other, y)) = endpoint_y(&e.target, rects)
-                                && !is_sat[other]
-                                && ranks[other] != r
-                                && (sweep > 0 || ranks[other] < r)
-                            {
-                                ys.push(y);
-                            }
-                        } else if &e.target.node == id
-                            && let Some((other, y)) = endpoint_y(&e.source, rects)
-                            && !is_sat[other]
-                            && ranks[other] != r
-                            && (sweep > 0 || ranks[other] < r)
-                        {
-                            ys.push(y);
+                    let (mut sum, mut count) = (0., 0);
+                    for &(other, ep, _) in &peers[i] {
+                        if !is_sat[other] && ranks[other] != r && (sweep > 0 || ranks[other] < r) {
+                            sum += peer_row(&scene.nodes[other], rects[other], ep, o.grid);
+                            count += 1;
                         }
                     }
-                    let bary = if ys.is_empty() {
-                        rects[i].y
-                    } else {
-                        ys.iter().sum::<f64>() / ys.len() as f64
-                    };
-                    (bary, i, i)
+                    (
+                        if count == 0 {
+                            rects[i].y
+                        } else {
+                            sum / count as f64
+                        },
+                        i,
+                    )
                 })
                 .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            *members = keyed.into_iter().map(|(_, _, i)| i).collect();
+            keyed.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            for (slot, (_, i)) in members.iter_mut().zip(keyed) {
+                *slot = i;
+            }
             stack(members, rects);
         }
+        rank_list.reverse();
     }
-    for (hub_side_key, group) in {
-        let mut grouped: BTreeMap<(usize, u8), Vec<usize>> = BTreeMap::new();
-        for &(sat, hub, side) in &satellites {
-            grouped
-                .entry((hub, u8::from(side == Side::S)))
-                .or_default()
-                .push(sat);
-        }
-        grouped
-    } {
-        let (hub, is_south) = hub_side_key;
+    // The sort retains the declaration order along each hub face.
+    satellites.stable_sort_by_key(|&(_, hub, side)| (hub, side == Side::S));
+    for group in satellites.chunk_by(|a, b| a.1 == b.1 && a.2 == b.2) {
+        let (_, hub, side) = group[0];
         let hub_r = rects[hub];
         let gap = (row_gap + 24.).max(88.);
         let total_w: f64 =
-            group.iter().map(|&i| rects[i].w).sum::<f64>() + (group.len() - 1) as f64 * 32.;
+            group.iter().map(|&(i, _, _)| rects[i].w).sum::<f64>() + (group.len() - 1) as f64 * 32.;
         let mut cursor_x = hub_r.x - total_w / 2.;
-        for &sat in &group {
+        for &(sat, _, _) in group {
             rects[sat].x = cursor_x + rects[sat].w / 2.;
             cursor_x += rects[sat].w + 32.;
-            if is_south == 0 {
+            if side == Side::N {
                 rects[sat].y = hub_r.top() - top_extra(&scene.nodes[hub]) - gap - rects[sat].h / 2.;
             } else {
                 rects[sat].y =
@@ -7204,6 +7932,25 @@ mod tests {
     use super::*;
     use crate::model::lower;
     use crate::syntax::parse;
+
+    #[test]
+    fn slot_candidates_follow_port_count_for_large_locked_faces() {
+        let mut slots = Vec::new();
+        gap_slots(
+            12.,
+            10_000_000_000.,
+            16.,
+            &[44., 80., 9_999_999_999.],
+            &mut slots,
+        );
+        assert!(slots.len() <= 35);
+        assert!(slots.contains(&44.) && slots.contains(&76.) && slots.contains(&92.));
+        assert!(slots.windows(2).all(|p| p[1] >= p[0] + 16.));
+        slots.clear();
+        gap_slots(12., 88., 1e-12, &[24., 66.], &mut slots);
+        assert!(slots.len() <= 20);
+        assert!(slots.iter().any(|&x| (x - 24.).abs() < 1e-9));
+    }
 
     #[test]
     fn layout_options_serde_defaults_and_cache_config_reflect_explore_candidates() {
@@ -7294,6 +8041,7 @@ mod tests {
 
         let lr_out = solve_candidate_layout(&CandidateInput {
             scene: &star,
+            corridors: &Corridors::new(&star, &opts),
             options: &opts,
             annotations: &anns,
             locks: &locks,
@@ -7301,11 +8049,13 @@ mod tests {
             plan: Some(&lr_plan),
             previous: None,
             spacing: 1.,
+            packing: Packing::Normal,
         })
         .unwrap()
         .0;
         let tb_out = solve_candidate_layout(&CandidateInput {
             scene: &star,
+            corridors: &Corridors::new(&star, &opts),
             options: &opts,
             annotations: &anns,
             locks: &locks,
@@ -7313,6 +8063,7 @@ mod tests {
             plan: Some(&tb_plan),
             previous: None,
             spacing: 1.,
+            packing: Packing::Normal,
         })
         .unwrap()
         .0;
@@ -7527,12 +8278,13 @@ mod tests {
             ranks: vec![0, 1, 2, 2, 1, 0, 2],
             order: vec![0, 0, 0, 1, 1, 1, 2],
             fold_row: vec![0, 0, 0, 1, 1, 0, 1],
-            edge_guides: BTreeMap::new(),
+            edge_guides: Vec::new(),
             side_hints,
             search_states: 1,
         };
         let input = CandidateInput {
             scene: &scene,
+            corridors: &Corridors::new(&scene, &opts),
             options: &opts,
             annotations: &annotations,
             locks: &locks,
@@ -7540,6 +8292,7 @@ mod tests {
             plan: Some(&plan),
             previous: None,
             spacing: 1.,
+            packing: Packing::Normal,
         };
         let (hinted_layout, _, _) = solve_candidate_layout(&input).unwrap();
         let n1 = hinted_layout.nodes["n1"];
@@ -7548,6 +8301,34 @@ mod tests {
             (n1.x - n4.x).abs() < 1e-2,
             "hinted_facing (S, N) should align n1.x == n4.x: n1={n1:?}, n4={n4:?}"
         );
+    }
+
+    #[test]
+    fn corridor_lookup_counts_only_guides_inside_the_requested_rank_interval() {
+        let mut plan = TopologyPlan {
+            axis: crate::topology::FlowAxis::LeftToRight,
+            ranks: vec![0, 0, 0, 0, 1],
+            order: vec![2, 1, 0, 0, 0],
+            fold_row: vec![0; 5],
+            edge_guides: Vec::new(),
+            side_hints: Vec::new(),
+            search_states: 0,
+        };
+        let positions = [-1., 0., 1e-6, 0.75, 1. - 1e-6, 1., 1.25, 1.5, 2., 2.5];
+        for rank in -1..=1 {
+            for (edge, &position) in positions.iter().enumerate() {
+                plan.edge_guides.push(crate::topology::RankGuide {
+                    edge,
+                    rank,
+                    position,
+                });
+            }
+        }
+        assert_eq!(
+            guide_corridor_gaps(&plan, &[0, 1, 2, 3, 4], 24.),
+            [48., 24., 0., 0.]
+        );
+        assert_eq!(guide_corridor_gaps(&plan, &[2, 0], 24.), [120.]);
     }
 
     #[test]
@@ -7560,15 +8341,33 @@ mod tests {
             ranks: vec![0, 1, 2, 0],
             order: vec![0, 0, 0, 2],
             fold_row: vec![0; scene.nodes.len()],
-            edge_guides: BTreeMap::new(),
+            edge_guides: Vec::new(),
             side_hints: Vec::new(),
             search_states: 0,
         };
-        let rects_plain = build_plan_rects(&scene, &sizes, &plain, &opts, 1.);
-        plain.edge_guides.insert("g0".into(), vec![(0, 1.0)]);
-        plain.edge_guides.insert("g1".into(), vec![(0, 1.25)]);
-        plain.edge_guides.insert("g2".into(), vec![(0, 1.5)]);
-        let rects_guided = build_plan_rects(&scene, &sizes, &plain, &opts, 1.);
+        let rects_plain = build_plan_rects(
+            &scene,
+            &Corridors::new(&scene, &opts),
+            &sizes,
+            &plain,
+            &opts,
+            1.,
+        );
+        for (edge, position) in [1., 1.25, 1.5].into_iter().enumerate() {
+            plain.edge_guides.push(crate::topology::RankGuide {
+                edge,
+                rank: 0,
+                position,
+            });
+        }
+        let rects_guided = build_plan_rects(
+            &scene,
+            &Corridors::new(&scene, &opts),
+            &sizes,
+            &plain,
+            &opts,
+            1.,
+        );
         let gap_plain = rects_plain[3].top() - rects_plain[0].bottom();
         let gap_guided = rects_guided[3].top() - rects_guided[0].bottom();
         assert!(
@@ -7603,12 +8402,13 @@ mod tests {
             ranks: vec![0, 1, 1, 2],
             order: vec![0, 0, 1, 1],
             fold_row: vec![0, 0, 1, 1],
-            edge_guides: BTreeMap::new(),
+            edge_guides: Vec::new(),
             side_hints,
             search_states: 1,
         };
         let input = CandidateInput {
             scene: &scene,
+            corridors: &Corridors::new(&scene, &opts),
             options: &opts,
             annotations: &annotations,
             locks: &locks,
@@ -7616,9 +8416,17 @@ mod tests {
             plan: Some(&plan),
             previous: None,
             spacing: 1.,
+            packing: Packing::Normal,
         };
         let expected_gap = (2. * opts.stub + 2. * opts.margin + 48.).max(96.) + 28.;
-        let built = build_plan_rects(&scene, &base_sizes, &plan, &opts, 1.);
+        let built = build_plan_rects(
+            &scene,
+            &Corridors::new(&scene, &opts),
+            &base_sizes,
+            &plan,
+            &opts,
+            1.,
+        );
         assert!(
             built[3].top() - built[1].bottom() >= expected_gap - 1e-3,
             "build_plan_rects should reserve fold gap >= {expected_gap}, got b={:?}, d={:?}",
@@ -7635,6 +8443,39 @@ mod tests {
     }
 
     #[test]
+    fn reciprocal_links_share_one_corridor_and_exclude_perimeter_captions() {
+        let opts = LayoutOptions::default();
+        let scene = lower(&parse(
+            "a -> b\nb.W -> a.E: ok\na.E -> b.W: send\na.N -> b.N: long outer return\na -> c: single\nc -> a\n",
+        ));
+        let demand = Corridors::new(&scene, &opts);
+        assert_eq!(demand.links.iter().filter(|l| l.bundle_start).count(), 1);
+        assert!(demand.links[0].bundle_start);
+        let a = scene.index("a").unwrap();
+        let b = scene.index("b").unwrap();
+        let c = scene.index("c").unwrap();
+        let bodies = [Rect::new(0., 0., 120., 100.); 3];
+        let width = demand.parallel_width(&scene, &bodies, a, b, &opts).unwrap();
+        let expected = crate::labels::text_width("ok")
+            + crate::labels::text_width("send")
+            + 2. * opts.stub
+            + 2. * opts.margin
+            + 48.;
+        assert_eq!(width, expected);
+        assert!(
+            demand
+                .parallel_width(&scene, &bodies, b, a, &opts)
+                .is_none()
+        );
+        assert!(demand.parallel(a, c));
+        assert!(
+            demand
+                .parallel_width(&scene, &bodies, a, c, &opts)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn labeled_parallel_bundle_reserves_wide_polygon_corridor() {
         let opts = LayoutOptions::default();
         let src = "a [shape: diamond]; b [shape: cache];\na -> b: retry;\na -> b: ack;\na -> b: read through;";
@@ -7642,7 +8483,9 @@ mod tests {
         let out = layout(&scene, &opts, None).unwrap();
         let ra = out.nodes["a"];
         let rb = out.nodes["b"];
-        let req = parallel_bundle_corridor_width(&scene, ra, rb, 0, 1, true, true, &opts).unwrap();
+        let req = Corridors::new(&scene, &opts)
+            .parallel_width(&scene, &[ra, rb], 0, 1, &opts)
+            .unwrap();
         assert!(
             rb.left() - ra.right() >= req - 1e-3,
             "expected corridor gap >= {req}, got a={ra:?}, b={rb:?}"
@@ -7901,6 +8744,48 @@ distribute row [kubectl, apiserver, reconciler] [gap: 8g]
                 Some(len / direct)
             })
             .fold(0., f64::max)
+    }
+
+    #[test]
+    fn aligned_request_path_fits_its_branches_on_both_sides() {
+        let d =
+            crate::compile(include_str!("../examples/progressive-architecture.diagram")).unwrap();
+        let l = &d.layout;
+        let r = &l.nodes;
+        let baseline = r["api"].y;
+        for [a, b] in [["client", "waf"], ["waf", "api"], ["api", "db"]] {
+            assert!(r[a].right() < r[b].left());
+            assert!((r[a].y - r[b].y).abs() < 1e-6);
+        }
+        for upper in ["bus", "billing", "telemetry"] {
+            for lower in ["cache", "replica"] {
+                assert!((r[upper].y - baseline) * (r[lower].y - baseline) < 0.);
+            }
+        }
+        let frame = crate::render::bounds(&d.scene, l);
+        assert!(frame.w < 1350. && frame.h < 650., "{frame:?}");
+        assert_eq!(proper_crossings_count(l), 0);
+        assert!(l.labels.iter().all(|x| !x.callout));
+    }
+
+    #[test]
+    fn parallel_captions_only_need_full_line_height_between_tracks() {
+        let d = crate::compile(
+            "a -> b: validate organization access
+            a -> b: read through
+            a -> b: read through",
+        )
+        .unwrap();
+        for r in d.layout.nodes.values() {
+            assert!(r.h <= 200., "{r:?}");
+        }
+        assert!(
+            d.layout
+                .routes
+                .values()
+                .all(|r| crate::routing::coalesced(&r.points).len() == 2)
+        );
+        assert!(d.layout.labels.iter().all(|l| !l.callout));
     }
 
     #[test]

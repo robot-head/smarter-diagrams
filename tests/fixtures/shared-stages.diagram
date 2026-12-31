@@ -1,0 +1,28 @@
+u0: Receiver [shape: rect]
+u1: Schedule work [shape: rect]
+u2: Issue token [shape: cache]
+u3: Review [shape: cache]
+u4: Local storage [shape: diamond]
+u5: Open case [shape: cache]
+u6: Check limits [shape: rect]
+u7: Workers [shape: queue]
+u8: Cold archive [shape: rect]
+u9: Build index [shape: queue]
+u10: Queue [shape: rect]
+u0 -> u1: allow
+u1 -> u4: on failure
+u0 -> u2: needs review
+u2 -> u5: retrieve
+u0 -> u3
+u3 -> u6
+u3 -> u4: accept
+u4 -> u10
+u5 -> u10: needs review
+u2 -> u6: new item
+u6 -> u10: accept
+u2 -> u7: on success
+u7 -> u10: on success
+u2 -> u8: accept
+u8 -> u10
+u3 -> u9: needs review
+u9 -> u10: retrieve

@@ -1,0 +1,854 @@
+//! Reserve caption space between neighboring planes, then route the
+//! dashed connections through their own captions.
+use super::*;
+use crate::labels::{self, LabelPlacement};
+
+// Least-squares projection onto ordered centers with fixed separations.
+// Subtract the cumulative widths to reduce to isotonic regression.
+fn pack(row: &mut [LabelPlacement]) {
+    row.stable_sort_by(|a, b| a.bounds.x.total_cmp(&b.bounds.x));
+    let mut blocks: Vec<(f64, usize)> = Vec::new();
+    let mut left = 0.;
+    for l in row.iter_mut() {
+        let offset = left + l.bounds.w * 0.5;
+        left += l.bounds.w + 20.;
+        let mut sum = l.bounds.x - offset;
+        let mut n = 1;
+        while let Some(&(s, m)) = blocks.last() {
+            if s / m as f64 <= sum / n as f64 {
+                break;
+            }
+            blocks.pop();
+            sum += s;
+            n += m;
+        }
+        blocks.push((sum, n));
+        l.bounds.x = offset;
+    }
+    let mut it = row.iter_mut();
+    for (sum, n) in blocks {
+        for l in it.by_ref().take(n) {
+            l.bounds.x += sum / n as f64;
+            l.anchor = l.bounds.center();
+        }
+    }
+}
+
+struct CaptionRows {
+    rows: Vec<LabelPlacement>,
+    outer: Vec<(LabelPlacement, f64)>,
+    area: Rect,
+    optional: bool,
+}
+
+impl CaptionRows {
+    // Low bits choose the exterior side of each bypass. On large stacks
+    // keep each bypass on the side nearer its endpoints.
+    fn place(&self, assignment: Option<usize>) -> (Vec<LabelPlacement>, BTreeMap<String, bool>) {
+        let mut labels = self.rows.clone();
+        let mut area = self.area;
+        let mut outside = BTreeMap::new();
+        for (k, (mut label, mid)) in self.outer.iter().cloned().enumerate() {
+            let right = assignment.map_or(mid >= area.x, |m| m & (1 << k) != 0);
+            let margin = label.bounds.w / 2. + 22.;
+            label.bounds.x = if right {
+                area.right() + margin
+            } else {
+                area.left() - margin
+            };
+            label.anchor = label.bounds.center();
+            outside.insert(label.feature.clone(), right);
+            area = area.union(label.bounds);
+            labels.push(label);
+        }
+        (labels, outside)
+    }
+}
+
+fn caption_rows(
+    drawing: &SceneGraph,
+    layout: &Layout,
+    surfaces: &[Surface],
+    stack: &Stack,
+    bypass: bool,
+) -> CaptionRows {
+    let mut outer = Vec::new();
+    let mut rows = vec![Vec::new(); surfaces.len()];
+    let mut candidates = Vec::new();
+    for via in &stack.vias {
+        let edge = drawing.edge(&via.edge).unwrap();
+        let text = labels::connection_text(drawing, edge);
+        let (a, b, top) = if via.source.y < via.target.y {
+            (via.source, via.target, &via.source_layer)
+        } else {
+            (via.target, via.source, &via.target_layer)
+        };
+        let i = surfaces.iter().position(|s| &s.name == top).unwrap();
+        let j = surfaces
+            .iter()
+            .rposition(|s| s.name == via.source_layer || s.name == via.target_layer)
+            .unwrap();
+        let y = (surfaces[i].frame.bottom() + surfaces[j].frame.top()) * 0.5;
+        let down = via.source.y < via.target.y;
+        let start = terminal_x(drawing, layout, edge, down, &LayoutOptions::default());
+        let end = terminal_x(drawing, layout, edge, !down, &LayoutOptions::default());
+        let x = start + (end - start) * (y - a.y) / (b.y - a.y);
+        let slot = LabelPlacement {
+            feature: edge.id.clone(),
+            bounds: Rect::new(
+                x,
+                y,
+                labels::text_width(&text) + 12.,
+                labels::text_height(&text),
+            ),
+            text,
+            anchor: a,
+            knockout: true,
+            callout: false,
+            orthogonal_leader: false,
+            horizontal: true,
+            slide: 0.5,
+        };
+        if j > i + 1 {
+            outer.push((slot, (a.x + b.x) / 2.));
+        } else {
+            candidates.push((i, a.x, b.x, slot));
+        }
+    }
+    // Leave room for skipped planes first. Otherwise one link with
+    // multiple inversions can go around the outside of the stack.
+    let mut detour = None;
+    if bypass && outer.is_empty() {
+        for (ix, (i, a, b, l)) in candidates.iter().enumerate() {
+            if *i != 0 && *i + 2 != surfaces.len() {
+                continue;
+            }
+            let e = drawing.edge(&l.feature).unwrap();
+            let (top, bottom) = if layout.nodes[&e.source.node].y < layout.nodes[&e.target.node].y {
+                (&e.source, &e.target)
+            } else {
+                (&e.target, &e.source)
+            };
+            let faces_out = (*i == 0 && top.constraint.side() == Some(Side::N))
+                || (*i + 2 == surfaces.len() && bottom.constraint.side() == Some(Side::S));
+            let score = 2 * usize::from(faces_out)
+                + candidates
+                    .iter()
+                    .filter(|(j, x, y, _)| i == j && (x - a) * (y - b) < -1.)
+                    .count();
+            if score >= 2 && detour.is_none_or(|(n, _)| score > n) {
+                detour = Some((score, ix));
+            }
+        }
+    }
+    for (ix, (i, a, b, l)) in candidates.into_iter().enumerate() {
+        if detour.is_some_and(|(_, k)| k == ix) {
+            outer.push((l, if i == 0 { b } else { a }));
+        } else {
+            rows[i].push(l);
+        }
+    }
+    rows.iter_mut().for_each(|r| pack(r));
+    let labels: Vec<_> = rows.into_iter().flatten().collect();
+    let area = surfaces
+        .iter()
+        .map(|s| s.frame)
+        .chain(labels.iter().map(|l| l.bounds))
+        .reduce(Rect::union)
+        .unwrap();
+    outer.stable_sort_by(|a, b| a.0.bounds.y.total_cmp(&b.0.bounds.y));
+    CaptionRows {
+        rows: labels,
+        optional: detour.is_some(),
+        outer,
+        area,
+    }
+}
+
+fn terminals(
+    drawing: &SceneGraph,
+    layout: &Layout,
+    labels: &[LabelPlacement],
+    outside: &BTreeMap<String, bool>,
+    surfaces: &[Surface],
+) -> BTreeMap<String, PortPlacement> {
+    let mut groups = BTreeMap::new();
+    for l in labels {
+        let e = drawing.edge(&l.feature).unwrap();
+        for (s, ep) in [(true, &e.source), (false, &e.target)] {
+            let key = port_key(e, s);
+            if layout.ports.contains_key(&key) {
+                continue;
+            }
+            let r = layout.nodes[&ep.node];
+            let side = ep.constraint.side().unwrap_or_else(|| {
+                if let Some(&right) = outside.get(&l.feature) {
+                    let open = layout.nodes.values().all(|p| {
+                        (p.y - r.y).abs() >= p.h / 2. || if right { p.x <= r.x } else { p.x >= r.x }
+                    });
+                    if open {
+                        return if right { Side::E } else { Side::W };
+                    }
+                    if r.y < l.bounds.y && surfaces.first().unwrap().frame.contains(r.center()) {
+                        return Side::N;
+                    }
+                    if r.y > l.bounds.y && surfaces.last().unwrap().frame.contains(r.center()) {
+                        return Side::S;
+                    }
+                }
+                // A second node in front of a terminal in a single column
+                // leaves an unobstructed side wall for the inter-plane link.
+                if let Some(Surface { frame, .. }) =
+                    surfaces.iter().find(|s| s.frame.contains(r.center()))
+                {
+                    let mut column = true;
+                    let mut blocked = false;
+                    for p in layout.nodes.values().filter(|p| frame.contains(p.center())) {
+                        column &= (p.x - r.x).abs() < 1e-6;
+                        blocked |= (l.bounds.y - r.y) * (p.y - r.y) > 0.;
+                    }
+                    if column && blocked {
+                        return if l.bounds.x >= r.x { Side::E } else { Side::W };
+                    }
+                }
+                if l.bounds.y > r.y {
+                    Side::S
+                } else if drawing.node(&ep.node).unwrap().shape == "sql_table" {
+                    if l.bounds.x < r.x { Side::W } else { Side::E }
+                } else {
+                    Side::N
+                }
+            });
+            let order = if matches!(side, Side::N | Side::S) {
+                l.bounds.x
+            } else {
+                l.bounds.y
+            };
+            groups
+                .entry((&ep.node, side))
+                .or_insert_with(Vec::new)
+                .push((key, order, ep, l.anchor));
+        }
+    }
+    let mut result = BTreeMap::<String, PortPlacement>::new();
+    let options = LayoutOptions::default();
+    for ((id, side), mut ends) in groups {
+        let n = drawing.node(id).unwrap();
+        let r = layout.nodes[id];
+        let length = if matches!(side, Side::N | Side::S) {
+            r.w
+        } else {
+            r.h
+        };
+        ends.stable_sort_by(|a, b| a.1.total_cmp(&b.1));
+        let occupied: Vec<_> = layout
+            .ports
+            .values()
+            .filter(|p| r.inflate(2.).contains(p.point))
+            .collect();
+        let count = ends.len() as f64;
+        // FixedOrder counts clockwise. Unspecified terminals retain the
+        // order of their captions in the gap.
+        let mut ordered: Vec<_> = ends
+            .iter()
+            .filter_map(|e| match e.2.constraint {
+                PortConstraint::FixedOrder { order, .. } => Some((order, e.clone())),
+                _ => None,
+            })
+            .collect();
+        ordered.stable_sort_by_key(|e| e.0);
+        if matches!(side, Side::S | Side::W) {
+            ordered.reverse();
+        }
+        let mut ordered = ordered.into_iter();
+        for e in &mut ends {
+            if matches!(e.2.constraint, PortConstraint::FixedOrder { .. }) {
+                *e = ordered.next().unwrap().1;
+            }
+        }
+        for (i, (key, _, ep, anchor)) in ends.into_iter().enumerate() {
+            let offset = via_offset(ep, n, r, &options);
+            let pitch = (length / count).min(26.);
+            let at = offset.map_or(
+                length * 0.5 + (i as f64 - (count - 1.) * 0.5) * pitch,
+                |p| p.0,
+            );
+            let fixed =
+                offset.is_some() || matches!(ep.constraint, PortConstraint::FixedOrder { .. });
+            let mut p = PortPlacement::at(n, r, side, at, &key, &options);
+            if !fixed {
+                let mut best = f64::INFINITY;
+                for face in [side, Side::E, Side::W, Side::S, Side::N] {
+                    if face != side && ep.constraint != PortConstraint::Free {
+                        continue;
+                    }
+                    let len = if matches!(face, Side::N | Side::S) {
+                        r.w
+                    } else {
+                        r.h
+                    };
+                    let target = if face == side { at } else { len * 0.5 };
+                    let corner = options.corner.min(len / 2.);
+                    // Test the planned center first, then walk away from it
+                    // to avoid any caption or terminal already on this wall.
+                    for step in 0..=16 {
+                        let toward = if matches!(face, Side::N | Side::S) {
+                            anchor.x - r.x
+                        } else {
+                            anchor.y - r.y
+                        };
+                        let delta = -toward.signum()
+                            * ((step + 1) / 2) as f64
+                            * 8.
+                            * if step % 2 == 0 { 1. } else { -1. };
+                        let t = (target + delta).clamp(corner, len - corner);
+                        let mut cost = if face == side { 0. } else { 80. } + (t - target).abs();
+                        if cost >= best {
+                            continue;
+                        }
+                        let q = PortPlacement::at(n, r, face, t, &key, &options);
+                        if layout
+                            .labels
+                            .iter()
+                            .any(|l| labels::segment_hits(q.point, q.stub, l.bounds.inflate(4.)))
+                            || drawing.nodes.iter().any(|other| {
+                                other.id != *id
+                                    && !other.container
+                                    && labels::segment_hits(
+                                        q.point,
+                                        q.stub,
+                                        layout.nodes[&other.id].inflate(7.),
+                                    )
+                            })
+                            || surfaces.iter().any(|s| {
+                                labels::segment_hits(q.point, q.stub, s.heading.inflate(9.))
+                            })
+                            || sql_table_title_rect(n, r).is_some_and(|h| {
+                                labels::segment_hits(q.point, q.stub, h.inflate(7.))
+                            })
+                        {
+                            continue;
+                        }
+                        if drawing.nodes.iter().filter(|p| p.container).any(|p| {
+                            container_header_rect_with_ports(p, layout.nodes[&p.id], &layout.ports)
+                                .is_some_and(|h| {
+                                    labels::segment_hits(q.stub, anchor, h.inflate(10.))
+                                })
+                        }) {
+                            cost += 112.;
+                        }
+                        if layout.routes.values().any(|r| {
+                            r.points.windows(2).any(|seg| {
+                                labels::segments_intersect(q.point, q.stub, seg[0], seg[1])
+                            })
+                        }) {
+                            cost += 200.;
+                        }
+                        for other in occupied.iter().copied().chain(result.values()) {
+                            let d = q.point.distance(other.point);
+                            cost += 12. * (14. - d).max(0.) + 90. * (9. - d).max(0.);
+                        }
+                        if cost < best {
+                            p = q;
+                            best = cost;
+                        }
+                        if best == 0. {
+                            break;
+                        }
+                    }
+                    if best == 0. {
+                        break;
+                    }
+                }
+            }
+            result.insert(key, p);
+        }
+    }
+    result
+}
+
+pub(super) fn connect(
+    drawing: &mut SceneGraph,
+    layout: &mut Layout,
+    surfaces: &[Surface],
+    stack: &Stack,
+) -> Result<(), Error> {
+    if stack.vias.is_empty() {
+        return Ok(());
+    }
+    for via in &stack.vias {
+        let e = drawing
+            .edges
+            .iter_mut()
+            .find(|e| e.id == via.edge)
+            .ok_or_else(|| Error::Layout("unknown via".into()))?;
+        e.attrs.insert(
+            "style".into(),
+            Value {
+                text: "dashed".into(),
+                ..Default::default()
+            },
+        );
+        e.label = via_caption(e);
+    }
+    let rows = caption_rows(drawing, layout, surfaces, stack, true);
+    // Side choices affect which terminals and bends are available. Score
+    // the completed routes, with at most sixteen trials for small stacks.
+    let n = rows.outer.len();
+    if n == 0 || n > 4 || stack.vias.len() > 36 || drawing.nodes.len() > 64 {
+        let (captions, outside) = rows.place(None);
+        return route_vias(drawing, layout, surfaces, captions, &outside).map(|_| ());
+    }
+    let mut best = f64::INFINITY;
+    let mut chosen = Err(Error::Layout("no feasible exterior via placement".into()));
+    let trials = 1usize << n;
+    for mask in 0..trials + usize::from(rows.optional) {
+        let mut next = layout.clone();
+        let (captions, outside) = if mask == trials {
+            caption_rows(drawing, layout, surfaces, stack, false).place(None)
+        } else {
+            rows.place(Some(mask))
+        };
+        match route_vias(drawing, &mut next, surfaces, captions, &outside) {
+            Ok(score) if score < best => {
+                chosen = Ok(next);
+                best = score;
+            }
+            Err(e) if chosen.is_err() => chosen = Err(e),
+            _ => {}
+        }
+    }
+    *layout = chosen?;
+    Ok(())
+}
+
+fn route_vias(
+    drawing: &SceneGraph,
+    layout: &mut Layout,
+    surfaces: &[Surface],
+    mut captions: Vec<LabelPlacement>,
+    outside: &BTreeMap<String, bool>,
+) -> Result<f64, Error> {
+    let mut score = 0.;
+
+    layout
+        .ports
+        .extend(terminals(drawing, layout, &captions, outside, surfaces));
+    let mut obstacles: Vec<_> = surfaces.iter().map(|s| s.heading.inflate(9.)).collect();
+    obstacles.extend(layout.labels.iter().map(|l| l.bounds.inflate(4.)));
+    for n in &drawing.nodes {
+        let r = layout.nodes[&n.id];
+        if !n.container || is_record_shape(&n.shape) {
+            obstacles.push(r.inflate(7.));
+        } else if let Some(h) = container_header_rect_with_ports(n, r, &layout.ports) {
+            obstacles.push(h.inflate(7.));
+        }
+        if let Some(h) = sql_table_title_rect(n, r) {
+            obstacles.push(h.inflate(7.));
+        }
+    }
+    // A shaft can graze the base of a head even when it misses the
+    // node. Keep the full tip and base clear, unless another attachment
+    // is already fixed inside that margin.
+    for e in &drawing.edges {
+        if e.kind == EdgeKind::Undirected {
+            continue;
+        }
+        for source in [false, true] {
+            if source && e.kind != EdgeKind::Bidirectional {
+                continue;
+            }
+            let p = &layout.ports[&port_key(e, source)];
+            let (nx, ny) = p.side.normal();
+            let center = p.point.offset(nx * 7., ny * 7.);
+            let rect = Rect::new(center.x, center.y, 14., 14.);
+            if !layout.ports.values().any(|other| rect.contains(other.stub)) {
+                obstacles.push(rect);
+            }
+        }
+    }
+    let mut ink = Vec::new();
+    for r in layout.routes.values() {
+        let points = crate::routing::coalesced(&r.points);
+        ink.extend(points.windows(2).map(|p| (p[0], p[1])));
+    }
+    let solid = ink.len();
+    let mut lanes = BTreeMap::new();
+    let start = obstacles.len();
+    obstacles.extend(captions.iter().map(|c| c.bounds.inflate(10.)));
+    for (k, l) in captions.iter_mut().enumerate() {
+        let e = drawing.edge(&l.feature).unwrap();
+        // Each caption is an obstacle for every path except its own.
+        let own = obstacles.swap_remove(start + k);
+        let mut leg = |source| {
+            let port = &layout.ports[&port_key(e, source)];
+            let mut gate = l.anchor;
+            if outside.contains_key(&l.feature) {
+                if let Some(points) =
+                    along_frame(port, l.anchor, surfaces, &mut lanes, &obstacles, &ink)
+                {
+                    return Ok(points);
+                }
+                // A blocked approach must still enter the label from its
+                // own side, leaving a short vertical run above or below it.
+                gate.y += (port.point.y - gate.y).signum() * (l.bounds.h * 0.5 + 28.);
+            }
+            let mut points = vec![port.point];
+            points.extend(clear_route(port, gate, &obstacles, &ink, solid)?);
+            if gate != l.anchor {
+                points.push(l.anchor);
+            }
+            Ok::<_, Error>(points)
+        };
+        let mut points = leg(true)?;
+        let end = leg(false)?;
+        let length = |ps: &[Point]| ps.windows(2).map(|p| p[0].distance(p[1])).sum::<f64>();
+        let before = length(&points);
+        l.slide = before / (before + length(&end));
+        points.extend(end.into_iter().rev().skip(1));
+        // Express a turn as a short extra length and a crossing as
+        // several box widths. Both are preferences in the final scoring.
+        for seg in points.windows(2) {
+            score += seg[0].distance(seg[1]) + 24.;
+            for &(u, v) in &ink {
+                if labels::segments_intersect(seg[0], seg[1], u, v) {
+                    score += 680.;
+                }
+            }
+        }
+        ink.extend(points.windows(2).map(|p| (p[0], p[1])));
+        layout.routes.insert(
+            e.id.clone(),
+            Route {
+                edge: e.id.clone(),
+                points,
+            },
+        );
+        obstacles.push(own);
+        let last = obstacles.len() - 1;
+        obstacles.swap(start + k, last);
+    }
+    layout.labels.extend(captions);
+    Ok(score)
+}
+
+// A horizontal lane belongs to one edge of one plane. Approaches from
+// the outer edge nest outwards. Approaches between planes nest inwards,
+// stopping before they reach the frame. A blocked lane falls back to A*.
+fn along_frame(
+    port: &PortPlacement,
+    anchor: Point,
+    surfaces: &[Surface],
+    lanes: &mut BTreeMap<(usize, Side), f64>,
+    obstacles: &[Rect],
+    ink: &[(Point, Point)],
+) -> Option<Vec<Point>> {
+    let upper = port.point.y < anchor.y;
+    let i = surfaces.iter().position(|s| s.frame.contains(port.point))?;
+    let frame = surfaces[i].frame;
+    let lane = lanes.entry((i, port.side)).or_default();
+    let margin = if (port.side == Side::N) == upper {
+        20. + *lane
+    } else {
+        22. - *lane
+    };
+    let y = match port.side {
+        Side::N => frame.top() - margin,
+        Side::S => frame.bottom() + margin,
+        _ => port.point.y,
+    };
+    let mut points = vec![port.point];
+    if y != port.point.y {
+        points.push(Point::new(port.point.x, y));
+    }
+    points.extend([Point::new(anchor.x, y), anchor]);
+    let separated = |p: &[Point]| !ink.iter().any(|&(a, b)| follows(p[0], p[1], a, b));
+    let (dx, dy) = port.side.normal();
+    let forward = (points[1].x - port.point.x) * dx + (points[1].y - port.point.y) * dy;
+    if margin >= 8.
+        && forward >= 16.
+        && (upper && y < anchor.y - 22. || !upper && y > anchor.y + 22.)
+        && points.windows(2).all(|p| {
+            separated(p)
+                && !obstacles
+                    .iter()
+                    .any(|r| labels::segment_hits(p[0], p[1], *r) && !r.contains(port.point))
+        })
+    {
+        if y != port.point.y {
+            *lane += 12.;
+        }
+        return Some(points);
+    }
+    if !matches!(port.side, Side::W | Side::E) {
+        return None;
+    }
+    // A second box on the same row blocks the lateral exit. Take the
+    // outward lane from the end of the mandatory stub instead.
+    let around = if upper { Side::N } else { Side::S };
+    let lane = lanes.entry((i, around)).or_default();
+    let y = if upper {
+        frame.top() - 20. - *lane
+    } else {
+        frame.bottom() + 20. + *lane
+    };
+    let path = [
+        port.stub,
+        Point::new(port.stub.x, y),
+        Point::new(anchor.x, y),
+        anchor,
+    ];
+    if path.windows(2).any(|p| {
+        !separated(p)
+            || obstacles
+                .iter()
+                .any(|r| labels::segment_hits(p[0], p[1], *r))
+    }) {
+        return None;
+    }
+    *lane += 12.;
+    points.truncate(1);
+    points.extend(path);
+    Some(points)
+}
+
+// Check long nearly parallel runs in the local coordinates of the first
+// segment. A diagonal can follow a wall even when the lines never meet.
+fn follows(a: Point, b: Point, u: Point, v: Point) -> bool {
+    if a.x.max(b.x) + 4.5 < u.x.min(v.x)
+        || u.x.max(v.x) + 4.5 < a.x.min(b.x)
+        || a.y.max(b.y) + 4.5 < u.y.min(v.y)
+        || u.y.max(v.y) + 4.5 < a.y.min(b.y)
+    {
+        return false;
+    }
+    let len = a.distance(b);
+    let span = u.distance(v);
+    if len < 8. || span < 8. {
+        return false;
+    }
+    let dx = (b.x - a.x) / len;
+    let dy = (b.y - a.y) / len;
+    if (dx * (v.y - u.y) - dy * (v.x - u.x)).abs() > 0.12 * span {
+        return false;
+    }
+    let local = |q: Point| {
+        Point::new(
+            (q.x - a.x) * dx + (q.y - a.y) * dy,
+            (q.y - a.y) * dx - (q.x - a.x) * dy,
+        )
+    };
+    let (u, v) = (local(u), local(v));
+    if u.x.max(v.x).min(len) - u.x.min(v.x).max(0.) < 6. {
+        return false;
+    }
+    labels::segment_hits(u, v, Rect::new(len * 0.5, 0., len, 9.))
+}
+
+/// A* over visible corners of the inflated obstacles. The straight-line
+/// heuristic is admissible because bend and intersection costs are nonnegative.
+/// A clear straight segment can be accepted without building the graph.
+fn clear_route(
+    port: &PortPlacement,
+    b: Point,
+    obstacles: &[Rect],
+    ink: &[(Point, Point)],
+    solid: usize,
+) -> Result<Vec<Point>, Error> {
+    let a = port.stub;
+    let (nx, ny) = port.side.normal();
+    let clear = |p: Point, q: Point| {
+        if p == a {
+            if (q.x - p.x) * nx + (q.y - p.y) * ny < -0.6 * p.distance(q) {
+                return false;
+            }
+        } else if labels::segments_intersect(port.point, a, p, q) {
+            return false;
+        }
+        !obstacles.iter().any(|r| labels::segment_hits(p, q, *r))
+    };
+    let y_direction = (b.y - a.y).signum();
+    let penalty = |a: Point, b: Point| {
+        let mut cost = if a != port.stub && (b.y - a.y) * y_direction < -0.4 * a.distance(b) {
+            90.
+        } else {
+            0.
+        };
+        for (i, &(u, v)) in ink.iter().enumerate() {
+            if follows(a, b, u, v) {
+                cost += if i < solid { 380. } else { 275. };
+            } else if crate::labels::segments_intersect(a, b, u, v) {
+                cost += if i < solid { 80. } else { 42. };
+            }
+        }
+        cost
+    };
+    if clear(a, b) && penalty(a, b) == 0. {
+        return Ok(vec![a, b]);
+    }
+    let mut points = vec![a, b];
+    for offset in [-20., 20.] {
+        points.push(a.offset(ny * offset, -nx * offset));
+    }
+    points.push(a.offset(nx * 24., ny * 24.));
+
+    // The second set of corners lets neighboring vias turn on distinct
+    // tracks even when their shortest detour uses the same obstacle.
+    for r in obstacles.iter().flat_map(|r| [*r, r.inflate(12.)]) {
+        points.extend([
+            Point::new(r.left(), r.top()),
+            Point::new(r.right(), r.top()),
+            Point::new(r.right(), r.bottom()),
+            Point::new(r.left(), r.bottom()),
+        ]);
+    }
+    // Keep the two halves of an inline connection on opposite sides of
+    // its caption. An overshoot here turns the text into a dead end.
+    points.retain(|p| (p.y - b.y) * (b.y - a.y) <= 0.);
+    // Points inside another inflated obstacle have no incident visibility
+    // edges. Drop them before the search, retaining the two endpoints.
+    points
+        .retain(|&p| p == a || p == b || !obstacles.iter().any(|&r| labels::segment_hits(p, p, r)));
+    let remaining: Vec<_> = points.iter().map(|p| p.distance(b)).collect();
+    let mut distance = vec![f64::INFINITY; points.len()];
+    let mut previous = vec![None; points.len()];
+    let mut visited = vec![false; points.len()];
+    distance[0] = 0.;
+    for _ in 0..points.len() {
+        let Some(i) = (0..points.len())
+            .filter(|&i| !visited[i])
+            .min_by(|&i, &j| (distance[i] + remaining[i]).total_cmp(&(distance[j] + remaining[j])))
+        else {
+            break;
+        };
+        if !distance[i].is_finite() {
+            break;
+        }
+        if i == 1 {
+            break;
+        }
+        visited[i] = true;
+        for j in 0..points.len() {
+            if visited[j] {
+                continue;
+            }
+            let base = distance[i] + points[i].distance(points[j]);
+            let turn = if j == 1 { 0. } else { 14. };
+            // Penalties are nonnegative. Test the cheaper lower bound
+            // before checking every obstacle and prior line.
+            if base + turn >= distance[j]
+                || base + turn + remaining[j] > distance[1] + 1e-6
+                || !clear(points[i], points[j])
+            {
+                continue;
+            }
+            let next = base + penalty(points[i], points[j]) + turn;
+            if next < distance[j] {
+                distance[j] = next;
+                previous[j] = Some(i);
+            }
+        }
+    }
+    if !distance[1].is_finite() {
+        return Err(Error::Layout(
+            "no clear via path between the attachment and caption".into(),
+        ));
+    }
+    let mut route = vec![b];
+    let mut i = 1;
+    while let Some(parent) = previous[i] {
+        route.push(points[parent]);
+        i = parent;
+    }
+    route.reverse();
+    Ok(route)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_closely_following_segments_from_crossings_and_clear_runs() {
+        let a = Point::new(-35., 2.);
+        let b = Point::new(34., 2.);
+        let u = Point::new(-12., -1.);
+        let v = Point::new(22., 0.);
+        for (p, q) in [(a, b), (b, a)] {
+            for (r, s) in [(u, v), (v, u)] {
+                assert!(follows(p, q, r, s));
+                assert!(follows(r, s, p, q));
+                assert!(!follows(p, q, r.offset(0., 12.), s.offset(0., 12.)));
+            }
+            assert!(!follows(p, q, u, u.offset(0., 26.)));
+            assert!(!follows(p, q, b, b.offset(20., 0.)));
+        }
+    }
+
+    #[test]
+    fn backwards_destination_does_not_double_back_over_the_tip() {
+        let port = PortPlacement {
+            point: Point::default(),
+            stub: Point::new(0., 16.),
+            side: Side::S,
+            key: "target".into(),
+        };
+        let end = Point::new(0., -64.);
+        let path = clear_route(&port, end, &[], &[], 0).unwrap();
+        assert_eq!(path.first(), Some(&port.stub));
+        assert_eq!(path.last(), Some(&end));
+        assert!(path.len() > 2);
+        assert!(path[1].x.abs() > 1.);
+        assert!(
+            path[1..]
+                .windows(2)
+                .all(|p| !labels::segments_intersect(port.point, port.stub, p[0], p[1]))
+        );
+    }
+
+    #[test]
+    fn caption_rows_preserve_order_and_minimize_squared_displacement() {
+        let mut row = Vec::new();
+        let mut targets = Vec::new();
+        for (i, (target, w)) in [
+            (15., 70.),
+            (18., 20.),
+            (200., 60.),
+            (207., 110.),
+            (325., 90.),
+            (600., 100.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            row.push(LabelPlacement {
+                feature: i.to_string(),
+                text: String::new(),
+                bounds: Rect::new(target, 12., w, 24.),
+                anchor: Point::default(),
+                knockout: true,
+                callout: false,
+                orthogonal_leader: false,
+                horizontal: true,
+                slide: 0.5,
+            });
+            targets.push(target);
+        }
+        pack(&mut row);
+        // KKT conditions for consecutive separation inequalities. Each
+        // prefix deficit is the multiplier for the next gap. Any gap
+        // with slack must have zero multiplier.
+        let mut deficit = 0.;
+        for (i, l) in row.iter().enumerate() {
+            assert_eq!(l.anchor, l.bounds.center());
+            deficit += targets[i] - l.bounds.x;
+            assert!(deficit >= -1e-8);
+            if let Some(next) = row.get(i + 1) {
+                let slack = next.bounds.left() - l.bounds.right() - 20.;
+                assert!(slack >= -1e-8);
+                assert!((slack * deficit).abs() < 1e-6);
+            }
+        }
+        assert!(deficit.abs() < 1e-8);
+    }
+}

@@ -1,0 +1,25 @@
+a0: Service 1 [shape: rect]
+a1: Service 2 [shape: rect]
+a2: Service 3 [shape: rect]
+a3: Service 4 [shape: rect]
+a4: Service 5 [shape: rect]
+b0: Store 1 [shape: database]
+b1: Store 2 [shape: database]
+b2: Store 3 [shape: database]
+b3: Store 4 [shape: database]
+b4: Store 5 [shape: database]
+a0 -> b0: read through
+a0 -> b1: ack
+a1 -> b0: validate organization access
+a1 -> b1: read through
+a1 -> b2
+a1 -> b4: ack
+a2 -> b0
+a2 -> b2: validate organization access
+a2 -> b4: read through
+a3 -> b3: send
+a3 -> b4: read through
+a4 -> b0: validate organization access
+a4 -> b1
+a4 -> b3: read through
+a4 -> b4

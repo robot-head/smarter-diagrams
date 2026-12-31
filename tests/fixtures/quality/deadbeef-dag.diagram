@@ -1,0 +1,28 @@
+n0: "Organization membership service 0" [shape: diamond]
+n1: "東京 API 1" [shape: database]
+n2: "Organization membership service 2" [shape: queue]
+n3: "API 3" [shape: database]
+n4: "Regional gateway 4" [shape: queue]
+n5: "東京 API 5" [shape: queue]
+n6: "API 6" [shape: database]
+n7: "Regional gateway 7" [shape: database]
+n8: "Worker 8" [shape: database]
+n9: "東京 API 9" [shape: rect]
+n0 -> n1: ack
+n1 -> n2: retry
+n2 -> n3: retry
+n3 -> n4:
+n4 -> n5: ack
+n5 -> n6: ack
+n6 -> n7: ack
+n7 -> n8: ack
+n8 -> n9: validate organization access
+n1 -> n7: read through
+n1 -> n9:
+n2 -> n8: validate organization access
+n3 -> n6:
+n3 -> n9: ack
+n4 -> n8: ack
+n5 -> n7: validate organization access
+n6 -> n8: validate organization access
+n6 -> n9: read through

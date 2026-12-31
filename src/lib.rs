@@ -11,6 +11,7 @@
 //! assert!(svg.contains("<svg"));
 //! # Ok::<(), smarter_diagrams::Error>(())
 //! ```
+mod collections;
 pub mod document;
 mod drag;
 pub mod drift;
@@ -26,6 +27,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod model;
 mod ownership;
+mod presentation;
 pub mod render;
 pub mod routing;
 mod shapes;

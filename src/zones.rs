@@ -2,6 +2,7 @@
 //!
 //! Membership never implies ownership: members across containers share one
 //! contiguous elliptical blob rather than snaking rectangularly or carving cutouts.
+use crate::collections::CollectTree;
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,15 +52,32 @@ impl ZoneEllipse {
     }
 }
 
-/// Fit an oriented enclosing ellipse around `zone`'s members using `layout.nodes`.
+// The four axis endpoints occur at exact quarter turns in the stored mesh.
+pub(crate) const SAMPLES: usize = 64;
+
+/// Recover the fitted ellipse, including custom grid padding and translations.
+/// Hand-assembled layouts may not include a fitted contour.
 pub(crate) fn ellipse(scene: &SceneGraph, layout: &Layout, zone: &Zone) -> Option<ZoneEllipse> {
+    if let Some(p) = layout.zones.get(&zone.id).filter(|p| p.len() == SAMPLES) {
+        let (a, b, c, d) = (p[0], p[SAMPLES / 4], p[SAMPLES / 2], p[3 * SAMPLES / 4]);
+        return Some(ZoneEllipse {
+            cx: (a.x + c.x) * 0.5,
+            cy: (a.y + c.y) * 0.5,
+            rx: a.distance(c) * 0.5,
+            ry: b.distance(d) * 0.5,
+            theta: (a.y - c.y).atan2(a.x - c.x),
+        });
+    }
     ellipse_with_grid(scene, &layout.nodes, zone, GRID)
 }
 
 /// Sampled outer contour polygon matching [`ellipse`] for bounds/contour queries.
 pub(crate) fn contours(scene: &SceneGraph, layout: &Layout, zone: &Zone) -> Vec<Vec<Point>> {
+    if let Some(p) = layout.zones.get(&zone.id).filter(|p| p.len() == SAMPLES) {
+        return vec![p.clone()];
+    }
     ellipse(scene, layout, zone)
-        .map(|e| vec![e.sample_polygon(64)])
+        .map(|e| vec![e.sample_polygon(SAMPLES)])
         .unwrap_or_default()
 }
 
@@ -75,12 +93,10 @@ pub(crate) fn ellipse_with_grid(
         .iter()
         .filter(|n| {
             zone.members.contains(&n.id)
-                || ancestors(scene, &n.id)
-                    .iter()
-                    .any(|id| zone.members.contains(id))
+                || parent_ids(scene, &n.id).any(|id| zone.members.iter().any(|m| m == id))
         })
         .map(|n| n.id.clone())
-        .collect();
+        .collect_tree();
     if members.is_empty() {
         return None;
     }
@@ -171,22 +187,13 @@ fn common_container_interior(
     nodes: &BTreeMap<String, Rect>,
     members: &BTreeSet<String>,
 ) -> Option<Rect> {
-    let mut common: Option<BTreeSet<String>> = None;
-    for id in members {
-        let ancs: BTreeSet<String> = ancestors(scene, id)
-            .into_iter()
-            .filter(|a| !members.contains(a))
-            .collect();
-        common = Some(match common {
-            None => ancs,
-            Some(prev) => prev.intersection(&ancs).cloned().collect(),
-        });
-    }
-    let best_id = common?
-        .into_iter()
-        .max_by_key(|cid| (ancestors(scene, cid).len(), cid.clone()))?;
-    let c_node = scene.node(&best_id)?;
-    let cr = *nodes.get(&best_id)?;
+    // A common owner must occur on the first member's chain. The
+    // first match is the deepest, even if names sort in reverse order.
+    let best_id = parent_ids(scene, members.first()?).find(|&candidate| {
+        !members.contains(candidate) && members.iter().all(|id| has_ancestor(scene, id, candidate))
+    })?;
+    let c_node = scene.node(best_id)?;
+    let cr = *nodes.get(best_id)?;
     let left = cr.left() + 6.;
     let right = cr.right() - 6.;
     let top = cr.top() + header_height(c_node).max(28.);

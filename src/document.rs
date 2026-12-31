@@ -42,6 +42,10 @@ impl Document {
     pub fn source(&self) -> &str {
         &self.current.parse.source
     }
+    /// The layout settings shared by all snapshots and progressive views.
+    pub fn options(&self) -> &LayoutOptions {
+        &self.options
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -86,7 +90,12 @@ impl Document {
         placement: Placement,
     ) -> Result<(), Error> {
         self.check_revision(expected_revision)?;
-        let next = edit::apply_ops(self.source(), ops, placement)?;
+        let next = edit::apply_ops_in(
+            self.source(),
+            ops,
+            placement,
+            self.options.variant.as_deref(),
+        )?;
         if next.source == self.source() {
             return Ok(());
         }
@@ -101,11 +110,13 @@ impl Document {
         }
         let parse = if patches.len() == 1 {
             let p = &patches[0];
-            self.current.parse.reparse(p.delete_range, &p.insert_text)?
+            self.current
+                .parse
+                .reparse_applied(p.delete_range, &p.insert_text, source)
         } else {
             syntax::parse(&source)
         };
-        let scene = if let [patch] = patches {
+        let (scene, leaf_edit) = if let [patch] = patches {
             model::lower_incremental(
                 &parse,
                 &self.current.parse,
@@ -114,7 +125,7 @@ impl Document {
                 &patch.insert_text,
             )
         } else {
-            model::lower(&parse)
+            (model::lower(&parse), None)
         };
         let errors: Vec<_> = scene
             .diagnostics
@@ -125,7 +136,12 @@ impl Document {
         if !errors.is_empty() {
             return Err(Error::Diagnostics(errors));
         }
-        let layout = crate::layout::layout(&scene, &self.options, Some(&self.current.layout))?;
+        let layout = match leaf_edit.and_then(|index| {
+            crate::layout::relayout_leaf(&scene, &self.options, &self.current.layout, index)
+        }) {
+            Some(local) => local,
+            None => crate::layout::layout(&scene, &self.options, Some(&self.current.layout))?,
+        };
         self.commit(Diagram {
             parse,
             scene,
@@ -185,14 +201,20 @@ impl Document {
         &mut self,
         policy: VerificationPolicy,
     ) -> Result<&[crate::formal::NamedCheck], Error> {
-        let checks = crate::formal::check_zone(
-            &self.current.scene,
-            &policy.zone,
-            &policy.system,
-            policy.horizon,
-        )?;
-        self.policies.retain(|p| p.zone != policy.zone);
-        self.policies.push(policy);
+        if !self.current.scene.zones.iter().any(|z| z.id == policy.zone) {
+            return Err(Error::Edit("unknown verification zone".into()));
+        }
+        // Registering a second zone must retain the first zone's checks.
+        // Evaluate with the same edge filter used on edits, and commit the
+        // replacement policy only after the entire set succeeds.
+        let mut policies = self.policies.clone();
+        if let Some(old) = policies.iter_mut().find(|p| p.zone == policy.zone) {
+            *old = policy;
+        } else {
+            policies.push(policy);
+        }
+        let checks = Self::verify_policies(&self.current.scene, &policies)?;
+        self.policies = policies;
         self.checks = checks;
         Ok(&self.checks)
     }
@@ -203,8 +225,14 @@ impl Document {
         &self,
         scene: &crate::model::SceneGraph,
     ) -> Result<Vec<crate::formal::NamedCheck>, Error> {
+        Self::verify_policies(scene, &self.policies)
+    }
+    fn verify_policies(
+        scene: &crate::model::SceneGraph,
+        policies: &[VerificationPolicy],
+    ) -> Result<Vec<crate::formal::NamedCheck>, Error> {
         let mut results = Vec::new();
-        for policy in &self.policies {
+        for policy in policies {
             if !scene.zones.iter().any(|z| z.id == policy.zone) {
                 continue;
             }

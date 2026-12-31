@@ -5,12 +5,14 @@
 //! channels; crossing soft clauses couple completed edge shapes. The search branches
 //! on one-hot groups and propagates occupied cells directly. It always retains a
 //! feasible incumbent and stops after a deterministic number of search states.
+use crate::collections::StableSort;
 use crate::{
     layout::{LayoutOptions, Point, Rect},
     model::{Endpoint, Node, PortConstraint, SceneGraph, Side},
     routing::{collinear_overlap, proper_crossing},
 };
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 #[derive(Debug, Clone, Default)]
 pub struct ShapeStats {
     pub searched_states: usize,
@@ -44,20 +46,29 @@ pub fn components(scene: &SceneGraph) -> Vec<Vec<usize>> {
         adj[a].push(b);
         reverse[b].push(a);
     }
-    fn visit(i: usize, adj: &[Vec<usize>], seen: &mut [bool], order: &mut Vec<usize>) {
+    // Iterative postorder keeps long dependency chains off the Rust
+    // and Wasm call stacks. Each frame remembers its next outgoing arc.
+    let mut seen = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    let mut frames = Vec::new();
+    for i in 0..n {
         if seen[i] {
-            return;
+            continue;
         }
         seen[i] = true;
-        for &j in &adj[i] {
-            visit(j, adj, seen, order);
+        frames.push((i, 0));
+        while let Some((at, cursor)) = frames.last_mut() {
+            if let Some(&j) = adj[*at].get(*cursor) {
+                *cursor += 1;
+                if !seen[j] {
+                    seen[j] = true;
+                    frames.push((j, 0));
+                }
+            } else {
+                order.push(*at);
+                frames.pop();
+            }
         }
-        order.push(i);
-    }
-    let mut seen = vec![false; n];
-    let mut order = Vec::new();
-    for i in 0..n {
-        visit(i, &adj, &mut seen, &mut order);
     }
     let mut assigned = vec![false; n];
     let mut groups = Vec::new();
@@ -77,12 +88,11 @@ pub fn components(scene: &SceneGraph) -> Vec<Vec<usize>> {
                 }
             }
         }
-        group.sort_unstable();
+        group.stable_sort_by(Ord::cmp);
         groups.push(group);
     }
     groups
 }
-#[derive(Clone)]
 struct Path {
     cost: f64,
     points: Vec<Point>,
@@ -100,14 +110,25 @@ struct Search<'a> {
     used: Vec<bool>,
     best: Vec<usize>,
     best_cost: f64,
-    cache: BTreeMap<(usize, usize, usize), Path>,
+    cache: BTreeMap<(usize, usize), usize>,
+    paths: Vec<Path>,
     states: usize,
     budget: usize,
 }
 impl Search<'_> {
-    fn route(&mut self, e: usize, a: usize, b: usize) -> Path {
-        if let Some(path) = self.cache.get(&(e, a, b)) {
-            return path.clone();
+    fn use_cells(&mut self, cells: &[Point]) {
+        self.cells.clone_from_slice(cells);
+        self.cache.clear();
+        self.paths.clear();
+    }
+
+    // Cell numbers are local to this component (at most 30). Memoize
+    // paths by directed cell pair and keep only their indices on the
+    // search stack. Reusing an estimate never copies its polyline.
+    fn route(&mut self, e: usize, a: usize, b: usize) -> usize {
+        let key = (e, a * self.cells.len() + b);
+        if let Some(&path) = self.cache.get(&key) {
+            return path;
         }
         let edge = &self.scene.edges[self.edges[e]];
         let (va, vb) = self.endpoints[e];
@@ -117,8 +138,20 @@ impl Search<'_> {
         ra.y = self.cells[a].y;
         rb.x = self.cells[b].x;
         rb.y = self.cells[b].y;
-        let (pa, sa) = port(&self.scene.nodes[va], &edge.source, ra, rb, self.options);
-        let (pb, sb) = port(&self.scene.nodes[vb], &edge.target, rb, ra, self.options);
+        let (pa, sa) = port(
+            &self.scene.nodes[self.members[va]],
+            &edge.source,
+            ra,
+            rb,
+            self.options,
+        );
+        let (pb, sb) = port(
+            &self.scene.nodes[self.members[vb]],
+            &edge.target,
+            rb,
+            ra,
+            self.options,
+        );
         let an = sa.normal();
         let bn = sb.normal();
         let qs = pa.offset(an.0 * self.options.stub, an.1 * self.options.stub);
@@ -182,10 +215,13 @@ impl Search<'_> {
                 best = Path { cost, points };
             }
         }
-        self.cache.insert((e, a, b), best.clone());
-        best
+        let index = self.paths.len();
+        self.paths.push(best);
+        self.cache.insert(key, index);
+        index
     }
-    fn pair_cost(&self, a: usize, pa: &Path, b: usize, pb: &Path) -> f64 {
+    fn pair_cost(&self, a: usize, pa: usize, b: usize, pb: usize) -> f64 {
+        let (pa, pb) = (&self.paths[pa], &self.paths[pb]);
         let ea = &self.scene.edges[self.edges[a]];
         let eb = &self.scene.edges[self.edges[b]];
         if ea.source.node == eb.source.node
@@ -212,9 +248,9 @@ impl Search<'_> {
         for e in 0..self.edges.len() {
             let (a, b) = self.endpoints[e];
             let path = self.route(e, assignment[a], assignment[b]);
-            cost += path.cost;
+            cost += self.paths[path].cost;
             for (j, old) in paths.iter().enumerate() {
-                cost += self.pair_cost(e, &path, j, old);
+                cost += self.pair_cost(e, path, j, *old);
             }
             paths.push(path);
         }
@@ -224,7 +260,7 @@ impl Search<'_> {
             .map(|(i, c)| i.abs_diff(*c) as f64 * self.options.weights.source_order)
             .sum::<f64>()
     }
-    fn branch(&mut self, depth: usize, cost: f64, completed: &mut Vec<(usize, Path)>) {
+    fn branch(&mut self, depth: usize, cost: f64, completed: &mut Vec<(usize, usize)>) {
         if self.states >= self.budget || cost >= self.best_cost - 1e-8 {
             return;
         }
@@ -236,7 +272,7 @@ impl Search<'_> {
         }
         let v = self.order[depth];
         let mut cells: Vec<_> = (0..self.cells.len()).filter(|c| !self.used[*c]).collect();
-        cells.sort_by(|a, b| {
+        cells.stable_sort_by(|a, b| {
             let estimate = |c: usize| {
                 self.endpoints
                     .iter()
@@ -272,9 +308,9 @@ impl Search<'_> {
                     continue;
                 }
                 let path = self.route(e, self.assignment[a], self.assignment[b]);
-                extra += path.cost;
+                extra += self.paths[path].cost;
                 for (other, old) in completed.iter() {
-                    extra += self.pair_cost(e, &path, *other, old);
+                    extra += self.pair_cost(e, path, *other, *old);
                 }
                 completed.push((e, path));
             }
@@ -365,33 +401,6 @@ pub fn optimize_scaled(
         {
             continue;
         }
-        let edges: Vec<_> = scene
-            .edges
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| {
-                members.contains(&scene.index(&e.source.node).unwrap())
-                    && members.contains(&scene.index(&e.target.node).unwrap())
-                    && e.source.node != e.target.node
-            })
-            .map(|(i, _)| i)
-            .collect();
-        let endpoints: Vec<_> = edges
-            .iter()
-            .map(|e| {
-                let e = &scene.edges[*e];
-                (
-                    members
-                        .iter()
-                        .position(|i| scene.nodes[*i].id == e.source.node)
-                        .unwrap(),
-                    members
-                        .iter()
-                        .position(|i| scene.nodes[*i].id == e.target.node)
-                        .unwrap(),
-                )
-            })
-            .collect();
         let sizes: Vec<_> = members.iter().map(|i| rects[*i]).collect();
         let original: Vec<_> = sizes.iter().map(|r| r.center()).collect();
         let center = Point::new(
@@ -414,41 +423,39 @@ pub fn optimize_scaled(
                 )
             })
             .collect();
-        let mut order: Vec<_> = (0..n).collect();
-        order.sort_by_key(|i| {
-            (
-                std::cmp::Reverse(endpoints.iter().filter(|(a, b)| a == i || b == i).count()),
-                *i,
-            )
-        });
-        let mut local = std::collections::HashMap::with_capacity(n);
-        for (li, &gi) in members.iter().enumerate() {
-            local.insert(gi, li);
-        }
-        let mset: std::collections::HashSet<usize> = members.iter().copied().collect();
+        // Members are sorted global node indices. Keep all search
+        // variables local, and map back when consulting a node's shape.
+        let mut edges = Vec::new();
+        let mut endpoints = Vec::new();
+        let mut degree = vec![0usize; n];
         let mut ext_dirs = Vec::new();
-        for e in &scene.edges {
-            if let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-            {
-                if !mset.contains(&su) && local.contains_key(&sv) {
-                    let dx = (rects[su].x - center.x).round() as i32;
-                    let dy = (rects[su].y - center.y).round() as i32;
-                    ext_dirs.push((
-                        local[&sv],
-                        if dx == 0 { -1 } else { dx.signum() },
-                        dy.signum(),
-                    ));
-                } else if local.contains_key(&su) && !mset.contains(&sv) {
-                    let dx = (rects[sv].x - center.x).round() as i32;
-                    let dy = (rects[sv].y - center.y).round() as i32;
-                    ext_dirs.push((
-                        local[&su],
-                        if dx == 0 { 1 } else { dx.signum() },
-                        dy.signum(),
-                    ));
-                }
+        for (ei, e) in scene.edges.iter().enumerate() {
+            let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
+            else {
+                continue;
+            };
+            if su == sv {
+                continue;
             }
+            let (local, external, sign) =
+                match (members.binary_search(&su), members.binary_search(&sv)) {
+                    (Ok(a), Ok(b)) => {
+                        edges.push(ei);
+                        endpoints.push((a, b));
+                        degree[a] += 1;
+                        degree[b] += 1;
+                        continue;
+                    }
+                    (Err(_), Ok(b)) => (b, su, -1),
+                    (Ok(a), Err(_)) => (a, sv, 1),
+                    _ => continue,
+                };
+            let dx = (rects[external].x - center.x).round() as i32;
+            let dy = (rects[external].y - center.y).round() as i32;
+            ext_dirs.push((local, if dx == 0 { sign } else { dx.signum() }, dy.signum()));
         }
+        let mut order: Vec<_> = (0..n).collect();
+        order.stable_sort_by_key(|&i| (Reverse(degree[i]), i));
         let rem_budget = o.shape_budget.saturating_sub(stats.searched_states);
         let (domus_opt, sat_used) =
             stage1a::domus_solve_component(scene, &members, rem_budget, &ext_dirs);
@@ -470,6 +477,7 @@ pub fn optimize_scaled(
             best: (0..n).collect(),
             best_cost: f64::INFINITY,
             cache: BTreeMap::new(),
+            paths: Vec::new(),
             states: 0,
             budget,
         };
@@ -494,8 +502,7 @@ pub fn optimize_scaled(
                 probe[gi].y = d_cells[li].y;
             }
             if stage1a::rects_non_overlapping(&members, &probe, scene, o.margin.max(4.0)) {
-                search.cells = d_cells.clone();
-                search.cache.clear();
+                search.use_cells(&d_cells);
                 let cost = search.complete_cost(&identity);
                 search.best_cost = cost;
                 search.best = identity.clone();
@@ -503,8 +510,7 @@ pub fn optimize_scaled(
             }
         }
 
-        search.cells = cells.clone();
-        search.cache.clear();
+        search.use_cells(&cells);
         let mut chosen_cells = cells;
         let mut grid_improved = false;
         let pre_grid_best = search.best_cost;
@@ -596,25 +602,30 @@ pub fn coffman_graham(scene: &SceneGraph, width: usize) -> Vec<usize> {
         }
     }
     stage1a::transitive_reduce_dag(&mut succ, &mut pred);
-    let mut labels = vec![0; count];
-    for label in 1..=count {
-        let chosen = (0..count)
-            .filter(|i| labels[*i] == 0 && pred[*i].iter().all(|p| labels[*p] > 0))
-            .min_by(|a, b| {
-                let key = |i: usize| {
-                    let mut values: Vec<_> = pred[i].iter().map(|p| labels[*p]).collect();
-                    values.sort_by(|a, b| b.cmp(a));
-                    values
-                };
-                key(*a)
-                    .cmp(&key(*b))
-                    .then(groups[*a][0].cmp(&groups[*b][0]))
-            })
-            .expect("SCC condensation is acyclic");
-        labels[chosen] = label;
+    // The predecessor tuple of a ready group is immutable. Queue it
+    // once, retaining the declaration-order tie break of Coffman–Graham.
+    let mut pending: Vec<_> = pred.iter().map(Vec::len).collect();
+    let mut ready = BinaryHeap::new();
+    for (i, &degree) in pending.iter().enumerate() {
+        if degree == 0 {
+            ready.push(Reverse((Vec::<usize>::new(), groups[i][0], i)));
+        }
     }
-    let mut order: Vec<_> = (0..count).collect();
-    order.sort_by_key(|i| std::cmp::Reverse(labels[*i]));
+    let mut labels = vec![0; count];
+    let mut order = Vec::with_capacity(count);
+    while let Some(Reverse((_, _, i))) = ready.pop() {
+        order.push(i);
+        labels[i] = order.len();
+        for &j in &succ[i] {
+            pending[j] -= 1;
+            if pending[j] == 0 {
+                let mut key: Vec<_> = pred[j].iter().map(|&k| labels[k]).collect();
+                key.stable_sort_by(|a, b| b.cmp(a));
+                ready.push(Reverse((key, groups[j][0], j)));
+            }
+        }
+    }
+    order.reverse();
     let mut levels = vec![0; count];
     let mut occupied = Vec::<usize>::new();
     for i in order {
@@ -690,7 +701,7 @@ pub fn coffman_graham(scene: &SceneGraph, width: usize) -> Vec<usize> {
             }
         }
         let mut order_in: Vec<usize> = (0..m).collect();
-        order_in.sort_by_key(|&k| (dist[k], fas_pos[k], k));
+        order_in.stable_sort_by_key(|&k| (dist[k], fas_pos[k], k));
         let mut pos_in = vec![0usize; m];
         for (p, &k) in order_in.iter().enumerate() {
             pos_in[k] = p;
@@ -756,14 +767,51 @@ pub fn coffman_graham(scene: &SceneGraph, width: usize) -> Vec<usize> {
     ranks
 }
 
+/// Weak components in scene order. Keep the traversal iterative for long chains.
+pub(crate) fn weak_components(scene: &SceneGraph) -> Vec<Vec<usize>> {
+    let n = scene.nodes.len();
+    let mut adj = vec![Vec::new(); n];
+    for e in &scene.edges {
+        if let (Some(u), Some(v)) = (scene.index(&e.source.node), scene.index(&e.target.node))
+            && u != v
+        {
+            adj[u].push(v);
+            adj[v].push(u);
+        }
+    }
+    let mut vis = vec![false; n];
+    let mut comps = Vec::new();
+    for s in 0..n {
+        if vis[s] {
+            continue;
+        }
+        let mut c = Vec::new();
+        let mut q = std::collections::VecDeque::new();
+        vis[s] = true;
+        q.push_back(s);
+        while let Some(u) = q.pop_front() {
+            c.push(u);
+            for &v in &adj[u] {
+                if !vis[v] {
+                    vis[v] = true;
+                    q.push_back(v);
+                }
+            }
+        }
+        comps.push(c);
+    }
+    comps
+}
+
 mod stage1a {
-    use super::{FlowAxis, SideHints, TopologyPlan, components};
+    use super::{FlowAxis, RankGuide, SideHints, TopologyPlan, components};
+    use crate::collections::{CollectTree, StableSort};
     use crate::formal::satisfy_bounded;
     use crate::labels::{connection_text, text_height, text_width};
     use crate::layout::{LayoutOptions, Point, Rect, effective_annotations};
     use crate::model::{Axis, SceneGraph, Side};
     use std::cmp::Reverse;
-    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+    use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
     pub(super) struct FasResult {
         pub(super) topo_pos: Vec<usize>,
@@ -780,7 +828,6 @@ mod stage1a {
     struct DagEdge {
         u: usize,
         v: usize,
-        weight: i64,
         min_len: i32,
     }
 
@@ -806,8 +853,7 @@ mod stage1a {
             || !effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref()).is_empty()
     }
 
-    fn rule_row_span(scene: &SceneGraph, members: &[usize]) -> usize {
-        let member_set: HashSet<usize> = members.iter().copied().collect();
+    fn rule_row_span(scene: &SceneGraph, member_set: &BTreeSet<usize>) -> usize {
         let mut max_span = 0usize;
         for rel in &scene.relations {
             if matches!(rel.axis, Axis::Row) {
@@ -834,7 +880,7 @@ mod stage1a {
         if m <= 1 {
             return subset.to_vec();
         }
-        let mut local = HashMap::with_capacity(m);
+        let mut local = BTreeMap::new();
         for (li, &gi) in subset.iter().enumerate() {
             local.insert(gi, li);
         }
@@ -969,53 +1015,76 @@ mod stage1a {
             return;
         }
         for c in 0..count {
-            succ[c].sort_unstable();
+            succ[c].stable_sort_by(Ord::cmp);
             succ[c].dedup();
-            pred[c].sort_unstable();
+            pred[c].stable_sort_by(Ord::cmp);
             pred[c].dedup();
         }
         let mut in_deg: Vec<usize> = pred.iter().map(Vec::len).collect();
-        let mut heap: BTreeSet<usize> = (0..count).filter(|&c| in_deg[c] == 0).collect();
+        let mut heap: BinaryHeap<_> = (0..count)
+            .filter(|&c| in_deg[c] == 0)
+            .map(Reverse)
+            .collect();
         let mut topo = Vec::with_capacity(count);
-        while let Some(c) = heap.pop_first() {
+        while let Some(Reverse(c)) = heap.pop() {
             topo.push(c);
             for &d in &succ[c] {
                 in_deg[d] -= 1;
                 if in_deg[d] == 0 {
-                    heap.insert(d);
+                    heap.push(Reverse(d));
                 }
             }
         }
         if topo.len() != count {
             return;
         }
-        let words = count.div_ceil(64);
-        let mut reach = vec![vec![0u64; words]; count];
-        for &c in topo.iter().rev() {
-            reach[c][c / 64] |= 1u64 << (c % 64);
-            for &d in &succ[c] {
-                let row_d = reach[d].clone();
-                for (dst, src) in reach[c].iter_mut().zip(&row_d) {
-                    *dst |= *src;
+        // Examine direct neighbors in topological order. A redundant
+        // edge can only be witnessed by a path starting with an earlier
+        // neighbor. Stop walks at the last possible target. This uses
+        // linear working space even for very long, sparse pipelines.
+        let mut rank = vec![0; count];
+        for (r, &v) in topo.iter().enumerate() {
+            rank[v] = r;
+        }
+        let mut visited = vec![usize::MAX; count];
+        let mut stack = Vec::new();
+        for &i in topo.iter().rev() {
+            if succ[i].len() < 2 {
+                continue;
+            }
+            let mut targets = std::mem::take(&mut succ[i]);
+            targets.stable_sort_by_key(|&v| rank[v]);
+            let end = rank[*targets.last().unwrap()];
+            for &j in &targets {
+                if visited[j] == i {
+                    continue;
+                }
+                succ[i].push(j);
+                stack.push(j);
+                while let Some(v) = stack.pop() {
+                    if visited[v] == i {
+                        continue;
+                    }
+                    visited[v] = i;
+                    if rank[v] < end {
+                        stack.extend(
+                            succ[v]
+                                .iter()
+                                .copied()
+                                .filter(|&k| rank[k] <= end && visited[k] != i),
+                        );
+                    }
                 }
             }
+            succ[i].stable_sort_by(Ord::cmp);
         }
-        let mut new_succ = vec![Vec::new(); count];
-        let mut new_pred = vec![Vec::new(); count];
-        for c in 0..count {
-            for &d in &succ[c] {
-                let is_indirect = succ[c]
-                    .iter()
-                    .any(|&x| x != d && ((reach[x][d / 64] >> (d % 64)) & 1) != 0);
-                if !is_indirect {
-                    new_succ[c].push(d);
-                    new_pred[d].push(c);
-                }
+        for incoming in pred.iter_mut() {
+            incoming.clear();
+        }
+        for (i, outgoing) in succ.iter().enumerate() {
+            for &j in outgoing {
+                pred[j].push(i);
             }
-        }
-        for c in 0..count {
-            succ[c] = std::mem::take(&mut new_succ[c]);
-            pred[c] = std::mem::take(&mut new_pred[c]);
         }
     }
 
@@ -1056,7 +1125,7 @@ mod stage1a {
             }
         }
         for succs in &mut scc_succ {
-            succs.sort_unstable();
+            succs.stable_sort_by(Ord::cmp);
             succs.dedup();
             for &d in succs.iter() {
                 scc_in_deg[d] += 1;
@@ -1069,17 +1138,17 @@ mod stage1a {
                 .min()
                 .unwrap_or("")
         };
-        let mut avail: BTreeSet<(&str, usize)> = (0..sc)
+        let mut avail: BinaryHeap<_> = (0..sc)
             .filter(|&c| scc_in_deg[c] == 0)
-            .map(|c| (scc_key(c), c))
+            .map(|c| Reverse((scc_key(c), c)))
             .collect();
         let mut scc_order = Vec::with_capacity(sc);
-        while let Some((_, c)) = avail.pop_first() {
+        while let Some(Reverse((_, c))) = avail.pop() {
             scc_order.push(c);
             for &d in &scc_succ[c] {
                 scc_in_deg[d] -= 1;
                 if scc_in_deg[d] == 0 {
-                    avail.insert((scc_key(d), d));
+                    avail.push(Reverse((scc_key(d), d)));
                 }
             }
         }
@@ -1122,7 +1191,8 @@ mod stage1a {
         if n == 0 {
             return Vec::new();
         }
-        let mut agg: BTreeMap<(usize, usize), i64> = BTreeMap::new();
+        let mut outgoing = vec![Vec::new(); n];
+        let mut adj_undir = vec![Vec::new(); n];
         for &(u, v, ei, rev) in &fas.dag_edges {
             if u == v {
                 continue;
@@ -1134,14 +1204,12 @@ mod stage1a {
                 let cw = text_width(&cap);
                 2 + (cw / 100.0).floor().clamp(0.0, 2.0) as i64
             };
-            *agg.entry((u, v)).or_insert(0) += w;
-        }
-        let mut adj_undir = vec![Vec::new(); n];
-        for &(u, v) in agg.keys() {
+            outgoing[u].push((v, w));
             adj_undir[u].push(v);
             adj_undir[v].push(u);
         }
         let mut visited = vec![false; n];
+        let mut local = vec![0; n];
         let mut ranks = vec![0i32; n];
         for start in 0..n {
             if visited[start] {
@@ -1163,24 +1231,30 @@ mod stage1a {
             if comp.len() <= 1 {
                 continue;
             }
-            comp.sort_by_key(|&u| (fas.topo_pos[u], scene.nodes[u].id.as_str()));
+            comp.stable_sort_by_key(|&u| (fas.topo_pos[u], scene.nodes[u].id.as_str()));
             let m = comp.len();
-            let mut local = HashMap::with_capacity(m);
             for (li, &gi) in comp.iter().enumerate() {
-                local.insert(gi, li);
+                local[gi] = li;
             }
+            let mut balance = vec![0_i64; m];
             let mut w_edges = Vec::new();
             let mut succ = vec![Vec::new(); m];
             let mut in_deg = vec![0usize; m];
-            for (&(gu, gv), &weight) in &agg {
-                if let (Some(&u), Some(&v)) = (local.get(&gu), local.get(&gv)) {
+            // Visit this component's edges only. Lexicographic order by
+            // global endpoints keeps spanning-tree and pivot ties stable.
+            let mut sources = comp.clone();
+            sources.stable_sort_by(Ord::cmp);
+            for gu in sources {
+                let u = local[gu];
+                let edges = &mut outgoing[gu];
+                edges.stable_sort_by_key(|p| p.0);
+                for pair in edges.chunk_by(|a, b| a.0 == b.0) {
+                    let v = local[pair[0].0];
+                    let weight: i64 = pair.iter().map(|p| p.1).sum();
+                    balance[u] -= weight;
+                    balance[v] += weight;
                     let idx = w_edges.len();
-                    w_edges.push(DagEdge {
-                        u,
-                        v,
-                        weight,
-                        min_len: 1,
-                    });
+                    w_edges.push(DagEdge { u, v, min_len: 1 });
                     succ[u].push((v, idx));
                     in_deg[v] += 1;
                 }
@@ -1190,13 +1264,13 @@ mod stage1a {
             }
             let mut c_rank = vec![0i32; m];
             let mut deg_tmp = in_deg.clone();
-            let mut kq: BTreeSet<usize> = (0..m).filter(|&u| deg_tmp[u] == 0).collect();
-            while let Some(u) = kq.pop_first() {
+            let mut kq: BinaryHeap<_> = (0..m).filter(|&u| deg_tmp[u] == 0).map(Reverse).collect();
+            while let Some(Reverse(u)) = kq.pop() {
                 for &(v, ei) in &succ[u] {
                     c_rank[v] = c_rank[v].max(c_rank[u] + w_edges[ei].min_len);
                     deg_tmp[v] -= 1;
                     if deg_tmp[v] == 0 {
-                        kq.insert(v);
+                        kq.push(Reverse(v));
                     }
                 }
             }
@@ -1254,43 +1328,39 @@ mod stage1a {
                 }
                 expand_tight(&mut in_tree_node, &mut tree_edge, &c_rank, &mut tree_cnt);
             }
-            let obj = |rk: &[i32]| -> i64 {
-                w_edges
-                    .iter()
-                    .map(|e| e.weight * i64::from(rk[e.v] - rk[e.u]))
-                    .sum()
-            };
-            let mut best_rank = c_rank.clone();
-            let mut best_obj = obj(&best_rank);
-            let max_pivots = (m * w_edges.len() * 4).clamp(64, 2048);
+            // Raising all ranks in S by d changes the objective by d
+            // times the net incoming weight of S. Internal links cancel.
+            // One postorder sum gives every tree cut in O(V + E).
+            let max_pivots = m
+                .saturating_mul(w_edges.len())
+                .saturating_mul(4)
+                .clamp(64, 2048);
             let mut zero_streak = 0usize;
+            let mut tin = vec![0usize; m];
+            let mut tout = vec![0usize; m];
+            let mut parent_node = vec![usize::MAX; m];
+            let mut subtree = vec![0_i64; m];
+            let mut stack = Vec::with_capacity(m);
             for _ in 0..max_pivots {
-                let mut t_adj = vec![Vec::new(); m];
-                for (ei, &in_t) in tree_edge.iter().enumerate() {
-                    if in_t {
-                        let e = &w_edges[ei];
-                        t_adj[e.u].push((e.v, ei));
-                        t_adj[e.v].push((e.u, ei));
-                    }
-                }
-                let mut tin = vec![0usize; m];
-                let mut tout = vec![0usize; m];
-                let mut parent_node = vec![usize::MAX; m];
+                subtree.copy_from_slice(&balance);
                 let mut timer = 0usize;
-                let mut stack = vec![(0usize, usize::MAX, 0usize)];
-                while let Some((u, par, step)) = stack.pop() {
-                    if step == 0 {
+                stack.push((0usize, usize::MAX, false));
+                while let Some((u, par, done)) = stack.pop() {
+                    if !done {
                         timer += 1;
                         tin[u] = timer;
                         parent_node[u] = par;
-                        stack.push((u, par, 1));
-                        for &(v, _) in t_adj[u].iter().rev() {
-                            if v != par {
-                                stack.push((v, u, 0));
+                        stack.push((u, par, true));
+                        for &(v, ei) in incident[u].iter().rev() {
+                            if v != par && tree_edge[ei] {
+                                stack.push((v, u, false));
                             }
                         }
                     } else {
                         tout[u] = timer;
+                        if par != usize::MAX {
+                            subtree[par] += subtree[u];
+                        }
                     }
                 }
                 let mut leave: Option<(i64, usize, usize, bool)> = None;
@@ -1304,22 +1374,12 @@ mod stage1a {
                     } else {
                         (e.u, true)
                     };
-                    let t0 = tin[sub_root];
-                    let t1 = tout[sub_root];
-                    let in_head = |x: usize| -> bool {
-                        let in_s = tin[x] >= t0 && tin[x] <= t1;
-                        if u_is_child { !in_s } else { in_s }
+                    // The head is either the subtree or its complement.
+                    let cut = if u_is_child {
+                        -subtree[sub_root]
+                    } else {
+                        subtree[sub_root]
                     };
-                    let mut cut = 0i64;
-                    for f in &w_edges {
-                        let fh = in_head(f.u);
-                        let th = in_head(f.v);
-                        if !fh && th {
-                            cut += f.weight;
-                        } else if fh && !th {
-                            cut -= f.weight;
-                        }
-                    }
                     if cut < 0 {
                         let cand = (cut, ei, sub_root, u_is_child);
                         if leave.is_none_or(|b| cand.0 < b.0 || (cand.0 == b.0 && cand.1 < b.1)) {
@@ -1363,27 +1423,25 @@ mod stage1a {
                 }
                 tree_edge[e_leave] = false;
                 tree_edge[e_enter] = true;
-                let cur_obj = obj(&c_rank);
-                if cur_obj < best_obj {
-                    best_obj = cur_obj;
-                    best_rank.clone_from(&c_rank);
-                }
             }
+            // A pivot raises the head of a negative cut by the smallest
+            // outgoing slack. The last ranks are feasible and no more
+            // costly than earlier iterates, even at the pivot cap.
             for u in 0..m {
                 if in_deg[u] == 0
                     && !succ[u].is_empty()
                     && let Some(target) = succ[u]
                         .iter()
-                        .map(|&(v, ei)| best_rank[v] - w_edges[ei].min_len)
+                        .map(|&(v, ei)| c_rank[v] - w_edges[ei].min_len)
                         .min()
-                    && best_rank[u] < target
+                    && c_rank[u] < target
                 {
-                    best_rank[u] = target;
+                    c_rank[u] = target;
                 }
             }
-            let min_r = *best_rank.iter().min().unwrap_or(&0);
+            let min_r = *c_rank.iter().min().unwrap_or(&0);
             for (li, &gi) in comp.iter().enumerate() {
-                ranks[gi] = best_rank[li] - min_r;
+                ranks[gi] = c_rank[li] - min_r;
             }
         }
         ranks
@@ -1400,7 +1458,7 @@ mod stage1a {
         }
         let mut pairs: Vec<(usize, usize)> =
             edges.iter().map(|&(u, v)| (pos_u[u], pos_v[v])).collect();
-        pairs.sort_unstable();
+        pairs.stable_sort_by(Ord::cmp);
         let mut tree = vec![0usize; len_v + 2];
         let mut crossings = 0usize;
         for (total, (_, pv)) in pairs.into_iter().enumerate() {
@@ -1477,7 +1535,7 @@ mod stage1a {
 
     pub(super) struct BkResult {
         pub(super) order: Vec<i32>,
-        pub(super) edge_guides: BTreeMap<String, Vec<(i32, f64)>>,
+        edge_guides: Vec<RankGuide>,
         pub(super) crossings: usize,
     }
 
@@ -1486,7 +1544,7 @@ mod stage1a {
         if n == 0 {
             return BkResult {
                 order: Vec::new(),
-                edge_guides: BTreeMap::new(),
+                edge_guides: Vec::new(),
                 crossings: 0,
             };
         }
@@ -1497,8 +1555,9 @@ mod stage1a {
         let mut v_key: Vec<(u8, String)> =
             (0..n).map(|u| (0u8, scene.nodes[u].id.clone())).collect();
         let mut layer_edges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); max_r];
-        let mut edge_dummies: Vec<(usize, bool, Vec<usize>)> = Vec::new();
-        let mut total_span = 0usize;
+        // Dummy IDs follow the real vertices. Preserve their edge indices
+        // until folding has discarded the obsolete corridors.
+        let mut dummy_edge = Vec::new();
         for (ei, e) in scene.edges.iter().enumerate() {
             let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
             else {
@@ -1509,29 +1568,22 @@ mod stage1a {
             if ru == rv {
                 continue;
             }
-            let (lo, hi, rev_dir) = if ru < rv {
-                (su, sv, false)
-            } else {
-                (sv, su, true)
-            };
+            let (lo, hi) = if ru < rv { (su, sv) } else { (sv, su) };
             let r_lo = shifted[lo];
             let r_hi = shifted[hi];
             if r_hi - r_lo == 1 {
                 layer_edges[r_lo].push((lo, hi));
-            } else if total_span + (r_hi - r_lo - 1) <= 4096 {
-                let mut dummies = Vec::with_capacity(r_hi - r_lo - 1);
+            } else if dummy_edge.len() + (r_hi - r_lo - 1) <= 4096 {
                 let mut prev = lo;
                 for r in (r_lo + 1)..r_hi {
                     let vid = v_rank.len();
                     v_rank.push(r);
                     v_key.push((1u8, format!("{}#{}:{}", e.id, r, ei)));
                     layer_edges[r - 1].push((prev, vid));
-                    dummies.push(vid);
+                    dummy_edge.push(ei);
                     prev = vid;
                 }
                 layer_edges[r_hi - 1].push((prev, hi));
-                total_span += dummies.len();
-                edge_dummies.push((ei, rev_dir, dummies));
             }
         }
         let tot = v_rank.len();
@@ -1548,7 +1600,7 @@ mod stage1a {
             layers[r].push(v);
         }
         for l in &mut layers {
-            l.sort_by(|&a, &b| v_key[a].cmp(&v_key[b]));
+            l.stable_sort_by(|&a, &b| v_key[a].cmp(&v_key[b]));
         }
         let mut pos = vec![0usize; tot];
         for l in &layers {
@@ -1567,13 +1619,13 @@ mod stage1a {
                 .enumerate()
                 .map(|(old_idx, &v)| {
                     let mut ns: Vec<usize> = nbrs[v].iter().map(|&u| pos[u]).collect();
-                    ns.sort_unstable();
+                    ns.stable_sort_by(Ord::cmp);
                     let med = median_value(&ns);
                     let s = if med >= 0.0 { med } else { old_idx as f64 };
                     (s, old_idx, &v_key[v], v)
                 })
                 .collect();
-            scored.sort_by(|a, b| {
+            scored.stable_sort_by(|a, b| {
                 a.0.total_cmp(&b.0)
                     .then_with(|| a.2.cmp(b.2))
                     .then_with(|| a.1.cmp(&b.1))
@@ -1635,52 +1687,41 @@ mod stage1a {
             }
         }
         let mut order = vec![0i32; n];
-        let mut dummy_pos = vec![0.0f64; tot];
-        for l in &best_layers {
-            let mut real_slots: Vec<usize> = Vec::new();
-            for (idx, &v) in l.iter().enumerate() {
-                if v < n {
-                    order[v] = real_slots.len() as i32;
-                    real_slots.push(idx);
+        // Read the winning layers in order. Each contiguous run of dummy
+        // vertices occupies one corridor. Emit positions in increasing
+        // (rank, position) order for the spacing pass, even on reversed edges.
+        let mut edge_guides = Vec::with_capacity(dummy_edge.len());
+        for (r, layer) in best_layers.iter().enumerate() {
+            let mut real = 0;
+            let mut i = 0;
+            while i < layer.len() {
+                if layer[i] < n {
+                    order[layer[i]] = real;
+                    real += 1;
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < layer.len() && layer[i] >= n {
+                    i += 1;
+                }
+                let run = &layer[start..i];
+                for (k, &v) in run.iter().enumerate() {
+                    let position = match (start == 0, i == layer.len()) {
+                        (true, true) => k as f64,
+                        (true, false) => -0.5 * (run.len() - k) as f64,
+                        (false, true) => (real - 1) as f64 + 0.5 * (k + 1) as f64,
+                        (false, false) => {
+                            (real - 1) as f64 + (k + 1) as f64 / (run.len() + 1) as f64
+                        }
+                    };
+                    edge_guides.push(RankGuide {
+                        edge: dummy_edge[v - n],
+                        rank: min_r + r as i32,
+                        position,
+                    });
                 }
             }
-            if real_slots.is_empty() {
-                for (k, &v) in l.iter().enumerate() {
-                    dummy_pos[v] = k as f64;
-                }
-                continue;
-            }
-            let first_real = real_slots[0];
-            for k in 0..first_real {
-                dummy_pos[l[k]] = -0.5 * ((first_real - k) as f64);
-            }
-            for s in 0..(real_slots.len() - 1) {
-                let a = real_slots[s];
-                let b = real_slots[s + 1];
-                let cnt = b - a - 1;
-                for k in 0..cnt {
-                    dummy_pos[l[a + 1 + k]] = s as f64 + (k + 1) as f64 / (cnt + 1) as f64;
-                }
-            }
-            let last_slot = *real_slots.last().unwrap();
-            let tail_cnt = l.len() - 1 - last_slot;
-            if tail_cnt > 0 {
-                let base = (real_slots.len() - 1) as f64;
-                for k in 0..tail_cnt {
-                    dummy_pos[l[last_slot + 1 + k]] = base + 0.5 * ((k + 1) as f64);
-                }
-            }
-        }
-        let mut edge_guides = BTreeMap::new();
-        for (ei, rev_dir, dummies) in edge_dummies {
-            let mut pts: Vec<(i32, f64)> = dummies
-                .into_iter()
-                .map(|vid| (min_r + v_rank[vid] as i32, dummy_pos[vid]))
-                .collect();
-            if rev_dir {
-                pts.reverse();
-            }
-            edge_guides.insert(scene.edges[ei].id.clone(), pts);
         }
         BkResult {
             order,
@@ -1714,15 +1755,12 @@ mod stage1a {
         }) {
             return None;
         }
-        if rule_row_span(scene, members) > 4 {
+        let mut seen = BTreeSet::new();
+        if members.iter().any(|&u| !seen.insert(fas.scc_id[u])) {
             return None;
         }
-        let mset: HashSet<usize> = members.iter().copied().collect();
-        let mut scc_counts: HashMap<usize, usize> = HashMap::new();
-        for &u in members {
-            *scc_counts.entry(fas.scc_id[u]).or_insert(0) += 1;
-        }
-        if scc_counts.values().any(|&c| c > 1) {
+        let mset = members.iter().copied().collect_tree();
+        if rule_row_span(scene, &mset) > 4 {
             return None;
         }
         let min_r = members.iter().map(|&u| ranks[u]).min()?;
@@ -1740,7 +1778,7 @@ mod stage1a {
             return None;
         }
         for g in &mut rank_groups {
-            g.sort_by(|&a, &b| {
+            g.stable_sort_by(|&a, &b| {
                 order[a]
                     .cmp(&order[b])
                     .then_with(|| scene.nodes[a].id.cmp(&scene.nodes[b].id))
@@ -1749,7 +1787,7 @@ mod stage1a {
 
         // Detect consecutive rank pairs connected by multi-edge parallel bundles
         // so boustrophedon row turns never split parallel captions across rows.
-        let mut pair_mult: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut pair_mult: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         for e in &scene.edges {
             let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
             else {
@@ -1940,6 +1978,23 @@ mod stage1a {
         if span >= 10 && rank_groups.iter().any(|g| g.len() > 1) {
             widths.push(5usize);
         }
+        // A fixed column cap makes a long pipeline arbitrarily tall.
+        // With c columns its aspect is approximately c² * pitch_x /
+        // (span * pitch_y). Test integer widths around that estimate,
+        // including the short folds for tightly constrained turns.
+        if span >= 16 {
+            let pitch_x =
+                72. + members.iter().map(|&i| node_w[i]).sum::<f64>() / members.len() as f64;
+            let pitch_y = 64. + members.iter().map(|&i| node_h[i]).sum::<f64>() / span as f64;
+            let ideal = ((span as f64 * o.target_aspect_ratio * pitch_y / pitch_x)
+                .sqrt()
+                .round() as usize)
+                .clamp(3, span);
+            let first = ideal
+                .saturating_sub(3)
+                .max(widths.last().copied().unwrap() + 1);
+            widths.extend(first..=(ideal + 3).min(span));
+        }
         let mut best_choice: Option<FoldChoice> = None;
         for cw in widths {
             for (walk, (row_of_r, col_of_r, num_rows)) in
@@ -2117,37 +2172,10 @@ mod stage1a {
         })
     }
 
-    fn connected_components(n: usize, scene: &SceneGraph) -> Vec<Vec<usize>> {
-        let mut adj = vec![Vec::new(); n];
-        for e in &scene.edges {
-            if let (Some(u), Some(v)) = (scene.index(&e.source.node), scene.index(&e.target.node))
-                && u != v
-            {
-                adj[u].push(v);
-                adj[v].push(u);
-            }
-        }
-        let mut vis = vec![false; n];
-        let mut comps = Vec::new();
-        for s in 0..n {
-            if vis[s] {
-                continue;
-            }
-            let mut c = Vec::new();
-            let mut q = VecDeque::new();
-            vis[s] = true;
-            q.push_back(s);
-            while let Some(u) = q.pop_front() {
-                c.push(u);
-                for &v in &adj[u] {
-                    if !vis[v] {
-                        vis[v] = true;
-                        q.push_back(v);
-                    }
-                }
-            }
-            c.sort_by(|&a, &b| scene.nodes[a].id.cmp(&scene.nodes[b].id));
-            comps.push(c);
+    fn connected_components(scene: &SceneGraph) -> Vec<Vec<usize>> {
+        let mut comps = super::weak_components(scene);
+        for c in &mut comps {
+            c.stable_sort_by(|&a, &b| scene.nodes[a].id.cmp(&scene.nodes[b].id));
         }
         comps
     }
@@ -2199,21 +2227,22 @@ mod stage1a {
                 }
             }
         }
-        let mut roots = Vec::new();
-        let mut root_map = HashMap::new();
+        // Union-find roots are vertex indices in 0..nv. Number the
+        // contracted vertices in the same order as their first member.
+        let mut root_map = vec![usize::MAX; nv];
+        let mut nr = 0;
         for i in 0..nv {
             let r = find(&mut par, i);
-            if let std::collections::hash_map::Entry::Vacant(e) = root_map.entry(r) {
-                e.insert(roots.len());
-                roots.push(r);
+            if root_map[r] == usize::MAX {
+                root_map[r] = nr;
+                nr += 1;
             }
         }
-        let nr = roots.len();
         let mut dag_adj = vec![Vec::new(); nr];
         let mut in_deg = vec![0usize; nr];
         for &(u, v) in lt_edges {
-            let cu = root_map[&find(&mut par, u)];
-            let cv = root_map[&find(&mut par, v)];
+            let cu = root_map[find(&mut par, u)];
+            let cv = root_map[find(&mut par, v)];
             if cu != cv && !dag_adj[cu].contains(&cv) {
                 dag_adj[cu].push(cv);
                 in_deg[cv] += 1;
@@ -2221,10 +2250,10 @@ mod stage1a {
         }
         let mut coords = vec![0i32; nr];
         let mut processed = vec![false; nr];
-        let mut ready: BTreeSet<usize> = (0..nr).filter(|&i| in_deg[i] == 0).collect();
+        let mut ready: BinaryHeap<_> = (0..nr).filter(|&i| in_deg[i] == 0).map(Reverse).collect();
         let mut done = 0usize;
         while done < nr {
-            let u = if let Some(next) = ready.pop_first() {
+            let u = if let Some(Reverse(next)) = ready.pop() {
                 next
             } else {
                 (0..nr)
@@ -2242,13 +2271,13 @@ mod stage1a {
                     coords[v] = coords[v].max(coords[u] + 1);
                     in_deg[v] = in_deg[v].saturating_sub(1);
                     if in_deg[v] == 0 {
-                        ready.insert(v);
+                        ready.push(Reverse(v));
                     }
                 }
             }
         }
         (0..nv)
-            .map(|i| coords[root_map[&find(&mut par, i)]])
+            .map(|i| coords[root_map[find(&mut par, i)]])
             .collect()
     }
 
@@ -2262,7 +2291,7 @@ mod stage1a {
         if !(3..=10).contains(&m) || budget == 0 {
             return (None, 0);
         }
-        let mut local = HashMap::with_capacity(m);
+        let mut local = BTreeMap::new();
         for (li, &gi) in members.iter().enumerate() {
             local.insert(gi, li);
         }
@@ -2276,7 +2305,7 @@ mod stage1a {
             }
         }
         let mut base_edges: Vec<(usize, usize)> = uedges.into_iter().collect();
-        base_edges.sort_by(|&(a1, b1), &(a2, b2)| {
+        base_edges.stable_sort_by(|&(a1, b1), &(a2, b2)| {
             (
                 scene.nodes[members[a1]].id.as_str(),
                 scene.nodes[members[b1]].id.as_str(),
@@ -2354,7 +2383,7 @@ mod stage1a {
         if basis_cycles.is_empty() {
             return (None, 0);
         }
-        basis_cycles.sort_by_key(Vec::len);
+        basis_cycles.stable_sort_by_key(Vec::len);
 
         let build_and_solve = |edges_spec: &[(usize, usize)],
                                cycles_spec: &[Vec<(usize, bool)>],
@@ -2586,7 +2615,7 @@ mod stage1a {
         let gy_all = solve_axis_coords(nv, &y_lt, &y_eq);
         let mut gx: Vec<i32> = gx_all[..m].to_vec();
         let mut gy: Vec<i32> = gy_all[..m].to_vec();
-        let mut occ: HashSet<(i32, i32)> = HashSet::with_capacity(m);
+        let mut occ = BTreeSet::new();
         for i in 0..m {
             let mut p = (gx[i], gy[i]);
             if occ.contains(&p) {
@@ -2678,7 +2707,7 @@ mod stage1a {
         pad: f64,
     ) -> bool {
         let inflate = |r: Rect| Rect::new(r.x, r.y, r.w + 2.0 * pad, r.h + 2.0 * pad);
-        let mset: HashSet<usize> = members.iter().copied().collect();
+        let mset: BTreeSet<usize> = members.iter().copied().collect_tree();
         let parent = scene.nodes[members[0]].parent.as_deref();
         for (i, &u) in members.iter().enumerate() {
             let ru = rects[u];
@@ -2704,14 +2733,21 @@ mod stage1a {
         true
     }
 
-    fn owner_grouped_ranks(scene: &SceneGraph) -> Vec<i32> {
+    fn owner_grouped_ranks(scene: &SceneGraph, fas: Option<&FasResult>) -> Vec<i32> {
         let n = scene.nodes.len();
         if n == 0 {
             return Vec::new();
         }
         if !scene.nodes.iter().any(|nd| nd.container) {
-            let fas = eades_lin_smyth_fas(scene);
-            return gansner_ranks(scene, n, &fas);
+            let local;
+            let fas = match fas {
+                Some(fas) => fas,
+                None => {
+                    local = eades_lin_smyth_fas(scene);
+                    &local
+                }
+            };
+            return gansner_ranks(scene, n, fas);
         }
         let mut root_of = vec![0usize; n];
         for (i, slot) in root_of.iter_mut().enumerate() {
@@ -2727,17 +2763,23 @@ mod stage1a {
             *slot = cur;
         }
         let mut macro_roots: Vec<usize> = Vec::new();
-        let mut root_to_macro: HashMap<usize, usize> = HashMap::new();
+        let mut root_to_macro = vec![usize::MAX; n];
         for (i, &r) in root_of.iter().enumerate() {
-            if (scene.nodes[i].parent.is_none() || r == i)
-                && let std::collections::hash_map::Entry::Vacant(e) = root_to_macro.entry(r)
-            {
-                let mi = macro_roots.len();
-                e.insert(mi);
+            if i == r {
+                root_to_macro[r] = macro_roots.len();
                 macro_roots.push(r);
             }
         }
         let m = macro_roots.len();
+        // Partition the descendants and their internal edges once per
+        // owner level, preserving scene order within each subgraph.
+        let mut descendants = vec![Vec::new(); m];
+        for (u, &r) in root_of.iter().enumerate() {
+            if u != r {
+                descendants[root_to_macro[r]].push(u);
+            }
+        }
+        let mut inner_edges = vec![Vec::new(); m];
         let mut macro_nodes = Vec::with_capacity(m);
         for &r in &macro_roots {
             let mut nd = scene.nodes[r].clone();
@@ -2748,13 +2790,15 @@ mod stage1a {
         for e in &scene.edges {
             if let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
             {
-                let mu = root_to_macro[&root_of[su]];
-                let mv = root_to_macro[&root_of[sv]];
+                let mu = root_to_macro[root_of[su]];
+                let mv = root_to_macro[root_of[sv]];
                 if mu != mv {
                     let mut me = e.clone();
                     me.source.node = macro_nodes[mu].id.clone();
                     me.target.node = macro_nodes[mv].id.clone();
                     macro_edges.push(me);
+                } else if su != root_of[su] && sv != root_of[sv] {
+                    inner_edges[mu].push(e.clone());
                 }
             }
         }
@@ -2763,27 +2807,25 @@ mod stage1a {
             edges: macro_edges,
             ..Default::default()
         };
-        macro_scene.node_index.clear();
+        macro_scene.reindex();
         let macro_fas = eades_lin_smyth_fas(&macro_scene);
         let macro_r = gansner_ranks(&macro_scene, m, &macro_fas);
 
-        let mut by_mr: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
-        for (mi, &mr) in macro_r.iter().enumerate() {
-            by_mr.entry(mr).or_default().push(mi);
-        }
-        let mut ranks = vec![0i32; n];
-        let mut cursor = 0i32;
-        for (_, mut units) in by_mr {
-            units.sort_by(|&a, &b| {
+        let mut order: Vec<_> = (0..m).collect();
+        order.stable_sort_by(|&a, &b| {
+            macro_r[a].cmp(&macro_r[b]).then_with(|| {
                 scene.nodes[macro_roots[a]]
                     .id
                     .cmp(&scene.nodes[macro_roots[b]].id)
-            });
+            })
+        });
+        let mut ranks = vec![0i32; n];
+        let mut cursor = 0i32;
+        for units in order.chunk_by(|&a, &b| macro_r[a] == macro_r[b]) {
             let mut any_leaf = false;
-            for &mi in &units {
+            for &mi in units {
                 let r = macro_roots[mi];
-                let has_kids = (0..n).any(|u| u != r && root_of[u] == r);
-                if !has_kids {
+                if descendants[mi].is_empty() {
                     ranks[r] = cursor;
                     any_leaf = true;
                 }
@@ -2791,39 +2833,28 @@ mod stage1a {
             if any_leaf {
                 cursor += 1;
             }
-            for &mi in &units {
+            for &mi in units {
                 let r = macro_roots[mi];
                 let r_id = scene.nodes[r].id.as_str();
-                let children: Vec<usize> = (0..n).filter(|&u| u != r && root_of[u] == r).collect();
+                let children = &descendants[mi];
                 if children.is_empty() {
                     continue;
                 }
-                let child_set: HashSet<usize> = children.iter().copied().collect();
                 let mut sub_nodes = Vec::with_capacity(children.len());
-                for &u in &children {
+                for &u in children {
                     let mut nd = scene.nodes[u].clone();
                     if nd.parent.as_deref() == Some(r_id) {
                         nd.parent = None;
                     }
                     sub_nodes.push(nd);
                 }
-                let mut sub_edges = Vec::new();
-                for e in &scene.edges {
-                    if let (Some(su), Some(sv)) =
-                        (scene.index(&e.source.node), scene.index(&e.target.node))
-                        && child_set.contains(&su)
-                        && child_set.contains(&sv)
-                    {
-                        sub_edges.push(e.clone());
-                    }
-                }
                 let mut sub_scene = SceneGraph {
                     nodes: sub_nodes,
-                    edges: sub_edges,
+                    edges: std::mem::take(&mut inner_edges[mi]),
                     ..Default::default()
                 };
-                sub_scene.node_index.clear();
-                let sub_ranks = owner_grouped_ranks(&sub_scene);
+                sub_scene.reindex();
+                let sub_ranks = owner_grouped_ranks(&sub_scene, None);
                 let min_s = *sub_ranks.iter().min().unwrap_or(&0);
                 let max_s = *sub_ranks.iter().max().unwrap_or(&0);
                 for (li, &u) in children.iter().enumerate() {
@@ -2850,73 +2881,50 @@ mod stage1a {
                 ranks: Vec::new(),
                 order: Vec::new(),
                 fold_row: Vec::new(),
-                edge_guides: BTreeMap::new(),
+                edge_guides: Vec::new(),
                 side_hints: Vec::new(),
                 search_states: 0,
             };
         }
-        let mut ranks = owner_grouped_ranks(scene);
+        let mut ranks = owner_grouped_ranks(scene, Some(fas));
         let mut side_hints = vec![None; scene.edges.len()];
         let mut states = 1usize;
         let mut domus_overrides: Vec<(Vec<usize>, Vec<i32>)> = Vec::new();
 
-        let sccs = components(scene);
-        let comps = connected_components(n, scene);
+        let comps = connected_components(scene);
         for comp in &comps {
-            let mset: HashSet<usize> = comp.iter().copied().collect();
-            let mut sccs_in_comp: Vec<usize> = Vec::new();
-            for &u in comp {
-                let cid = fas.scc_id[u];
-                if !sccs_in_comp.contains(&cid) {
-                    sccs_in_comp.push(cid);
-                }
+            if !(3..=10).contains(&comp.len()) || options.shape_budget == 0 {
+                continue;
             }
-            for cid in sccs_in_comp {
-                let scc = &sccs[cid];
-                if scc.len() >= 3
-                    && scc.len() <= 12
-                    && scc.len() == comp.len()
-                    && options.shape_budget > 0
-                {
-                    let mut internal_e = 0usize;
-                    for &(u, v, _, _) in &fas.dag_edges {
-                        if fas.scc_id[u] == cid && fas.scc_id[v] == cid {
-                            internal_e += 1;
-                        }
-                    }
-                    if internal_e <= scc.len() + 2 {
-                        let mut local = HashMap::new();
-                        for (li, &gi) in scc.iter().enumerate() {
-                            local.insert(gi, li);
-                        }
-                        let mut ext = Vec::new();
-                        for e in &scene.edges {
-                            if let (Some(su), Some(sv)) =
-                                (scene.index(&e.source.node), scene.index(&e.target.node))
-                            {
-                                if !mset.contains(&su) && local.contains_key(&sv) {
-                                    ext.push((local[&sv], -1, 0));
-                                } else if local.contains_key(&su) && !mset.contains(&sv) {
-                                    ext.push((local[&su], 1, 0));
-                                }
-                            }
-                        }
-                        let (domus_opt, used) =
-                            domus_solve_component(scene, scc, options.shape_budget.min(64), &ext);
-                        states += used;
-                        if let Some(res) = domus_opt
-                            && res.gy.iter().any(|&y| y > 0)
-                        {
-                            for (li, &gi) in scc.iter().enumerate() {
-                                ranks[gi] = res.gx[li];
-                            }
-                            for (ei, ss, ts) in res.edge_hints {
-                                side_hints[ei] = Some((ss, ts));
-                            }
-                            domus_overrides.push((scc.clone(), res.gy));
-                        }
-                    }
+            // Only solve a whole weak component here. If all its nodes
+            // belong to one SCC, by definition it has no external edges.
+            let cid = fas.scc_id[comp[0]];
+            if comp.iter().any(|&u| fas.scc_id[u] != cid)
+                || fas
+                    .dag_edges
+                    .iter()
+                    .filter(|&&(u, _, _, _)| fas.scc_id[u] == cid)
+                    .count()
+                    > comp.len() + 2
+            {
+                continue;
+            }
+            // Preserve the scene order used by components() for solver ties.
+            let mut scc = comp.clone();
+            scc.stable_sort_by(Ord::cmp);
+            let (domus_opt, used) =
+                domus_solve_component(scene, &scc, options.shape_budget.min(64), &[]);
+            states += used;
+            if let Some(res) = domus_opt
+                && res.gy.iter().any(|&y| y > 0)
+            {
+                for (li, &gi) in scc.iter().enumerate() {
+                    ranks[gi] = res.gx[li];
                 }
+                for (ei, ss, ts) in res.edge_hints {
+                    side_hints[ei] = Some((ss, ts));
+                }
+                domus_overrides.push((scc, res.gy));
             }
         }
 
@@ -2928,6 +2936,7 @@ mod stage1a {
         }
         let mut fold_row = vec![0usize; n];
         if !unfolded_only {
+            let mut folded_node = vec![false; n];
             let min_fold_len = if comps.len() > 1 { 7 } else { 5 };
             for comp in &comps {
                 if comp.len() < min_fold_len {
@@ -2937,6 +2946,7 @@ mod stage1a {
                     try_serpentine_fold(scene, comp, &ranks, &bk.order, fas, options)
                 {
                     for &u in comp {
+                        folded_node[u] = true;
                         ranks[u] = folded.ranks[u];
                         bk.order[u] = folded.order[u];
                         fold_row[u] = folded.fold_row[u];
@@ -2946,15 +2956,15 @@ mod stage1a {
                             side_hints[ei] = Some(h);
                         }
                     }
-                    let cset: HashSet<usize> = comp.iter().copied().collect();
-                    bk.edge_guides.retain(|eid, _| {
-                        scene
-                            .edge(eid)
-                            .and_then(|e| scene.index(&e.source.node))
-                            .is_none_or(|su| !cset.contains(&su))
-                    });
                 }
             }
+            // Rank guides predate folding, including the first row of a
+            // folded component. Filter once, using the original edge index.
+            bk.edge_guides.retain(|guide| {
+                scene
+                    .index(&scene.edges[guide.edge].source.node)
+                    .is_none_or(|u| !folded_node[u])
+            });
         }
         if fold_row.iter().all(|&r| r == 0) {
             let port_side_free = |node_idx: usize, port: &Option<String>| {
@@ -2987,7 +2997,9 @@ mod stage1a {
                     rank_groups[(ranks[u] - min_r) as usize].push(u);
                 }
                 for g in &mut rank_groups {
-                    g.sort_by(|&a, &b| bk.order[a].cmp(&bk.order[b]).then_with(|| a.cmp(&b)));
+                    g.stable_sort_by(|&a, &b| {
+                        bk.order[a].cmp(&bk.order[b]).then_with(|| a.cmp(&b))
+                    });
                 }
                 for r in 1..span - 1 {
                     if rank_groups[r - 1].len() != 1
@@ -3198,12 +3210,12 @@ mod stage1a {
                 deg[sv] += 1;
             }
         }
-        u_nodes.sort_by(|&a, &b| {
+        u_nodes.stable_sort_by(|&a, &b| {
             deg[b]
                 .cmp(&deg[a])
                 .then_with(|| scene.nodes[a].id.cmp(&scene.nodes[b].id))
         });
-        v_nodes.sort_by(|&a, &b| {
+        v_nodes.stable_sort_by(|&a, &b| {
             deg[b]
                 .cmp(&deg[a])
                 .then_with(|| scene.nodes[a].id.cmp(&scene.nodes[b].id))
@@ -3262,7 +3274,7 @@ mod stage1a {
             ranks: q_ranks,
             order: q_order,
             fold_row: vec![0; n],
-            edge_guides: BTreeMap::new(),
+            edge_guides: Vec::new(),
             side_hints,
             search_states: 1,
         })
@@ -3281,7 +3293,7 @@ mod stage1a {
         }
         let mut adj_ranks: Vec<BTreeSet<i32>> = vec![BTreeSet::new(); n];
         let mut deg = vec![0usize; n];
-        let mut pair_mult: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut pair_mult: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         for e in &scene.edges {
             if let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
                 && su != sv
@@ -3349,30 +3361,30 @@ mod stage1a {
         options: &LayoutOptions,
     ) -> Vec<TopologyPlan> {
         let fas = eades_lin_smyth_fas(scene);
+        // A flat fold bypasses owner packing and can place a turn inside
+        // an unrelated container. Pack each owner first. The local leaf
+        // graphs can still fold independently in ownership::group.
+        let has_containers = scene.nodes.iter().any(|nd| nd.container);
+        let plan0 = build_canonical_ltr(scene, sizes, options, &fas, has_containers);
+        if has_containers || !options.explore_candidates {
+            return vec![plan0];
+        }
         let raw_ranks = gansner_ranks(scene, scene.nodes.len(), &fas);
         let raw_bk = brandes_kopf_order_and_guides(scene, &raw_ranks);
-        let plan0 = build_canonical_ltr(scene, sizes, options, &fas, false);
         let mut out = vec![plan0.clone()];
-        if !options.explore_candidates {
-            return out;
-        }
         let folded = plan0.fold_row.iter().any(|&r| r > 0);
-        // Flat raw-rank candidates bypass owner-grouped ranks and container
-        // packing, so containers only explore owner-aware LeftToRight plans.
-        let has_containers = scene.nodes.iter().any(|nd| nd.container);
-        if !has_containers && !folded && should_emit_top_to_bottom(scene, sizes, &raw_ranks) {
+        if !folded && should_emit_top_to_bottom(scene, sizes, &raw_ranks) {
             out.push(TopologyPlan {
                 axis: FlowAxis::TopToBottom,
                 ranks: raw_ranks.clone(),
-                order: raw_bk.order.clone(),
+                order: raw_bk.order,
                 fold_row: vec![0; scene.nodes.len()],
-                edge_guides: raw_bk.edge_guides.clone(),
+                edge_guides: raw_bk.edge_guides,
                 side_hints: vec![None; scene.edges.len()],
                 search_states: plan0.search_states,
             });
         }
-        if !has_containers && let Some(qc) = try_quadrant_cross(scene, &raw_ranks, raw_bk.crossings)
-        {
+        if let Some(qc) = try_quadrant_cross(scene, &raw_ranks, raw_bk.crossings) {
             out.push(qc);
         }
         if folded {
@@ -3400,7 +3412,7 @@ mod stage1a {
         {
             return None;
         }
-        let comps = connected_components(n, scene);
+        let comps = connected_components(scene);
         if comps.len() != 1 {
             return None;
         }
@@ -3479,13 +3491,21 @@ pub(crate) enum FlowAxis {
     QuadrantCross,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RankGuide {
+    pub edge: usize,
+    pub rank: i32,
+    pub position: f64,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TopologyPlan {
     pub axis: FlowAxis,
     pub ranks: Vec<i32>,
     pub order: Vec<i32>,
     pub fold_row: Vec<usize>,
-    pub edge_guides: BTreeMap<String, Vec<(i32, f64)>>,
+    /// Sorted by (rank, position), at most one entry per edge per rank.
+    pub edge_guides: Vec<RankGuide>,
     pub side_hints: SideHints,
     pub search_states: usize,
 }
@@ -3686,9 +3706,9 @@ pub(crate) fn readable_concept(
                 if place_nodes {
                     let leaf_width = leaves.iter().map(|&i| rects[i].w).fold(0., f64::max);
                     let step = leaves.iter().map(|&i| rects[i].h).fold(0., f64::max)
-                        + caption_height.max(24.)
-                        + 48.;
-                    let gap = (rects[hub].w + leaf_width) / 2. + 2. * caption_width + 160.;
+                        + (caption_height + o.margin).max(4. * o.margin);
+                    let gap = (rects[hub].w + leaf_width) / 2.
+                        + crate::presentation::branch_gap(o, leaves.len(), caption_width);
                     rects[hub].x = if fan_out { 0. } else { gap };
                     rects[hub].y = 0.;
                     for (row, &i) in leaves.iter().enumerate() {
@@ -3716,6 +3736,171 @@ mod tests {
 
     fn scene_of(src: &str) -> SceneGraph {
         crate::compile(src).expect("valid test diagram").scene
+    }
+
+    #[test]
+    fn long_chain_keeps_declaration_order_without_recursive_calls() {
+        let mut scene = scene_of("a -> b");
+        let node = scene.nodes[0].clone();
+        let edge = scene.edges[0].clone();
+        let n = 16_384;
+        scene.nodes = (0..n)
+            .map(|i| {
+                let mut v = node.clone();
+                v.id = format!("s{i}");
+                v
+            })
+            .collect();
+        scene.edges = (1..n)
+            .map(|i| {
+                let mut e = edge.clone();
+                e.source.node = scene.nodes[i - 1].id.clone();
+                e.target.node = scene.nodes[i].id.clone();
+                e.id = format!("e{i}");
+                e
+            })
+            .collect();
+        scene.reindex();
+        assert_eq!(coffman_graham(&scene, 4), (0..n).collect::<Vec<_>>());
+        let mut back = edge;
+        back.source.node = scene.nodes[n - 1].id.clone();
+        back.target.node = scene.nodes[0].id.clone();
+        scene.edges.push(back);
+        assert_eq!(components(&scene), vec![(0..n).collect::<Vec<_>>()]);
+    }
+
+    #[test]
+    fn transitive_reduction_matches_independent_reachability_closure() {
+        let mut state = 0xb015_aacf_u32;
+        for trial in 0..120 {
+            let n = 3 + trial % 15;
+            let mut draw = |n| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as usize % n
+            };
+            let mut order: Vec<_> = (0..n).collect();
+            for i in (1..n).rev() {
+                order.swap(i, draw(i + 1));
+            }
+            let mut succ = vec![vec![]; n];
+            let mut pred = vec![vec![]; n];
+            let mut reach = vec![vec![false; n]; n];
+            for (j, &u) in order.iter().enumerate() {
+                for &v in &order[j + 1..] {
+                    if draw(4) <= trial % 4 {
+                        succ[u].push(v);
+                        pred[v].push(u);
+                        reach[u][v] = true;
+                    }
+                }
+            }
+            for k in 0..n {
+                for i in 0..n {
+                    for j in 0..n {
+                        reach[i][j] |= reach[i][k] && reach[k][j];
+                    }
+                }
+            }
+            stage1a::transitive_reduce_dag(&mut succ, &mut pred);
+            for (i, row) in reach.iter().enumerate() {
+                for (j, incoming) in pred.iter().enumerate() {
+                    let essential = row[j] && !(0..n).any(|k| row[k] && reach[k][j]);
+                    assert_eq!(succ[i].contains(&j), essential);
+                    assert_eq!(incoming.contains(&i), essential);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn component_port_estimates_use_their_own_class_headers() {
+        let estimate = |prefix: &str| {
+            let source = format!("{prefix}a [shape: class]\na.E -> b.W\nb -> c\nc -> a\n");
+            let mut scene = crate::model::lower(&crate::syntax::parse(&source));
+            scene.edges[0].source.constraint = PortConstraint::FixedPos {
+                side: Side::E,
+                offset_grid: 1.,
+            };
+            let mut bodies = vec![Rect::new(-400., 0., 112., 80.); scene.nodes.len()];
+            bodies[scene.index("a").unwrap()] = Rect::new(0., 0., 112., 120.);
+            bodies[scene.index("b").unwrap()] = Rect::new(240., 0., 112., 80.);
+            bodies[scene.index("c").unwrap()] = Rect::new(120., 190., 112., 80.);
+            optimize(
+                &scene,
+                &mut bodies,
+                &LayoutOptions {
+                    shape_budget: 8,
+                    ..Default::default()
+                },
+            )
+            .before
+        };
+        let expected = estimate("");
+        assert!(expected > 0.);
+        assert_eq!(expected, estimate("spare\n"));
+        assert_eq!(
+            expected,
+            estimate("spare [shape: class, stereotype: independent]\nother\n")
+        );
+    }
+
+    #[test]
+    fn weighted_ranks_match_enumeration_for_every_five_vertex_dag() {
+        // Every DAG has a topological order. Deliberately give the
+        // vertices different source and topological indices.
+        let mut source = String::from("v3\nv1\nv4\nv0\nv2\n");
+        for i in 0..5 {
+            for j in i + 1..5 {
+                source += &format!("v{i} -> v{j}: go\n");
+            }
+        }
+        let scene = crate::model::lower(&crate::syntax::parse(&source));
+        let mut fas = stage1a::FasResult {
+            topo_pos: vec![3, 1, 4, 0, 2],
+            dag_edges: vec![],
+            scc_id: (0..5).collect(),
+        };
+        assert_eq!(scene.edges.len(), 10);
+        // No optimum needs an empty intermediate rank. Compressing such
+        // a gap never increases any edge length.
+        let assignments: Vec<[i32; 5]> = (0..5_i32.pow(5))
+            .map(|mut code| {
+                std::array::from_fn(|_| {
+                    let rank = code % 5;
+                    code /= 5;
+                    rank
+                })
+            })
+            .collect();
+        for mask in 0..1024 {
+            fas.dag_edges.clear();
+            for (i, e) in scene.edges.iter().enumerate() {
+                if mask & (1 << i) == 0 {
+                    continue;
+                }
+                let a = scene.index(&e.source.node).unwrap();
+                let b = scene.index(&e.target.node).unwrap();
+                fas.dag_edges.push((a, b, i, i % 3 == 0));
+                if i % 4 == 1 {
+                    fas.dag_edges.push((a, b, i, false));
+                }
+            }
+            let cost = |r: &[i32]| {
+                let mut sum = 0;
+                for &(a, b, _, rev) in &fas.dag_edges {
+                    if r[b] <= r[a] {
+                        return None;
+                    }
+                    sum += (r[b] - r[a]) * if rev { 1 } else { 2 };
+                }
+                Some(sum)
+            };
+            let expected = assignments.iter().filter_map(|r| cost(r)).min().unwrap();
+            let ranks = stage1a::gansner_ranks(&scene, 5, &fas);
+            assert_eq!(cost(&ranks), Some(expected), "mask {mask} ranks {ranks:?}");
+        }
     }
 
     #[test]
@@ -3790,13 +3975,16 @@ mod tests {
         let skip = s
             .edges
             .iter()
-            .find(|e| e.source.node == "a" && e.target.node == "d")
+            .position(|e| e.source.node == "a" && e.target.node == "d")
             .unwrap();
-        let guides = c[0]
+        let guides: Vec<_> = c[0]
             .edge_guides
-            .get(&skip.id)
-            .expect("expected edge_guides on skip");
+            .iter()
+            .filter(|g| g.edge == skip)
+            .map(|g| g.rank)
+            .collect();
         assert_eq!(guides.len(), 2);
+        assert_eq!(guides[1], guides[0] + 1);
     }
 
     #[test]

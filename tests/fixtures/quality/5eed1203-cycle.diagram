@@ -1,0 +1,28 @@
+n0: "Regional gateway 0" [shape: database]
+n1: "Event journal 1" [shape: database]
+n2: "Organization membership service 2" [shape: diamond]
+n3: "Regional gateway 3" [shape: queue]
+n4: "東京 API 4" [shape: database]
+n5: "Worker 5" [shape: cache]
+n6: "Worker 6" [shape: rect]
+n7: "Regional gateway 7" [shape: diamond]
+n8: "Event journal 8" [shape: queue]
+n9: "Worker 9" [shape: queue]
+n10: "Regional gateway 10" [shape: rect]
+n11: "Organization membership service 11" [shape: diamond]
+n0 -> n1:
+n1 -> n2: send
+n2 -> n3: read through
+n3 -> n4: ack
+n4 -> n5: ack
+n5 -> n6: ack
+n6 -> n7: send
+n7 -> n8: ack
+n8 -> n9:
+n9 -> n10: send
+n10 -> n11: send
+n11 -> n0: validate organization access
+n4 -> n11: retry
+n11 -> n10: validate organization access
+n3 -> n1:
+n1 -> n11: ack

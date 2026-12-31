@@ -1,0 +1,33 @@
+strata [clients, gateway, jobs, storage]
+app0: "Accounts" [shape: rect, stratum: clients]
+app1: "Customer portal" [shape: queue, stratum: clients]
+app2: "Control panel" [shape: rect, stratum: clients]
+region0: "West cluster" [stratum: gateway] {
+  auth: "Authorization"
+  api: "Public API"
+  auth -> api: verify
+  journal: "Access log" [shape: database]
+  api -> journal: record
+}
+b0: "West inbox" [stratum: jobs, shape: queue]
+w0: "West worker" [stratum: jobs]
+b0 -> w0: "fetch"
+region0.api -> b0: "lookup account"
+region1: "East cluster" [stratum: gateway] {
+  auth: "Authorization"
+  api: "Public API"
+  auth -> api: verify
+  journal: "Access log" [shape: database]
+  api -> journal: record
+}
+b1: "East inbox" [stratum: jobs, shape: queue]
+w1: "East worker" [stratum: jobs]
+b1 -> w1: "consume"
+region1.api -> b1: "create subscription"
+app0 -> region0.auth: "request token"
+app1 -> region1.auth: "request token"
+app2 -> region0.auth: "request token"
+table0: "Orders" [stratum: storage, shape: database]
+w0 -> table0: "save"
+table1: "Payments" [stratum: storage, shape: database]
+w1 -> table1: "save"

@@ -1,0 +1,6 @@
+entity { id: "a" ek_platform {} }
+entity { id: "b" ek_network_node {} }
+entity { id: "c" ek_antenna {} }
+relationship { kind: RK_CONTAINS a: "a" z: "b" }
+relationship { kind: RK_CONTAINS a: "b" z: "a" }
+relationship { kind: RK_SIGNAL_TRANSITS a: "b" z: "c" }

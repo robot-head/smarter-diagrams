@@ -139,6 +139,116 @@ fn cli_edit_subcommand_and_output_flag_preserve_valid_diagram() {
 }
 
 #[test]
+fn step_exports_use_selected_variant_and_keep_long_summaries_in_frame() {
+    let word = "W".repeat(70);
+    let source = format!(
+        "a\nmiddle: {word}\nb\na -> middle -> b\n@layout(vertical) {{\n a @pin(grid: 0,0)\n middle @pin(grid:0,8)\n b @pin(grid:0,16)\n}}\nstep first {{ include a,b }}\nstep last {{ include * }}\n"
+    );
+    let export = |step, format| {
+        let result = run_cli(
+            &[
+                "-",
+                "--variant",
+                "vertical",
+                "--step",
+                step,
+                "--format",
+                format,
+            ],
+            Some(&source),
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let first = export("first", "svg");
+    let last = export("last", "svg");
+    let bounds = |svg: &str| {
+        svg.split("viewBox=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .map(|s| s.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bounds(&first), bounds(&last));
+    let layout: smarter_diagrams::Layout = serde_json::from_str(&export("first", "json")).unwrap();
+    assert_eq!(layout.nodes["b"].y, 256.);
+    let label = &layout.labels[0];
+    assert!(label.text.contains(&word));
+    let frame = bounds(&first);
+    assert!(label.bounds.left() >= frame[0] && label.bounds.right() <= frame[0] + frame[2]);
+    assert!(first.contains(&word));
+}
+
+#[test]
+fn step_json_keeps_visible_boxes_and_routes_contracted_paths_around_obstacles() {
+    let source = "a @pin(grid: 0, 0)\nx @pin(grid: 14, 0)\nb @pin(grid: 28, 0)\nhidden @pin(grid: 14, 10)\na -> hidden -> b\nstep reveal { include a,b,x }\n";
+    let out = run_cli(&["-", "--step", "reveal", "--format", "json"], Some(source));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let l: smarter_diagrams::Layout = serde_json::from_slice(&out.stdout).unwrap();
+    let d = smarter_diagrams::compile(source).unwrap();
+    let scene = smarter_diagrams::views::project(&d.scene, "reveal").unwrap();
+    assert_eq!(l.nodes.len(), 3);
+    assert_eq!(l.routes.len(), 1);
+    assert_eq!(l.nodes["x"], d.layout.nodes["x"]);
+    assert!(
+        l.routes["summary:a->b"]
+            .points
+            .iter()
+            .any(|p| p.y.abs() > 24.)
+    );
+    smarter_diagrams::layout::validate(&scene, &l, &Default::default()).unwrap();
+    assert!(
+        !run_cli(
+            &["-", "--step", "missing", "--format", "check"],
+            Some(source)
+        )
+        .status
+        .success()
+    );
+}
+
+#[cfg(feature = "export")]
+#[test]
+fn flow_animations_export_exactly_one_frame_per_edge() {
+    let source = "a -> b: first\nb -> c: second\nflow request { a -> b -> c }\n";
+    for format in ["apng", "gif"] {
+        let out = run_cli(
+            &["-", "--format", format, "--theme", "catppuccin-mocha"],
+            Some(source),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if format == "apng" {
+            assert_eq!(out.stdout.windows(4).filter(|s| *s == b"fcTL").count(), 2);
+        } else {
+            assert!(out.stdout.starts_with(b"GIF89a"));
+            assert_eq!(
+                out.stdout
+                    .windows(3)
+                    .filter(|s| *s == [0x21, 0xf9, 4])
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
+#[test]
 fn cli_rejects_invalid_arguments_and_malformed_inputs() {
     let unknown_flag = run_cli(&["--does-not-exist"], None);
     assert!(!unknown_flag.status.success());

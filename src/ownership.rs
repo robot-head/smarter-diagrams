@@ -1,6 +1,7 @@
 //! Fresh placement treats ownership and independent components as whole units.
+use crate::collections::{CollectTree, StableSort};
 use crate::{layout::*, model::*};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Return container node indices sorted by descending ownership depth
 /// (children strictly before parents regardless of declaration order),
@@ -23,23 +24,84 @@ pub(crate) fn containers_postorder(scene: &SceneGraph) -> Vec<usize> {
         *d_slot = d;
     }
     let mut containers: Vec<usize> = (0..n).filter(|&i| scene.nodes[i].container).collect();
-    containers.sort_by_key(|&i| (std::cmp::Reverse(depth[i]), i));
+    containers.stable_sort_by_key(|&i| (std::cmp::Reverse(depth[i]), i));
     containers
 }
 
-fn owner_subtree_set(scene: &SceneGraph, owner_id: &str) -> std::collections::HashSet<usize> {
-    let mut set = std::collections::HashSet::new();
-    for (idx, node) in scene.nodes.iter().enumerate() {
-        let mut cur = node.parent.as_deref();
-        while let Some(pid) = cur {
-            if pid == owner_id {
-                set.insert(idx);
-                break;
-            }
-            cur = scene.node(pid).and_then(|p| p.parent.as_deref());
+/// One preorder slice per subtree. Keep links only at their two endpoints,
+/// so the index stays linear even with deeply nested scopes. The extra
+/// slot at scene.nodes.len() is the implicit root.
+#[derive(Default, Clone)]
+struct Scope {
+    children: Vec<usize>,
+    incident: Vec<usize>,
+    span: std::ops::Range<usize>,
+}
+
+struct ScopeIndex {
+    data: Vec<Scope>,
+    order: Vec<usize>,
+}
+
+impl ScopeIndex {
+    fn new(scene: &SceneGraph) -> Self {
+        let root = scene.nodes.len();
+        let mut data = vec![Scope::default(); root + 1];
+        for (i, n) in scene.nodes.iter().enumerate() {
+            let parent = n.parent.as_deref().and_then(|id| scene.index(id));
+            data[parent.unwrap_or(root)].children.push(i);
         }
+        for (i, edge) in scene.edges.iter().enumerate() {
+            for name in [&edge.source.node, &edge.target.node] {
+                if let Some(j) = scene.index(name) {
+                    let edges = &mut data[j].incident;
+                    if edges.last() != Some(&i) {
+                        edges.push(i);
+                    }
+                }
+            }
+        }
+        let mut order = Vec::with_capacity(root);
+        let mut stack = vec![(root, false)];
+        while let Some((i, leaving)) = stack.pop() {
+            if leaving {
+                data[i].span.end = order.len();
+            } else {
+                data[i].span.start = order.len();
+                if i != root {
+                    order.push(i);
+                }
+                stack.push((i, true));
+                stack.extend(data[i].children.iter().rev().map(|&j| (j, false)));
+            }
+        }
+        Self { data, order }
     }
-    set
+
+    fn subtree(&self, i: usize) -> &[usize] {
+        &self.order[self.data[i].span.clone()]
+    }
+
+    fn edges(&self, scene: &SceneGraph, owner: Option<usize>) -> Vec<usize> {
+        let Some(i) = owner else {
+            return (0..scene.edges.len()).collect();
+        };
+        self.incident(&[i])
+    }
+
+    fn incident(&self, roots: &[usize]) -> Vec<usize> {
+        let mut edges = Vec::new();
+        for &root in roots {
+            for &j in self.subtree(root) {
+                edges.extend_from_slice(&self.data[j].incident);
+            }
+        }
+        // Preserve scene order and parallel links. Only a repeated index
+        // (both endpoints in this subtree) is a duplicate.
+        edges.stable_sort_by(Ord::cmp);
+        edges.dedup();
+        edges
+    }
 }
 
 fn has_node_annotation(scene: &SceneGraph, idx: usize, o: &LayoutOptions, names: &[&str]) -> bool {
@@ -49,26 +111,25 @@ fn has_node_annotation(scene: &SceneGraph, idx: usize, o: &LayoutOptions, names:
         .any(|a| names.iter().any(|k| a.name == *k))
 }
 
-fn should_skip_owner_pack(scene: &SceneGraph, owner_idx: Option<usize>, o: &LayoutOptions) -> bool {
-    let owner_id = owner_idx.map(|i| scene.nodes[i].id.as_str());
+fn should_skip_owner_pack(
+    scene: &SceneGraph,
+    index: &ScopeIndex,
+    owner_idx: Option<usize>,
+    o: &LayoutOptions,
+) -> bool {
+    let owner = &index.data[owner_idx.unwrap_or(scene.nodes.len())];
     if let Some(oi) = owner_idx
         && has_node_annotation(scene, oi, o, &["lock"])
     {
         return true;
     }
-    let direct_children: Vec<usize> = scene
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.parent.as_deref() == owner_id)
-        .map(|(i, _)| i)
-        .collect();
+    let direct_children = &owner.children;
     if direct_children.is_empty() {
         return true;
     }
     let mut pinned_direct = 0usize;
     let mut has_relative_pin = false;
-    for &ci in &direct_children {
+    for &ci in direct_children {
         let cn = &scene.nodes[ci];
         let anns = effective_annotations(scene, &cn.id, &cn.annotations, o.variant.as_deref());
         for a in anns {
@@ -139,22 +200,18 @@ fn should_skip_owner_pack(scene: &SceneGraph, owner_idx: Option<usize>, o: &Layo
             }
         }
     }
-    let direct_set: BTreeSet<usize> = direct_children.iter().copied().collect();
-    let subtree = owner_id
-        .map(|id| owner_subtree_set(scene, id))
-        .unwrap_or_else(|| (0..scene.nodes.len()).collect());
     for rel in &scene.relations {
         let mut in_sub = 0usize;
         let mut out_sub = 0usize;
         let mut in_direct = 0usize;
         for mid in &rel.members {
             if let Some(mi) = scene.index(mid) {
-                if subtree.contains(&mi) {
+                if Some(mi) != owner_idx && owner.span.contains(&index.data[mi].span.start) {
                     in_sub += 1;
                 } else {
                     out_sub += 1;
                 }
-                if direct_set.contains(&mi) {
+                if direct_children.binary_search(&mi).is_ok() {
                     in_direct += 1;
                 }
             }
@@ -169,94 +226,52 @@ fn should_skip_owner_pack(scene: &SceneGraph, owner_idx: Option<usize>, o: &Layo
     false
 }
 
-#[derive(Default)]
+/// Each node is a unit in exactly one parent scope and one connected
+/// component of that scope. Reciprocal pairs are disjoint by construction.
+#[derive(Clone, Default)]
+struct UnitFlow {
+    rank: Option<usize>,
+    /// Sibling in a vertical feedback pair and the face toward that sibling.
+    feedback: Option<(usize, Side)>,
+    /// Position and length of a sequence of connected sibling containers.
+    column: Option<(usize, usize)>,
+    /// Sibling sharing a zone and whether this pipeline runs upwards.
+    zone_reverse: Option<(usize, bool)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Packing {
+    Normal,
+    /// Honor the initial sibling order and allow a second caption row.
+    Open,
+    /// Try the other direction for disconnected, unconstrained pipelines.
+    Reverse,
+}
+
 struct MacroFlow {
-    /// For each node index (by scope unit), its parent-scoped DAG rank.
-    scope_rank: BTreeMap<usize, usize>,
-    /// Pairs of sibling container indices arranged vertically by reciprocal feedback.
-    reciprocal_vertical: BTreeSet<(usize, usize)>,
+    packing: Packing,
+    units: Vec<UnitFlow>,
     /// Overhead leaf bridge node index in 3-root (Container <-> Leaf <-> Container) arch.
     bridge_leaf: Option<usize>,
 }
 
-fn compute_macro_flow(scene: &SceneGraph, owners: &[usize]) -> MacroFlow {
-    let mut flow = MacroFlow::default();
-    let mut scopes: Vec<Option<usize>> = Vec::new();
-    scopes.push(None);
-    for &oi in owners {
-        scopes.push(Some(oi));
-    }
-    for scope_owner in scopes {
-        let parent_id = scope_owner.map(|oi| scene.nodes[oi].id.as_str());
-        let units: Vec<usize> = scene
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.parent.as_deref() == parent_id)
-            .map(|(i, _)| i)
-            .collect();
+fn compute_macro_flow(scene: &SceneGraph, index: &ScopeIndex, owners: &[usize]) -> MacroFlow {
+    let mut flow = MacroFlow {
+        packing: Packing::Normal,
+        units: vec![UnitFlow::default(); scene.nodes.len()],
+        bridge_leaf: None,
+    };
+    for scope_owner in std::iter::once(None).chain(owners.iter().copied().map(Some)) {
+        let units = &index.data[scope_owner.unwrap_or(scene.nodes.len())].children;
         if units.len() < 2 {
             continue;
         }
-        let g = project(scene, &units);
-        let parts = components(&g);
-        for part in parts {
-            let ids: BTreeSet<&str> = part.iter().map(|&i| g.nodes[i].id.as_str()).collect();
-            let mut local = SceneGraph {
-                nodes: part.iter().map(|&i| g.nodes[i].clone()).collect(),
-                edges: g
-                    .edges
-                    .iter()
-                    .filter(|e| {
-                        ids.contains(e.source.node.as_str()) && ids.contains(e.target.node.as_str())
-                    })
-                    .cloned()
-                    .collect(),
-                ..Default::default()
-            };
-            local.node_index.clear();
-            let sccs = crate::topology::components(&local);
-            let mut scc_of = vec![0; local.nodes.len()];
-            for (sid, members) in sccs.iter().enumerate() {
-                for &m in members {
-                    scc_of[m] = sid;
-                }
-            }
-            let mut dag_in = vec![0i32; part.len()];
-            let mut local_out = vec![0i32; part.len()];
-            let mut local_in = vec![0i32; part.len()];
-            for e in &local.edges {
-                let (Some(u), Some(v)) = (local.index(&e.source.node), local.index(&e.target.node))
-                else {
-                    continue;
-                };
-                if u != v {
-                    local_out[u] += 1;
-                    local_in[v] += 1;
-                    if scc_of[u] != scc_of[v] {
-                        dag_in[v] += 1;
-                    }
-                }
-            }
-            let prio = |idx: usize| {
-                (
-                    dag_in[idx] > 0,
-                    local_out[idx] - local_in[idx],
-                    std::cmp::Reverse(idx),
-                )
-            };
-            let mut dag = local.clone();
-            dag.edges.retain(|e| {
-                let (Some(u), Some(v)) = (local.index(&e.source.node), local.index(&e.target.node))
-                else {
-                    return false;
-                };
-                let sid = scc_of[u];
-                !(sid == scc_of[v] && sccs[sid].len() > 1 && prio(v) > prio(u))
-            });
+        let g = project(scene, units, &index.edges(scene, scope_owner));
+        for (part, local) in split_projection(g) {
+            let dag = ranking_graph(&local, &[], false);
             let ranks = crate::topology::coffman_graham(&dag, part.len().max(2));
             for (li, &ui) in part.iter().enumerate() {
-                flow.scope_rank.insert(units[ui], ranks[li]);
+                flow.units[units[ui]].rank = Some(ranks[li]);
             }
             let part_owners: Vec<usize> = part
                 .iter()
@@ -264,6 +279,21 @@ fn compute_macro_flow(scene: &SceneGraph, owners: &[usize]) -> MacroFlow {
                 .filter(|(_, u)| scene.nodes[units[**u]].container)
                 .map(|(at, _)| at)
                 .collect();
+            if part_owners.len() >= 3 {
+                let mut columns = part_owners.clone();
+                columns.stable_sort_by_key(|&i| ranks[i]);
+                if columns.windows(2).all(|pair| {
+                    ranks[pair[0]] < ranks[pair[1]]
+                        && local.edges.iter().any(|e| {
+                            e.source.node == local.nodes[pair[0]].id
+                                && e.target.node == local.nodes[pair[1]].id
+                        })
+                }) {
+                    for (col, &i) in columns.iter().enumerate() {
+                        flow.units[units[part[i]]].column = Some((col, columns.len()));
+                    }
+                }
+            }
             if part_owners.len() == 2 {
                 let (a, b) = (part_owners[0], part_owners[1]);
                 let fwd = local.edges.iter().any(|e| {
@@ -282,8 +312,9 @@ fn compute_macro_flow(scene: &SceneGraph, owners: &[usize]) -> MacroFlow {
                                 .all(|e| e.target.node != local.nodes[i].id)
                         });
                 if fwd && rev && prefixes_clean {
-                    flow.reciprocal_vertical
-                        .insert((units[part[a]], units[part[b]]));
+                    let (top, bottom) = (units[part[a]], units[part[b]]);
+                    flow.units[top].feedback = Some((bottom, Side::S));
+                    flow.units[bottom].feedback = Some((top, Side::N));
                 }
             }
         }
@@ -307,6 +338,99 @@ fn compute_macro_flow(scene: &SceneGraph, owners: &[usize]) -> MacroFlow {
     flow
 }
 
+// Parallel pipelines sometimes reach a shared resource through endpoints
+// outside its zone. In a pair of horizontal rows those endpoints end up
+// between zone members, so no convex contour can exclude them. Face the
+// member ends toward each other and keep the shared resource to one side.
+fn face_zone_members(
+    scene: &SceneGraph,
+    index: &ScopeIndex,
+    flow: &mut MacroFlow,
+    o: &LayoutOptions,
+) {
+    if !o.explore_candidates || !scene.relations.is_empty() {
+        return;
+    }
+    for zone in &scene.zones {
+        let members: BTreeSet<_> = zone
+            .members
+            .iter()
+            .filter_map(|id| scene.index(id))
+            .collect_tree();
+        for &hub in &members {
+            let incident = &index.data[hub].incident;
+            if incident.len() < 2 {
+                continue;
+            }
+            for incoming in [true, false] {
+                let mut peers = BTreeSet::new();
+                for &ei in incident {
+                    let e = &scene.edges[ei];
+                    let (external, end) = if incoming {
+                        (&e.target, &e.source)
+                    } else {
+                        (&e.source, &e.target)
+                    };
+                    if external.node != scene.nodes[hub].id
+                        || end.constraint != PortConstraint::Free
+                    {
+                        continue;
+                    }
+                    let Some(peer) = scene.index(&end.node) else {
+                        continue;
+                    };
+                    let Some(parent) = scene.nodes[peer]
+                        .parent
+                        .as_deref()
+                        .and_then(|id| scene.index(id))
+                    else {
+                        continue;
+                    };
+                    let children = &index.data[parent].children;
+                    if children.len() > 1
+                        && !members.contains(&peer)
+                        && !members.contains(&parent)
+                        && !index.data[parent]
+                            .span
+                            .contains(&index.data[hub].span.start)
+                        && flow.units[peer].rank
+                            == Some(if incoming { children.len() - 1 } else { 0 })
+                        && children.iter().any(|&i| {
+                            members.contains(&i)
+                                && flow.units[i].rank
+                                    == Some(if incoming { 0 } else { children.len() - 1 })
+                        })
+                    {
+                        peers.insert(parent);
+                    }
+                }
+                if peers.len() != 2 {
+                    continue;
+                }
+                let (upper, lower) = (*peers.first().unwrap(), *peers.last().unwrap());
+                if scene.nodes[upper].parent != scene.nodes[lower].parent
+                    || flow.units[upper].rank.is_none()
+                    || flow.units[upper].rank != flow.units[lower].rank
+                    || peers.iter().any(|&i| {
+                        flow.units[i].zone_reverse.is_some()
+                            || index.data[i].children.iter().any(|&j| {
+                                scene.nodes[j].container || !scene.nodes[j].ports.is_empty()
+                            })
+                            || subtree_has_pin_or_lock(scene, index, i, o)
+                            || has_node_annotation(scene, i, o, &["flow", "direction"])
+                            || scene.nodes[i].attrs.contains_key("flow")
+                            || scene.nodes[i].attrs.contains_key("direction")
+                    })
+                {
+                    continue;
+                }
+                flow.units[upper].zone_reverse = Some((lower, incoming));
+                flow.units[lower].zone_reverse = Some((upper, !incoming));
+            }
+        }
+    }
+}
+
 fn pinned_grid_pos(scene: &SceneGraph, idx: usize, o: &LayoutOptions) -> Option<(f64, f64)> {
     for ann in effective_annotations(
         scene,
@@ -316,63 +440,74 @@ fn pinned_grid_pos(scene: &SceneGraph, idx: usize, o: &LayoutOptions) -> Option<
     ) {
         if ann.name == "pin"
             && let Some(gv) = ann.attrs.get("grid")
+            && let Some((gx, gy)) = crate::model::grid_pair(&gv.text)
         {
-            let mut nums = gv
-                .text
-                .split(',')
-                .filter_map(|s| s.trim().parse::<f64>().ok());
-            if let (Some(gx), Some(gy)) = (nums.next(), nums.next()) {
-                return Some((gx * o.grid, gy * o.grid));
-            }
+            return Some((gx * o.grid, gy * o.grid));
         }
     }
     None
 }
 
-fn subtree_has_pin_or_lock(scene: &SceneGraph, owner_idx: usize, o: &LayoutOptions) -> bool {
-    if has_node_annotation(scene, owner_idx, o, &["pin", "lock"]) {
-        return true;
-    }
-    if !scene.nodes[owner_idx].container {
-        return false;
-    }
-    let subtree = owner_subtree_set(scene, &scene.nodes[owner_idx].id);
-    subtree
-        .into_iter()
-        .any(|d| has_node_annotation(scene, d, o, &["pin", "lock"]))
+fn subtree_has_pin_or_lock(
+    scene: &SceneGraph,
+    index: &ScopeIndex,
+    owner_idx: usize,
+    o: &LayoutOptions,
+) -> bool {
+    index
+        .subtree(owner_idx)
+        .iter()
+        .any(|&d| has_node_annotation(scene, d, o, &["pin", "lock"]))
 }
 
-fn translate_subtree(scene: &SceneGraph, rects: &mut [Rect], root_idx: usize, dx: f64, dy: f64) {
-    if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
+fn translate_subtree(index: &ScopeIndex, rects: &mut [Rect], root_idx: usize, dx: f64, dy: f64) {
+    move_subtree(index, rects, root_idx, dx, dy, false);
+}
+
+fn move_subtree(
+    index: &ScopeIndex,
+    rects: &mut [Rect],
+    root_idx: usize,
+    dx: f64,
+    dy: f64,
+    reverse: bool,
+) {
+    if !reverse && dx.abs() < 1e-6 && dy.abs() < 1e-6 {
         return;
     }
-    let rid = &scene.nodes[root_idx].id;
-    for (j, r) in rects.iter_mut().enumerate() {
-        if j == root_idx || ancestors(scene, &scene.nodes[j].id).contains(rid) {
-            r.x += dx;
-            r.y += dy;
+    let center_x = rects[root_idx].x;
+    for &i in index.subtree(root_idx) {
+        let r = &mut rects[i];
+        if reverse && i != root_idx {
+            r.x = 2. * center_x - r.x;
         }
+        r.x += dx;
+        r.y += dy;
     }
 }
 
-pub(crate) fn pack(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOptions, spacing: f64) {
+pub(crate) fn pack(
+    scene: &SceneGraph,
+    rects: &mut [Rect],
+    o: &LayoutOptions,
+    spacing: f64,
+    packing: Packing,
+) {
     let owners = containers_postorder(scene);
-    let macro_flow = compute_macro_flow(scene, &owners);
+    let index = ScopeIndex::new(scene);
+    let mut macro_flow = compute_macro_flow(scene, &index, &owners);
+    macro_flow.packing = packing;
+    face_zone_members(scene, &index, &mut macro_flow, o);
     for &owner in &owners {
-        let id = &scene.nodes[owner].id;
-        let children: Vec<_> = scene
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.parent.as_ref() == Some(id))
-            .map(|(i, _)| i)
-            .collect();
+        let children = &index.data[owner].children;
         if children.is_empty() {
+            macro_flow.units[owner].column = None;
             continue;
         }
-        if should_skip_owner_pack(scene, Some(owner), o) {
+        if should_skip_owner_pack(scene, &index, Some(owner), o) {
+            macro_flow.units[owner].column = None;
             if !has_node_annotation(scene, owner, o, &["lock", "pin"]) {
-                for &c in &children {
+                for &c in children {
                     if let Some((px, py)) = pinned_grid_pos(scene, c, o) {
                         rects[c].x = px;
                         rects[c].y = py;
@@ -395,15 +530,16 @@ pub(crate) fn pack(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOptions, sp
         }
         let owner_pinned = has_node_annotation(scene, owner, o, &["pin"]);
         let orig_owner_center = (rects[owner].x, rects[owner].y);
-        group(
-            scene,
-            rects,
-            o,
-            &children,
-            Some(owner),
-            &macro_flow,
-            spacing,
-        );
+        group(scene, rects, o, &index, Some(owner), &macro_flow, spacing);
+        // Parent scopes are processed after their children. Retain the
+        // column hint only if this scope actually formed one free column.
+        if children.len() < 2
+            || children.iter().any(|&i| {
+                !scene.nodes[i].ports.is_empty() || (rects[i].x - rects[children[0]].x).abs() > 1e-5
+            })
+        {
+            macro_flow.units[owner].column = None;
+        }
         let bounds = children
             .iter()
             .map(|&i| with_top_extra(&scene.nodes[i], rects[i]))
@@ -419,203 +555,356 @@ pub(crate) fn pack(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOptions, sp
         if owner_pinned {
             let dx = orig_owner_center.0 - rects[owner].x;
             let dy = orig_owner_center.1 - rects[owner].y;
-            translate_subtree(scene, rects, owner, dx, dy);
+            translate_subtree(&index, rects, owner, dx, dy);
         }
     }
-    let roots: Vec<_> = scene
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.parent.is_none())
-        .map(|(i, _)| i)
-        .collect();
-    if roots.len() >= 2 && !should_skip_owner_pack(scene, None, o) {
-        let projected = project(scene, &roots);
-        if !owners.is_empty() || components(&projected).len() > 1 {
-            group(scene, rects, o, &roots, None, &macro_flow, spacing);
+    let roots = &index.data[scene.nodes.len()].children;
+    if roots.len() >= 2 && !should_skip_owner_pack(scene, &index, None, o) {
+        let projected = project(scene, roots, &index.edges(scene, None));
+        if !owners.is_empty() || crate::topology::weak_components(&projected).len() > 1 {
+            group(scene, rects, o, &index, None, &macro_flow, spacing);
         }
-    }
-    if !owners.is_empty() {
-        align_container_columns(scene, rects, o);
+        if !owners.is_empty() {
+            align_container_columns(scene, rects, o, &index, &macro_flow);
+            fold_row(scene, rects, o, &index, roots.clone(), &projected, spacing);
+        }
+    } else if !owners.is_empty() {
+        align_container_columns(scene, rects, o, &index, &macro_flow);
     }
 }
-fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOptions) {
+
+/// Keep whole scopes and their internal baselines intact when a single row
+/// of connected components becomes too wide to read. Only fold a directed
+/// path in its natural order, optionally closed by a single return edge.
+fn fold_row(
+    scene: &SceneGraph,
+    rects: &mut [Rect],
+    o: &LayoutOptions,
+    index: &ScopeIndex,
+    mut roots: Vec<usize>,
+    graph: &SceneGraph,
+    spacing: f64,
+) {
+    let n = roots.len();
+    if n < 5
+        || !o.explore_candidates
+        || o.max_layer_width != 0
+        || o.shape_budget == 0
+        || !scene.relations.is_empty()
+        || !(n - 1..=n).contains(&graph.edges.len())
+        || scene.edges.iter().any(|e| {
+            !matches!(e.source.constraint, PortConstraint::Free)
+                || !matches!(e.target.constraint, PortConstraint::Free)
+        })
+        || scene
+            .nodes
+            .iter()
+            .enumerate()
+            .any(|(i, v)| !v.ports.is_empty() || has_node_annotation(scene, i, o, &["pin", "lock"]))
+    {
+        return;
+    }
+    roots.stable_sort_by(|&a, &b| rects[a].x.total_cmp(&rects[b].x));
+    let mut successor = vec![None; n];
+    for e in &graph.edges {
+        let i = graph.node_index[&e.source.node];
+        if successor[i].replace(e.target.node.as_str()).is_some() {
+            return;
+        }
+    }
+    let closed = graph.edges.len() == n;
+    for (j, &r) in roots.iter().enumerate() {
+        let next = roots.get(j + 1).or_else(|| closed.then_some(&roots[0]));
+        if successor[graph.node_index[&scene.nodes[r].id]]
+            != next.map(|&k| scene.nodes[k].id.as_str())
+        {
+            return;
+        }
+    }
+    let bounds = roots
+        .iter()
+        .map(|&i| with_top_extra(&scene.nodes[i], rects[i]))
+        .reduce(Rect::union)
+        .unwrap();
+    if bounds.w < 2. * o.target_aspect_ratio * bounds.h {
+        return;
+    }
+    let mut dx = 0_f64;
+    for w in roots.windows(2) {
+        let (a, b) = (rects[w[0]], rects[w[1]]);
+        if a.right() >= b.left() {
+            return;
+        }
+        dx = dx.max(b.x - a.x);
+    }
+    // A small bridge between successive owners can sit halfway through
+    // each turn, leaving a clear lane on the outside of the row.
+    let stride = if closed == n.is_multiple_of(2)
+        && roots
+            .iter()
+            .enumerate()
+            .all(|(j, &i)| scene.nodes[i].container == j.is_multiple_of(2))
+    {
+        2
+    } else {
+        1
+    };
+    let blocks = n.div_ceil(stride);
+    let dy = bounds.h + (4. * o.stub + 2. * o.margin) * spacing;
+    let mut best = bounds.w / o.target_aspect_ratio;
+    let mut rows = 1;
+    for count in 2..=blocks.min(o.shape_budget) {
+        if closed && count % 2 != 0 {
+            continue;
+        }
+        let width = (blocks.div_ceil(count) * stride
+            + usize::from(stride == 2 && closed && count > 2)) as f64
+            * dx;
+        let score = (width / o.target_aspect_ratio).max(count as f64 * dy);
+        if score < best {
+            best = score;
+            rows = count;
+        }
+    }
+    if rows == 1 {
+        return;
+    }
+    // Preserve the measured runs, including each caption. In each
+    // column, only the longest run across that gap sets the pitch.
+    let outer = (blocks.div_ceil(rows) - 1) * stride;
+    let mut xs = vec![0_f64; outer + 1];
+    let mut shifts = Vec::with_capacity(rows);
+    let span = |row: usize| {
+        let first = (row * blocks).div_ceil(rows) * stride;
+        let last = (((row + 1) * blocks).div_ceil(rows) - 1) * stride;
+        let offset = (outer - (last - first)) / 2;
+        (first, last, offset)
+    };
+    let mut top = bounds.top();
+    for row in 0..rows {
+        let (first, last, offset) = span(row);
+        for j in first..last {
+            let right = offset
+                + if row % 2 == 0 {
+                    j - first + 1
+                } else {
+                    last - j
+                };
+            xs[right] = xs[right].max(rects[roots[j + 1]].x - rects[roots[j]].x);
+        }
+        let band = roots[first..=last]
+            .iter()
+            .map(|&i| with_top_extra(&scene.nodes[i], rects[i]))
+            .reduce(Rect::union)
+            .unwrap();
+        shifts.push(top - band.top());
+        top += band.h + (dy - bounds.h);
+    }
+    for i in 1..=outer {
+        xs[i] += xs[i - 1];
+    }
+    let x0 = rects[roots[0]].x;
+    for row in 0..rows {
+        let (first, last, offset) = span(row);
+        let reverse = row % 2 != 0;
+        for (j, &i) in roots[first..=last].iter().enumerate() {
+            let col = offset + if reverse { last - first - j } else { j };
+            // Reflect the child centers as a unit. Otherwise every
+            // reversed handoff must go around its own group twice.
+            move_subtree(
+                index,
+                rects,
+                i,
+                x0 + xs[col] - rects[i].x,
+                shifts[row],
+                reverse,
+            );
+        }
+        if stride == 2 && last + 1 < n {
+            let i = roots[last + 1];
+            let next = (row + 1) % rows;
+            let y = 0.5 * (shifts[row] + shifts[next]);
+            let x = if !reverse {
+                xs[outer] + dx
+            } else if next == 0 && rows > 2 {
+                -2. * dx
+            } else {
+                -dx
+            };
+            translate_subtree(index, rects, i, x0 + x - rects[i].x, y);
+        }
+    }
+}
+
+/// Group a dense set of node indices without allocating a tree (and in
+/// particular without cloning the parent name for each node). Stable
+/// ordering keeps both the prior key order and the authored order on ties.
+pub(crate) fn column_groups<K: Ord>(
+    mut ids: Vec<usize>,
+    key: impl Fn(usize) -> K,
+) -> Vec<Vec<usize>> {
+    ids.stable_sort_by_key(|&i| key(i));
+    ids.chunk_by(|&i, &j| key(i) == key(j))
+        .map(<[_]>::to_vec)
+        .collect()
+}
+
+/// Reorder independent siblings by the mean height of their incident
+/// endpoints. Keep the span of each column and alternate the direction
+/// so information propagates from both ends of the drawing.
+pub(crate) fn sweep_columns(
+    scene: &SceneGraph,
+    rects: &mut [Rect],
+    mut columns: Vec<Vec<usize>>,
+    min_gap: f64,
+    target: &dyn Fn(usize, &[Rect]) -> f64,
+) {
+    columns.retain(|c| c.len() >= 2);
+    if columns.is_empty() {
+        return;
+    }
+    // An internal edge fixes the order of the column. Check all disjoint
+    // columns together instead of rescanning the edges for each one.
+    let mut col = vec![usize::MAX; rects.len()];
+    for (k, members) in columns.iter().enumerate() {
+        for &i in members {
+            col[i] = k;
+        }
+    }
+    for e in &scene.edges {
+        let k = col[scene.index(&e.source.node).unwrap()];
+        if k != usize::MAX && k == col[scene.index(&e.target.node).unwrap()] {
+            columns[k].clear();
+        }
+    }
+    let mut current = Vec::new();
+    let mut keyed = Vec::new();
+    for _ in 0..4 {
+        for children in &columns {
+            if children.is_empty() {
+                continue;
+            }
+            current.clone_from(children);
+            current.stable_sort_by(|&a, &b| rects[a].y.total_cmp(&rects[b].y));
+            let mut top = f64::INFINITY;
+            let mut bottom = f64::NEG_INFINITY;
+            let mut body = 0.;
+            keyed.clear();
+            for &i in &current {
+                let node = &scene.nodes[i];
+                top = top.min(with_top_extra(node, rects[i]).top());
+                bottom = bottom.max(rects[i].bottom());
+                body += rects[i].h + top_extra(node);
+                keyed.push((target(i, rects), i));
+            }
+            let gap = ((bottom - top - body) / (children.len() - 1) as f64).max(min_gap);
+            keyed.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut cursor = top;
+            for &(_, i) in &keyed {
+                let extra = top_extra(&scene.nodes[i]);
+                rects[i].y = cursor + extra + rects[i].h * 0.5;
+                cursor += extra + rects[i].h + gap;
+            }
+        }
+        columns.reverse();
+    }
+}
+
+fn align_container_columns(
+    scene: &SceneGraph,
+    rects: &mut [Rect],
+    o: &LayoutOptions,
+    index: &ScopeIndex,
+    flow: &MacroFlow,
+) {
     let rel_nodes: BTreeSet<&str> = scene
         .relations
         .iter()
         .flat_map(|r| r.members.iter().map(String::as_str))
-        .collect();
-    let mut columns: Vec<Vec<usize>> = scene
+        .collect_tree();
+    let mut columns = Vec::new();
+    for (oi, owner) in scene.nodes.iter().enumerate() {
+        if !owner.container {
+            continue;
+        }
+        if has_node_annotation(scene, oi, o, &["lock", "pin"]) {
+            continue;
+        }
+        let children = &index.data[oi].children;
+        if children.len() < 2
+            || children.iter().any(|&i| {
+                scene.nodes[i].container
+                    || rel_nodes.contains(scene.nodes[i].id.as_str())
+                    || has_node_annotation(scene, i, o, &["lock", "pin"])
+            })
+        {
+            continue;
+        }
+        let r0 = rects[children[0]];
+        if children
+            .iter()
+            .any(|&i| rects[i].left() >= r0.right() || rects[i].right() <= r0.left())
+        {
+            if flow.packing != Packing::Open
+                && children.iter().all(|&i| scene.nodes[i].ports.is_empty())
+            {
+                columns.extend(column_groups(children.clone(), |i| {
+                    (rects[i].x * 4.).round() as i64
+                }));
+            }
+        } else {
+            columns.push(children.clone());
+        }
+    }
+    let roots = scene
         .nodes
         .iter()
         .enumerate()
-        .filter(|(_, n)| n.container)
-        .filter_map(|(oi, owner)| {
-            if has_node_annotation(scene, oi, o, &["lock", "pin"]) {
-                return None;
-            }
-            let children: Vec<usize> = scene
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.parent.as_ref() == Some(&owner.id))
-                .map(|(i, _)| i)
-                .collect();
-            if children.len() < 2
-                || children.iter().any(|&i| {
-                    scene.nodes[i].container
-                        || rel_nodes.contains(scene.nodes[i].id.as_str())
-                        || has_node_annotation(scene, i, o, &["lock", "pin"])
-                })
-            {
-                return None;
-            }
-            let r0 = rects[children[0]];
-            if children
-                .iter()
-                .any(|&i| rects[i].left() >= r0.right() || rects[i].right() <= r0.left())
-            {
-                return None;
-            }
-            let child_ids: BTreeSet<&str> = children
-                .iter()
-                .map(|&i| scene.nodes[i].id.as_str())
-                .collect();
-            if scene.edges.iter().any(|e| {
-                child_ids.contains(e.source.node.as_str())
-                    && child_ids.contains(e.target.node.as_str())
-            }) {
-                return None;
-            }
-            Some(children)
+        .filter_map(|(i, n)| {
+            (n.parent.is_none() && !n.container && !rel_nodes.contains(n.id.as_str())).then_some(i)
         })
         .collect();
-    let mut root_by_x: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
-    for (i, n) in scene.nodes.iter().enumerate() {
-        if n.parent.is_none() && !n.container && !rel_nodes.contains(n.id.as_str()) {
-            root_by_x
-                .entry((rects[i].x * 16.).round() as i64)
-                .or_default()
-                .push(i);
-        }
-    }
-    for group_col in root_by_x.into_values() {
-        if group_col.len() < 2 {
-            continue;
-        }
-        let ids: BTreeSet<&str> = group_col
-            .iter()
-            .map(|&i| scene.nodes[i].id.as_str())
-            .collect();
-        if !scene
-            .edges
-            .iter()
-            .any(|e| ids.contains(e.source.node.as_str()) && ids.contains(e.target.node.as_str()))
-        {
-            columns.push(group_col);
-        }
-    }
+    columns.extend(column_groups(roots, |i| (rects[i].x * 16.).round() as i64));
     let endpoint_y = |ep: &Endpoint, rects: &[Rect]| -> Option<f64> {
         let idx = scene.index(&ep.node)?;
-        let r = rects[idx];
-        if let Some(port_id) = &ep.port
-            && let Some(port) = scene.nodes[idx].ports.get(port_id)
-        {
-            match port.constraint {
-                PortConstraint::FixedRatio {
-                    side: Side::W | Side::E,
-                    ratio,
-                } => return Some(r.top() + ratio * r.h),
-                PortConstraint::FixedPos {
-                    side: Side::W | Side::E,
-                    offset_grid,
-                } => {
-                    return Some(
-                        r.top()
-                            + crate::layout::record_slot_offset(
-                                &scene.nodes[idx],
-                                offset_grid,
-                                o.grid,
-                            ),
-                    );
-                }
-                _ => {}
-            }
-        }
-        Some(r.y)
+        Some(crate::layout::peer_row(
+            &scene.nodes[idx],
+            rects[idx],
+            ep,
+            o.grid,
+        ))
     };
     let horiz_ep = |ep: &Endpoint| !matches!(ep.constraint.side(), Some(Side::N) | Some(Side::S));
-    for sweep in 0..4 {
-        let iter: Box<dyn Iterator<Item = &Vec<usize>>> = if sweep % 2 == 0 {
-            Box::new(columns.iter())
-        } else {
-            Box::new(columns.iter().rev())
-        };
-        for children in iter {
-            let mut current = children.clone();
-            current.sort_by(|&a, &b| rects[a].y.total_cmp(&rects[b].y));
-            let top = current
-                .iter()
-                .map(|&i| with_top_extra(&scene.nodes[i], rects[i]).top())
-                .fold(f64::INFINITY, f64::min);
-            let bottom = current
-                .iter()
-                .map(|&i| rects[i].bottom())
-                .fold(f64::NEG_INFINITY, f64::max);
-            let total_body: f64 = current
-                .iter()
-                .map(|&i| rects[i].h + top_extra(&scene.nodes[i]))
-                .sum();
-            let gap = if current.len() > 1 {
-                ((bottom - top - total_body) / (current.len() - 1) as f64).max(24.)
+    sweep_columns(scene, rects, columns, 24., &|i, rects| {
+        let id = &scene.nodes[i].id;
+        let (mut sum, mut count) = (0., 0.);
+        for &ei in &index.data[i].incident {
+            let e = &scene.edges[ei];
+            let ep = if &e.source.node == id {
+                &e.target
+            } else if &e.target.node == id {
+                &e.source
             } else {
-                0.
+                continue;
             };
-            let mut keyed: Vec<(f64, usize, usize)> = current
-                .iter()
-                .enumerate()
-                .map(|(slot, &i)| {
-                    let id = &scene.nodes[i].id;
-                    let mut ys = Vec::new();
-                    for e in &scene.edges {
-                        if &e.source.node == id {
-                            if let Some(y) = endpoint_y(&e.target, rects) {
-                                ys.push(y);
-                            }
-                        } else if &e.target.node == id
-                            && let Some(y) = endpoint_y(&e.source, rects)
-                        {
-                            ys.push(y);
-                        }
-                    }
-                    let bary = if ys.is_empty() {
-                        rects[i].y
-                    } else {
-                        ys.iter().sum::<f64>() / ys.len() as f64
-                    };
-                    (bary, slot, i)
-                })
-                .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let mut cursor = top;
-            for (_, _, i) in keyed {
-                let extra = top_extra(&scene.nodes[i]);
-                rects[i].y = cursor + extra + rects[i].h / 2.;
-                cursor += extra + rects[i].h + gap;
+            if let Some(y) = endpoint_y(ep, rects) {
+                sum += y;
+                count += 1.;
             }
         }
-    }
-    let flow_pairs: BTreeSet<(&str, &str)> = scene
+        if count > 0. { sum / count } else { rects[i].y }
+    });
+    let flow_pairs: BTreeSet<(usize, usize)> = scene
         .flows
         .iter()
         .flat_map(|f| {
-            f.steps.windows(2).map(|w| {
+            f.steps.windows(2).filter_map(|w| {
                 let a = w[0].split('#').next().unwrap_or(&w[0]);
                 let b = w[1].split('#').next().unwrap_or(&w[1]);
-                (a, b)
+                Some((scene.index(a)?, scene.index(b)?))
             })
         })
-        .collect();
+        .collect_tree();
     // Align single-node columns inside multi-column containers along declared flows, shared
     // zones, or external horizontal peers so primary spines stay straight without taller boxes.
     for _ in 0..2 {
@@ -623,13 +912,7 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
             if !owner.container {
                 continue;
             }
-            let children: Vec<usize> = scene
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.parent.as_ref() == Some(&owner.id))
-                .map(|(i, _)| i)
-                .collect();
+            let children = &index.data[owner_idx].children;
             if children.len() < 3
                 || children.iter().any(|&i| {
                     scene.nodes[i].container || rel_nodes.contains(scene.nodes[i].id.as_str())
@@ -637,13 +920,8 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
             {
                 continue;
             }
-            let mut cols: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
-            for &i in &children {
-                cols.entry((rects[i].x * 4.).round() as i64)
-                    .or_default()
-                    .push(i);
-            }
-            if cols.len() < 2 || !cols.values().any(|c| c.len() >= 2) {
+            let cols = column_groups(children.clone(), |i| (rects[i].x * 4.).round() as i64);
+            if cols.len() < 2 || !cols.iter().any(|c| c.len() >= 2) {
                 continue;
             }
             let min_top = children
@@ -657,35 +935,32 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
             let child_set: BTreeSet<&str> = children
                 .iter()
                 .map(|&i| scene.nodes[i].id.as_str())
-                .collect();
+                .collect_tree();
             let owner_rect = children
                 .iter()
                 .map(|&i| rects[i])
                 .reduce(Rect::union)
                 .unwrap_or_default();
-            for col in cols.into_values() {
+            'column: for col in cols {
                 if col.len() != 1 {
                     continue;
                 }
                 let u = col[0];
                 let uid = scene.nodes[u].id.as_str();
-                let mut internal_peer_counts: BTreeMap<&str, usize> = BTreeMap::new();
-                for e in &scene.edges {
-                    if e.source.node != e.target.node {
-                        if e.source.node == uid && child_set.contains(e.target.node.as_str()) {
-                            *internal_peer_counts
-                                .entry(e.target.node.as_str())
-                                .or_default() += 1;
-                        } else if e.target.node == uid && child_set.contains(e.source.node.as_str())
-                        {
-                            *internal_peer_counts
-                                .entry(e.source.node.as_str())
-                                .or_default() += 1;
-                        }
+                let mut internal = BTreeSet::new();
+                for &ei in &index.data[u].incident {
+                    let e = &scene.edges[ei];
+                    let peer = if e.source.node == uid {
+                        &e.target.node
+                    } else {
+                        &e.source.node
+                    };
+                    if peer != uid
+                        && child_set.contains(peer.as_str())
+                        && !internal.insert(peer.as_str())
+                    {
+                        continue 'column;
                     }
-                }
-                if internal_peer_counts.values().any(|&c| c >= 2) {
-                    continue;
                 }
                 let lo = min_top + top_extra(&scene.nodes[u]) + rects[u].h / 2.;
                 let hi = max_bot - rects[u].h / 2.;
@@ -702,7 +977,9 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
                     x_sep && y >= owner_rect.top() - 32. && y <= owner_rect.bottom() + 32.
                 };
                 let mut targets = Vec::new();
-                for e in &scene.edges {
+                let mut preferred = false;
+                for &ei in &index.data[u].incident {
+                    let e = &scene.edges[ei];
                     if e.source.node == uid && !child_set.contains(e.target.node.as_str()) {
                         if horiz_ep(&e.source)
                             && horiz_ep(&e.target)
@@ -721,33 +998,43 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
                         }
                     } else if e.source.node == uid
                         && child_set.contains(e.target.node.as_str())
-                        && flow_pairs.contains(&(uid, e.target.node.as_str()))
+                        && scene
+                            .index(&e.target.node)
+                            .is_some_and(|v| flow_pairs.contains(&(u, v)))
                         && let Some(y) = endpoint_y(&e.target, rects)
                     {
+                        preferred = true;
                         targets.push(y);
                     } else if e.target.node == uid
                         && child_set.contains(e.source.node.as_str())
-                        && flow_pairs.contains(&(e.source.node.as_str(), uid))
+                        && scene
+                            .index(&e.source.node)
+                            .is_some_and(|v| flow_pairs.contains(&(v, u)))
                         && let Some(y) = endpoint_y(&e.source, rects)
                     {
+                        preferred = true;
                         targets.push(y);
                     }
                 }
                 for z in &scene.zones {
                     if z.members.iter().any(|m| m == uid) {
-                        for &peer in &children {
+                        for &peer in children {
                             if peer != u && z.members.iter().any(|m| m == &scene.nodes[peer].id) {
+                                preferred = true;
                                 targets.push(rects[peer].y);
                             }
                         }
                     }
                 }
-                if !targets.is_empty() {
+                // Keep a fork centered between its local branches unless an
+                // explicit flow, a zone or a larger external fan takes priority.
+                if !targets.is_empty()
+                    && (preferred || internal.len() < 2 || targets.len() > internal.len())
+                {
                     let avg = targets.iter().sum::<f64>() / targets.len() as f64;
-                    rects[u].y = avg.clamp(lo, hi);
+                    rects[u].y = avg.clamp(lo, hi.max(lo));
                 }
             }
-            let _ = owner_idx;
         }
     }
     // Shift root containers vertically within a local window when doing so straightens
@@ -759,15 +1046,15 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
         .filter(|(_, n)| n.parent.is_none() && n.container && !rel_nodes.contains(n.id.as_str()))
         .map(|(i, _)| i)
         .collect();
-    roots.sort_by(|&a, &b| rects[a].x.total_cmp(&rects[b].x));
+    roots.stable_sort_by(|&a, &b| rects[a].x.total_cmp(&rects[b].x));
+    let root_of = |id: &str| -> Option<usize> {
+        let mut cur = scene.index(id)?;
+        while let Some(p) = scene.nodes[cur].parent.as_deref() {
+            cur = scene.index(p)?;
+        }
+        Some(cur)
+    };
     if roots.len() >= 2 {
-        let root_of = |id: &str| -> Option<usize> {
-            let mut cur = scene.index(id)?;
-            while let Some(p) = scene.nodes[cur].parent.as_deref() {
-                cur = scene.index(p)?;
-            }
-            Some(cur)
-        };
         for pass in 0..2 {
             let order: Vec<usize> = if pass % 2 == 0 {
                 roots.clone()
@@ -775,8 +1062,17 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
                 roots.iter().rev().copied().collect()
             };
             for r_idx in order {
+                // Keep consecutive columns on their shared baseline. Long
+                // feedback edges must pass around the intervening groups,
+                // even if their two endpoints happen to share a row.
+                if flow.units[r_idx].column.is_some() || flow.units[r_idx].zone_reverse.is_some() {
+                    continue;
+                }
                 let mut deltas = Vec::new();
-                for e in &scene.edges {
+                let mut pair = None;
+                let mut paired = false;
+                for ei in index.edges(scene, Some(r_idx)) {
+                    let e = &scene.edges[ei];
                     if !horiz_ep(&e.source) || !horiz_ep(&e.target) {
                         continue;
                     }
@@ -797,6 +1093,11 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
                     else {
                         continue;
                     };
+                    let peer = if ra == r_idx { rb } else { ra };
+                    if let Some((sibling, _)) = flow.units[peer].zone_reverse {
+                        paired = pair == Some(sibling);
+                        pair = Some(peer);
+                    }
                     if ra == r_idx {
                         deltas.push(yb - ya);
                     } else if rb == r_idx {
@@ -806,8 +1107,13 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
                 if deltas.is_empty() {
                     continue;
                 }
-                deltas.sort_by(f64::total_cmp);
-                let shift = deltas[deltas.len() / 2].clamp(-96., 96.);
+                deltas.stable_sort_by(f64::total_cmp);
+                let shift = if paired && deltas.len() == 2 {
+                    (deltas[0] + deltas[1]) / 2.
+                } else {
+                    deltas[deltas.len() / 2]
+                }
+                .clamp(-96., 96.);
                 if shift.abs() < 1. {
                     continue;
                 }
@@ -821,32 +1127,113 @@ fn align_container_columns(scene: &SceneGraph, rects: &mut [Rect], o: &LayoutOpt
                     other != r_idx && moved.inflate(24.).intersects(rects[other].inflate(24.))
                 });
                 if !collides {
-                    let rid = &scene.nodes[r_idx].id;
-                    for (j, r) in rects.iter_mut().enumerate() {
-                        if j == r_idx || ancestors(scene, &scene.nodes[j].id).contains(rid) {
-                            r.y += shift;
-                        }
-                    }
+                    translate_subtree(index, rects, r_idx, 0., shift);
                 }
             }
         }
     }
+    // A single external entry can line up with the row it serves.
+    // Isolated members of cross-boundary zones can use a clear row
+    // beside their peers without moving anything across an owner.
+    let roots = &index.data[scene.nodes.len()].children;
+    for (i, leaf) in scene.nodes.iter().enumerate() {
+        if leaf.container
+            || leaf.parent.is_some()
+            || !leaf.ports.is_empty()
+            || rel_nodes.contains(leaf.id.as_str())
+            || has_node_annotation(scene, i, o, &["pin", "lock"])
+        {
+            continue;
+        }
+        let mut x = rects[i].x;
+        let y = match index.data[i].incident.as_slice() {
+            [ei] => {
+                let e = &scene.edges[*ei];
+                if !horiz_ep(&e.source) || !horiz_ep(&e.target) {
+                    continue;
+                }
+                let peer = if e.source.node == leaf.id {
+                    &e.target
+                } else {
+                    &e.source
+                };
+                let Some(root) = root_of(&peer.node).filter(|&r| scene.nodes[r].container) else {
+                    continue;
+                };
+                let Some(y) = endpoint_y(peer, rects) else {
+                    continue;
+                };
+                if (Rect { y, ..rects[i] })
+                    .inflate(2. * o.stub)
+                    .intersects(rects[root])
+                {
+                    continue;
+                }
+                y
+            }
+            [] => {
+                // Use the first row of the zone visible across the gap.
+                let mut nearest = f64::INFINITY;
+                let mut row = None;
+                for zone in &scene.zones {
+                    if !zone.members.contains(&leaf.id) {
+                        continue;
+                    }
+                    for id in &zone.members {
+                        if let Some(j) = scene.index(id)
+                            && scene.nodes[j].parent.is_some()
+                        {
+                            let dx = (x - rects[j].x).abs();
+                            if dx < nearest {
+                                row = Some(rects[j].y);
+                                nearest = dx;
+                            }
+                        }
+                    }
+                }
+                let Some(y) = row else { continue };
+                for &j in roots {
+                    if j != i
+                        && !index.data[j].incident.is_empty()
+                        && (rects[j].x - x).abs() <= o.margin
+                    {
+                        x = rects[j].x;
+                        break;
+                    }
+                }
+                y
+            }
+            _ => continue,
+        };
+        let moved = with_top_extra(leaf, Rect { x, y, ..rects[i] });
+        if !roots.iter().any(|&j| {
+            j != i
+                && moved
+                    .inflate(2. * o.margin)
+                    .intersects(with_top_extra(&scene.nodes[j], rects[j]))
+        }) {
+            rects[i].y = y;
+            rects[i].x = x;
+        }
+    }
 }
 #[derive(Clone)]
-struct BorderAnchor {
+struct BorderAnchor<'a> {
     unit_pos: usize,
     side: Side,
     outgoing: bool,
     explicit_side: bool,
-    ext_key: String,
+    ext_key: &'a str,
     hint_pos: f64,
 }
 
 #[derive(Default)]
-struct BorderProjection {
-    anchors: Vec<BorderAnchor>,
-    /// Keyed by `(u_unit_pos, v_unit_pos, directed_edge_idx_in_local)` -> `(src_frac, dst_frac)` in `0.0..=1.0`.
-    internal_fracs: BTreeMap<(usize, usize), Vec<(f64, f64)>>,
+struct BorderProjection<'a> {
+    anchors: Vec<BorderAnchor<'a>>,
+    // Same order as the local graph, including repeated links.
+    internal: Vec<(usize, f64, f64)>,
+    // Incoming and outgoing traffic across the boundary, before deduplication.
+    external: Vec<(i32, i32)>,
 }
 
 fn opposite_side(s: Side) -> Side {
@@ -963,17 +1350,15 @@ fn macro_border_side(
         if macro_flow.bridge_leaf == Some(b_anc) {
             return (Side::N, ext_hint);
         }
-        if macro_flow.reciprocal_vertical.contains(&(a_anc, b_anc)) {
-            return (Side::S, ext_hint);
-        }
-        if macro_flow.reciprocal_vertical.contains(&(b_anc, a_anc)) {
-            return (Side::N, ext_hint);
+        if let Some((peer, side)) = macro_flow.units[a_anc].feedback
+            && peer == b_anc
+        {
+            return (side, ext_hint);
         }
         let vertical_parent = flow_is_vertical(scene, shared_parent, o);
-        if let (Some(&rk_a), Some(&rk_b)) = (
-            macro_flow.scope_rank.get(&a_anc),
-            macro_flow.scope_rank.get(&b_anc),
-        ) {
+        if let (Some(rk_a), Some(rk_b)) =
+            (macro_flow.units[a_anc].rank, macro_flow.units[b_anc].rank)
+        {
             if rk_b < rk_a {
                 return (if vertical_parent { Side::N } else { Side::W }, ext_hint);
             }
@@ -990,145 +1375,110 @@ fn macro_border_side(
     (if outgoing { Side::E } else { Side::W }, ext_hint)
 }
 
-fn project_border_info(
-    scene: &SceneGraph,
+fn project_border_info<'a>(
+    scene: &'a SceneGraph,
+    edges: &[usize],
     part_units: &[usize],
     rects: &[Rect],
     owner_idx: Option<usize>,
     macro_flow: &MacroFlow,
     o: &LayoutOptions,
-) -> BorderProjection {
-    let mut info = BorderProjection::default();
+) -> BorderProjection<'a> {
+    let mut info = BorderProjection {
+        external: vec![(0, 0); part_units.len()],
+        ..Default::default()
+    };
     let unit_for_node = |id: &str| -> Option<usize> {
         let mut i = scene.index(id)?;
         loop {
-            if let Some(pos) = part_units.iter().position(|&j| i == j) {
+            if let Ok(pos) = part_units.binary_search(&i) {
                 return Some(pos);
             }
-            i = scene.nodes[i]
-                .parent
-                .as_deref()
-                .and_then(|p| scene.index(p))?;
+            i = scene.index(scene.nodes[i].parent.as_deref()?)?;
         }
     };
-    let mut seen_anchors: BTreeMap<(usize, u8, bool, String), usize> = BTreeMap::new();
-    for edge in &scene.edges {
+    for &ei in edges {
+        let edge = &scene.edges[ei];
         let su = unit_for_node(&edge.source.node);
         let tu = unit_for_node(&edge.target.node);
-        match (su, tu) {
+        let (pos, inside, outside, outgoing) = match (su, tu) {
             (Some(a), Some(b)) if a != b => {
                 let sf = endpoint_y_fraction(scene, rects, part_units[a], &edge.source.node);
                 let df = endpoint_y_fraction(scene, rects, part_units[b], &edge.target.node);
-                info.internal_fracs
-                    .entry((a, b))
-                    .or_default()
-                    .push((sf, df));
+                info.internal.push((ei, sf, df));
+                continue;
             }
             (Some(a), None) => {
-                if let Some(oi) = owner_idx {
-                    let (side, hint_pos) = macro_border_side(
-                        scene,
-                        oi,
-                        &edge.source,
-                        &edge.target,
-                        true,
-                        macro_flow,
-                        rects,
-                        o,
-                    );
-                    let ext_key = scene
-                        .node(&edge.target.node)
-                        .and_then(|n| n.parent.clone())
-                        .unwrap_or_else(|| edge.target.node.clone());
-                    let side_code = match side {
-                        Side::N => 0,
-                        Side::S => 1,
-                        Side::W => 2,
-                        Side::E => 3,
-                    };
-                    let key = (a, side_code, true, ext_key.clone());
-                    if let std::collections::btree_map::Entry::Vacant(e) = seen_anchors.entry(key) {
-                        e.insert(info.anchors.len());
-                        info.anchors.push(BorderAnchor {
-                            unit_pos: a,
-                            side,
-                            outgoing: true,
-                            explicit_side: edge.source.constraint.side().is_some(),
-                            ext_key,
-                            hint_pos,
-                        });
-                    }
-                }
+                info.external[a].1 += 1;
+                (a, &edge.source, &edge.target, true)
             }
             (None, Some(b)) => {
-                if let Some(oi) = owner_idx {
-                    let (side, hint_pos) = macro_border_side(
-                        scene,
-                        oi,
-                        &edge.target,
-                        &edge.source,
-                        false,
-                        macro_flow,
-                        rects,
-                        o,
-                    );
-                    let ext_key = scene
-                        .node(&edge.source.node)
-                        .and_then(|n| n.parent.clone())
-                        .unwrap_or_else(|| edge.source.node.clone());
-                    let side_code = match side {
-                        Side::N => 0,
-                        Side::S => 1,
-                        Side::W => 2,
-                        Side::E => 3,
-                    };
-                    let key = (b, side_code, false, ext_key.clone());
-                    if let std::collections::btree_map::Entry::Vacant(e) = seen_anchors.entry(key) {
-                        e.insert(info.anchors.len());
-                        info.anchors.push(BorderAnchor {
-                            unit_pos: b,
-                            side,
-                            outgoing: false,
-                            explicit_side: edge.target.constraint.side().is_some(),
-                            ext_key,
-                            hint_pos,
-                        });
-                    }
-                }
+                info.external[b].0 += 1;
+                (b, &edge.target, &edge.source, false)
             }
-            _ => {}
+            _ => continue,
+        };
+        if let Some(owner) = owner_idx {
+            let (side, hint_pos) = macro_border_side(
+                scene, owner, inside, outside, outgoing, macro_flow, rects, o,
+            );
+            let ext_key = scene
+                .node(&outside.node)
+                .and_then(|n| n.parent.as_deref())
+                .unwrap_or(&outside.node);
+            info.anchors.push(BorderAnchor {
+                unit_pos: pos,
+                side,
+                outgoing,
+                explicit_side: inside.constraint.side().is_some(),
+                ext_key,
+                hint_pos,
+            });
         }
     }
-    info.anchors.sort_by(|a, b| {
-        a.unit_pos
-            .cmp(&b.unit_pos)
-            .then(a.side.cmp(&b.side))
-            .then(a.ext_key.cmp(&b.ext_key))
+    // A bundle contributes one boundary preference in each direction.
+    // Preserve explicit side constraints even if a free link came first.
+    info.anchors.stable_sort_by(|a, b| {
+        (a.unit_pos, a.side, a.ext_key, a.outgoing)
+            .cmp(&(b.unit_pos, b.side, b.ext_key, b.outgoing))
+    });
+    info.anchors.dedup_by(|a, b| {
+        let same = a.unit_pos == b.unit_pos
+            && a.side == b.side
+            && a.ext_key == b.ext_key
+            && a.outgoing == b.outgoing;
+        if same && a.explicit_side && !b.explicit_side {
+            b.explicit_side = true;
+            b.hint_pos = a.hint_pos;
+        }
+        same
     });
     info
 }
 
-fn constraint_reaches(
+/// Contracting a shortcut a→c with a path a→b→c would create a cycle
+/// and lose the requirement that b stay between its endpoints. Search
+/// from both endpoints as one block, ignoring the edges being contracted.
+fn merge_creates_cycle(
     src: usize,
     dst: usize,
     active_edges: &[(usize, usize)],
     block_of: &[usize],
     num_blocks: usize,
 ) -> bool {
-    if src == dst {
-        return true;
-    }
     let mut vis = vec![false; num_blocks];
-    let mut stack = vec![src];
-    vis[src] = true;
+    let mut stack = vec![src, dst];
     while let Some(cur) = stack.pop() {
         for &(u, v) in active_edges {
             let bu = block_of[u];
             let bv = block_of[v];
-            if bu == cur && bu != bv && !vis[bv] {
-                if bv == dst {
-                    return true;
-                }
+            if bu != cur || bu == bv || (bu == src && bv == dst) {
+                continue;
+            }
+            if bv == src || bv == dst {
+                return true;
+            }
+            if !vis[bv] {
                 vis[bv] = true;
                 stack.push(bv);
             }
@@ -1140,14 +1490,14 @@ fn constraint_reaches(
 /// Forster (2005) constrained two-level barycentric block-merging sort for one rank.
 fn forster_constrained_order(
     nodes_in_rank: &[usize],
-    raw_bary: &BTreeMap<usize, f64>,
-    weights: &BTreeMap<usize, usize>,
+    barycenters: &[(f64, usize)],
     constraints: &[(usize, usize)],
-    tie_slot: &BTreeMap<usize, usize>,
 ) -> Vec<usize> {
     let k = nodes_in_rank.len();
-    if k <= 1 {
-        return nodes_in_rank.to_vec();
+    if k <= 1 || constraints.is_empty() {
+        let mut order = nodes_in_rank.to_vec();
+        order.stable_sort_by(|&a, &b| barycenters[a].0.total_cmp(&barycenters[b].0));
+        return order;
     }
     #[derive(Clone)]
     struct Block {
@@ -1172,39 +1522,40 @@ fn forster_constrained_order(
         .copied()
         .filter(|&(u, v)| u <= max_node && v <= max_node && u != v && in_rank[u] && in_rank[v])
         .collect();
-    active_constraints.sort_unstable();
+    active_constraints.stable_sort_by(Ord::cmp);
     active_constraints.dedup();
 
     let mut block_of = vec![0usize; max_node + 1];
     let mut blocks = Vec::with_capacity(k);
     for (bi, &u) in nodes_in_rank.iter().enumerate() {
-        let w = weights.get(&u).copied().unwrap_or(1).max(1);
-        let b = raw_bary.get(&u).copied().unwrap_or(0.0);
-        let key = tie_slot.get(&u).copied().unwrap_or(bi);
+        let (b, w) = barycenters[u];
+        let w = w.max(1);
         block_of[u] = bi;
         blocks.push(Block {
             members: vec![u],
             sum_wb: b * w as f64,
             weight: w,
-            key,
+            key: bi,
             alive: true,
         });
     }
     loop {
         let mut merge_pair: Option<(usize, usize)> = None;
-        for idx in 0..active_constraints.len() {
-            let (u, v) = active_constraints[idx];
+        for &(u, v) in &active_constraints {
             let bu = block_of[u];
             let bv = block_of[v];
             if bu == bv || !blocks[bu].alive || !blocks[bv].alive {
                 continue;
             }
-            let av_u = blocks[bu].avg();
-            let av_v = blocks[bv].avg();
-            let violated = av_u > av_v + 1e-9
-                || ((av_u - av_v).abs() <= 1e-9 && blocks[bu].key > blocks[bv].key);
+            // Use the same total order here and in the final sort. A
+            // tolerance tie could otherwise undo an explicit precedence.
+            let violated = blocks[bu]
+                .avg()
+                .total_cmp(&blocks[bv].avg())
+                .then(blocks[bu].key.cmp(&blocks[bv].key))
+                .is_gt();
             if violated {
-                if constraint_reaches(bv, bu, &active_constraints, &block_of, blocks.len()) {
+                if merge_creates_cycle(bu, bv, &active_constraints, &block_of, blocks.len()) {
                     continue;
                 }
                 merge_pair = Some((bu, bv));
@@ -1225,11 +1576,11 @@ fn forster_constrained_order(
         blocks[bv].alive = false;
     }
     let mut live: Vec<Block> = blocks.into_iter().filter(|b| b.alive).collect();
-    live.sort_by(|a, b| a.avg().total_cmp(&b.avg()).then(a.key.cmp(&b.key)));
+    live.stable_sort_by(|a, b| a.avg().total_cmp(&b.avg()).then(a.key.cmp(&b.key)));
     live.into_iter().flat_map(|b| b.members).collect()
 }
 
-fn project(scene: &SceneGraph, units: &[usize]) -> SceneGraph {
+fn project(scene: &SceneGraph, units: &[usize], edges: &[usize]) -> SceneGraph {
     let mut graph = SceneGraph {
         nodes: units
             .iter()
@@ -1244,10 +1595,11 @@ fn project(scene: &SceneGraph, units: &[usize]) -> SceneGraph {
             .collect(),
         ..Default::default()
     };
+    graph.reindex();
     let root_for = |id: &str| -> Option<usize> {
         let mut i = scene.index(id)?;
         loop {
-            if let Some(unit) = units.iter().position(|&j| i == j) {
+            if let Some(&unit) = graph.node_index.get(&scene.nodes[i].id) {
                 return Some(unit);
             }
             i = scene.nodes[i]
@@ -1256,7 +1608,8 @@ fn project(scene: &SceneGraph, units: &[usize]) -> SceneGraph {
                 .and_then(|p| scene.index(p))?;
         }
     };
-    for edge in &scene.edges {
+    for &ei in edges {
+        let edge = &scene.edges[ei];
         let (Some(a), Some(b)) = (root_for(&edge.source.node), root_for(&edge.target.node)) else {
             continue;
         };
@@ -1275,33 +1628,41 @@ fn project(scene: &SceneGraph, units: &[usize]) -> SceneGraph {
     }
     graph
 }
-fn components(graph: &SceneGraph) -> Vec<Vec<usize>> {
-    let mut neighbors = vec![Vec::new(); graph.nodes.len()];
-    for e in &graph.edges {
-        let a = graph.index(&e.source.node).unwrap();
-        let b = graph.index(&e.target.node).unwrap();
-        neighbors[a].push(b);
-        neighbors[b].push(a);
+
+/// Distribute each projected edge once. Moving nodes in scene order also
+/// keeps each component's unit indices sorted, regardless of traversal.
+fn split_projection(graph: SceneGraph) -> Vec<(Vec<usize>, SceneGraph)> {
+    let parts = crate::topology::weak_components(&graph);
+    if parts.len() <= 1 {
+        return if graph.nodes.is_empty() {
+            Vec::new()
+        } else {
+            vec![((0..graph.nodes.len()).collect(), graph)]
+        };
     }
-    let mut seen = BTreeSet::new();
-    let mut parts = Vec::new();
-    for i in 0..graph.nodes.len() {
-        if seen.contains(&i) {
-            continue;
+    let mut owner = vec![0; graph.nodes.len()];
+    let mut result = Vec::with_capacity(parts.len());
+    for (i, members) in parts.into_iter().enumerate() {
+        for &u in &members {
+            owner[u] = i;
         }
-        let mut stack = vec![i];
-        let mut part = Vec::new();
-        while let Some(i) = stack.pop() {
-            if seen.insert(i) {
-                part.push(i);
-                stack.extend(&neighbors[i]);
-            }
-        }
-        part.sort_unstable();
-        parts.push(part);
+        result.push((Vec::with_capacity(members.len()), SceneGraph::default()));
     }
-    parts
+    for (i, node) in graph.nodes.into_iter().enumerate() {
+        let (members, local) = &mut result[owner[i]];
+        members.push(i);
+        local.nodes.push(node);
+    }
+    for edge in graph.edges {
+        let i = owner[graph.node_index[&edge.source.node]];
+        result[i].1.edges.push(edge);
+    }
+    for (_, local) in &mut result {
+        local.reindex();
+    }
+    result
 }
+
 fn build_forster_constraints(
     scene: &SceneGraph,
     units: &[usize],
@@ -1350,47 +1711,18 @@ fn build_forster_constraints(
     constraints
 }
 
-fn constraint_path_exists(src: usize, dst: usize, constraints: &[(usize, usize)]) -> bool {
-    if src == dst {
-        return true;
-    }
-    let mut seen = BTreeSet::new();
-    let mut stack = vec![src];
-    seen.insert(src);
-    while let Some(cur) = stack.pop() {
-        for &(u, v) in constraints {
-            if u == cur && seen.insert(v) {
-                if v == dst {
-                    return true;
-                }
-                stack.push(v);
-            }
+/// An adjacent exchange changes only pairs with one endpoint in each
+/// of these two slots. Equal targets, including shared ports, do not cross.
+fn exchange_improves(a: &[f64], b: &[f64]) -> bool {
+    let mut before = 0;
+    let mut after = 0;
+    for &x in a {
+        for &y in b {
+            before += usize::from(y + 1e-6 < x);
+            after += usize::from(x + 1e-6 < y);
         }
     }
-    false
-}
-
-fn count_two_level_crossings(
-    order: &[usize],
-    adj_slot: &BTreeMap<usize, Vec<(f64, f64)>>,
-) -> usize {
-    let mut pairs: Vec<(usize, f64)> = Vec::new();
-    for (slot_u, &u) in order.iter().enumerate() {
-        if let Some(targets) = adj_slot.get(&u) {
-            for &(_, tgt) in targets {
-                pairs.push((slot_u, tgt));
-            }
-        }
-    }
-    let mut crosses = 0usize;
-    for i in 0..pairs.len() {
-        for j in (i + 1)..pairs.len() {
-            if pairs[i].0 < pairs[j].0 && pairs[j].1 + 1e-6 < pairs[i].1 {
-                crosses += 1;
-            }
-        }
-    }
-    crosses
+    after < before
 }
 
 fn run_forster_sweeps(
@@ -1398,100 +1730,88 @@ fn run_forster_sweeps(
     ranks: &[usize],
     border: &BorderProjection,
     constraints: &[(usize, usize)],
-) -> BTreeMap<usize, Vec<usize>> {
-    let mut order_in_rank: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+) -> Vec<Vec<usize>> {
+    // A longest path in the ranking DAG visits every rank. The boundary
+    // pass can move loose ends but only toward the ends of this path.
+    let levels = ranks.iter().max().copied().map_or(0, |last| last + 1);
+    let mut order_in_rank = vec![Vec::new(); levels];
     for (li, &rk) in ranks.iter().enumerate() {
-        order_in_rank.entry(rk).or_default().push(li);
+        order_in_rank[rk].push(li);
     }
-    let rank_keys: Vec<usize> = order_in_rank.keys().copied().collect();
-    if rank_keys.is_empty() {
+    debug_assert!(order_in_rank.iter().all(|rank| !rank.is_empty()));
+    if order_in_rank.iter().all(|rank| rank.len() < 2) {
         return order_in_rank;
     }
-    let mut base_edges: Vec<(usize, usize, f64, f64)> = Vec::new();
-    let mut seen_pair_count: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for e in &local.edges {
-        let (Some(u), Some(v)) = (local.index(&e.source.node), local.index(&e.target.node)) else {
-            continue;
-        };
-        if u == v || ranks[u] == ranks[v] {
-            continue;
+    let n = local.nodes.len();
+    let mut incident = vec![Vec::new(); n];
+    let mut anchors = vec![Vec::new(); n];
+    for a in &border.anchors {
+        anchors[a.unit_pos].push(a);
+    }
+    debug_assert_eq!(local.edges.len(), border.internal.len());
+    for (e, &(_, sf, df)) in local.edges.iter().zip(&border.internal) {
+        let u = local.node_index[&e.source.node];
+        let v = local.node_index[&e.target.node];
+        if ranks[u] != ranks[v] {
+            incident[u].push((v, sf, df));
+            incident[v].push((u, df, sf));
         }
-        let occ = seen_pair_count.entry((u, v)).or_default();
-        let (sf, df) = border
-            .internal_fracs
-            .get(&(u, v))
-            .and_then(|list| list.get(*occ))
-            .copied()
-            .unwrap_or((0.5, 0.5));
-        *occ += 1;
-        base_edges.push((u, v, sf, df));
     }
 
-    let min_rk = rank_keys[0];
-    let max_rk = *rank_keys.last().unwrap();
-    let sweeps = if rank_keys.len() >= 2 { 8 } else { 1 };
-    let mut slot_norm: BTreeMap<usize, f64> = BTreeMap::new();
+    let min_rk = 0;
+    let max_rk = levels - 1;
+    let sweeps = if levels >= 2 { 8 } else { 1 };
+    // Only the rank just re-ordered can change a peer's normalized slot.
+    let mut slot_norm = vec![0.; local.nodes.len()];
+    let update_slots = |list: &[usize], slots: &mut [f64]| {
+        for (pos, &i) in list.iter().enumerate() {
+            slots[i] = (pos as f64 + 0.5) / list.len() as f64;
+        }
+    };
+    for list in &order_in_rank {
+        update_slots(list, &mut slot_norm);
+    }
 
+    let mut barycenters = vec![(0., 1); n];
+    let mut adj_targets = vec![Vec::new(); n];
+    let mut changed = false;
     for sweep in 0..sweeps {
-        let r_seq: Vec<usize> = if sweep % 2 == 0 {
-            rank_keys.clone()
-        } else {
-            rank_keys.iter().copied().rev().collect()
-        };
-        for &rk in &r_seq {
-            slot_norm.clear();
-            for (&k, list) in &order_in_rank {
-                let len = list.len().max(1) as f64;
-                for (pos, &node_i) in list.iter().enumerate() {
-                    slot_norm.insert(node_i, (pos as f64 + 0.5) / len);
-                    let _ = k;
-                }
-            }
-            let cur_list = &order_in_rank[&rk];
+        for index in 0..levels {
+            let rk = if sweep % 2 == 0 {
+                index
+            } else {
+                levels - 1 - index
+            };
+            let cur_list = &order_in_rank[rk];
             if cur_list.len() <= 1 {
                 continue;
             }
             let prefer_left = sweep % 2 == 0 && rk > min_rk;
             let prefer_right = sweep % 2 == 1 && rk < max_rk;
-            let mut raw_bary = BTreeMap::new();
-            let mut weights = BTreeMap::new();
-            let mut tie_slot = BTreeMap::new();
-            let mut adj_targets: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
-
-            for (pos, &u) in cur_list.iter().enumerate() {
-                tie_slot.insert(u, pos);
+            for &u in cur_list {
                 let mut sum_dir = 0.0;
                 let mut w_dir = 0usize;
                 let mut sum_all = 0.0;
                 let mut w_all = 0usize;
-                let mut targets = Vec::new();
-                for &(su, tv, sf, df) in &base_edges {
-                    let (other, self_f, other_f) = if su == u {
-                        (tv, sf, df)
-                    } else if tv == u {
-                        (su, df, sf)
-                    } else {
-                        continue;
-                    };
+                let targets = &mut adj_targets[u];
+                targets.clear();
+                for &(other, self_f, other_f) in &incident[u] {
                     let other_pos =
-                        slot_norm[&other] + (other_f - 0.5) * 0.35 - (self_f - 0.5) * 0.25;
+                        slot_norm[other] + (other_f - 0.5) * 0.35 - (self_f - 0.5) * 0.25;
                     let on_pref =
                         (prefer_left && ranks[other] < rk) || (prefer_right && ranks[other] > rk);
                     if on_pref {
                         sum_dir += other_pos;
                         w_dir += 1;
-                        targets.push((self_f, other_pos));
+                        targets.push(other_pos);
                     }
                     sum_all += other_pos;
                     w_all += 1;
                     if !prefer_left && !prefer_right {
-                        targets.push((self_f, other_pos));
+                        targets.push(other_pos);
                     }
                 }
-                for a in &border.anchors {
-                    if a.unit_pos != u {
-                        continue;
-                    }
+                for &a in &anchors[u] {
                     let (anchor_pos, w_a) = match a.side {
                         Side::N => (-0.35, 2usize),
                         Side::S => (1.35, 2usize),
@@ -1500,28 +1820,24 @@ fn run_forster_sweeps(
                     let on_boundary = matches!(a.side, Side::N | Side::S)
                         || (a.side == Side::W && rk == min_rk)
                         || (a.side == Side::E && rk == max_rk);
-                    if on_boundary || rank_keys.len() == 1 {
+                    if on_boundary || levels == 1 {
                         sum_dir += anchor_pos * w_a as f64;
                         w_dir += w_a;
-                        targets.push((0.5, anchor_pos));
+                        targets.push(anchor_pos);
                     }
                     sum_all += anchor_pos * w_a as f64;
                     w_all += w_a;
                 }
-                let (bary, wt) = if w_dir > 0 {
+                barycenters[u] = if w_dir > 0 {
                     (sum_dir / w_dir as f64, w_dir)
                 } else if w_all > 0 {
                     (sum_all / w_all as f64, w_all)
                 } else {
-                    (slot_norm[&u], 1)
+                    (slot_norm[u], 1)
                 };
-                raw_bary.insert(u, bary);
-                weights.insert(u, wt);
-                adj_targets.insert(u, targets);
             }
 
-            let mut ordered =
-                forster_constrained_order(cur_list, &raw_bary, &weights, constraints, &tie_slot);
+            let mut ordered = forster_constrained_order(cur_list, &barycenters, constraints);
 
             // Constrained adjacent-exchange pass to remove remaining local two-level inversions.
             let mut improved = true;
@@ -1532,23 +1848,84 @@ fn run_forster_sweeps(
                 for p in 0..(ordered.len().saturating_sub(1)) {
                     let a = ordered[p];
                     let b = ordered[p + 1];
-                    if constraint_path_exists(a, b, constraints) {
-                        continue;
-                    }
-                    let before = count_two_level_crossings(&ordered, &adj_targets);
-                    ordered.swap(p, p + 1);
-                    let after = count_two_level_crossings(&ordered, &adj_targets);
-                    if after < before {
-                        improved = true;
-                    } else {
+                    // Only the relative order of a and b changes. A
+                    // transitive dependency would put a third node between
+                    // them in any feasible order.
+                    if !constraints.contains(&(a, b))
+                        && exchange_improves(&adj_targets[a], &adj_targets[b])
+                    {
                         ordered.swap(p, p + 1);
+                        improved = true;
                     }
                 }
             }
-            order_in_rank.insert(rk, ordered);
+            if &ordered != cur_list {
+                changed = true;
+                update_slots(&ordered, &mut slot_norm);
+                order_in_rank[rk] = ordered;
+            }
+        }
+        if sweep % 2 == 1 {
+            if !changed {
+                break;
+            }
+            changed = false;
         }
     }
     order_in_rank
+}
+
+/// Break feedback edges *only* inside strongly connected components.
+/// Use the same total order for the macro flow and the individual layout,
+/// with extra boundary traffic available when placing the latter.
+fn ranking_graph(local: &SceneGraph, external: &[(i32, i32)], containers: bool) -> SceneGraph {
+    let n = local.nodes.len();
+    let mut component = vec![0; n];
+    for (id, members) in crate::topology::components(local).iter().enumerate() {
+        for &i in members {
+            component[i] = id;
+        }
+    }
+    let mut incoming = vec![false; n];
+    // In a chain of reciprocal links, start with the unit receiving
+    // the fewest transfers. Net flow alone favors a busy middle unit.
+    let mut arrivals = vec![0i32; n];
+    let mut balance = vec![0i32; n];
+    for e in &local.edges {
+        let u = local.node_index[&e.source.node];
+        let v = local.node_index[&e.target.node];
+        // An edge leaving a strongly connected component should not
+        // promote its tail to the head of the cycle. Only relations
+        // inside the component vote on its orientation.
+        if component[u] == component[v] {
+            arrivals[v] += 1;
+            balance[u] += 1;
+            balance[v] -= 1;
+        } else {
+            incoming[v] = true;
+        }
+    }
+    let priority = |i: usize| {
+        let (enter, leave) = external.get(i).copied().unwrap_or_default();
+        (
+            incoming[i] || containers && enter > 0,
+            if containers {
+                enter - leave
+            } else {
+                i32::from(enter > 0)
+            },
+            -arrivals[i],
+            balance[i],
+            std::cmp::Reverse(i),
+        )
+    };
+    let mut dag = local.clone();
+    dag.edges.retain(|e| {
+        let u = local.node_index[&e.source.node];
+        let v = local.node_index[&e.target.node];
+        component[u] != component[v] || priority(u) > priority(v)
+    });
+    dag
 }
 
 fn apply_boundary_slack_alignment(
@@ -1599,306 +1976,272 @@ fn group(
     scene: &SceneGraph,
     rects: &mut [Rect],
     o: &LayoutOptions,
-    units: &[usize],
+    index: &ScopeIndex,
     owner_idx: Option<usize>,
     macro_flow: &MacroFlow,
     spacing: f64,
 ) {
-    let graph = project(scene, units);
+    let units = &index.data[owner_idx.unwrap_or(scene.nodes.len())].children;
+    let edges = index.edges(scene, owner_idx);
+    let graph = project(scene, units, &edges);
     let mut bottom = 0.;
-    let mut placed_parts: Vec<(BTreeSet<String>, Rect)> = Vec::new();
-    let root_id_of = |id: &str| -> Option<String> {
-        let mut i = scene.index(id)?;
-        loop {
-            if units.contains(&i) {
-                return Some(scene.nodes[i].id.clone());
-            }
-            i = scene.nodes[i]
-                .parent
-                .as_deref()
-                .and_then(|p| scene.index(p))?;
+    let mut parts = split_projection(graph);
+    if parts.len() > 1 {
+        let mut sizes: Vec<_> = units.iter().map(|&i| index.subtree(i).len()).collect();
+        // Components are disjoint. Cache each total in its first slot.
+        for (part, _) in &parts {
+            sizes[part[0]] = part.iter().map(|&i| sizes[i]).sum();
         }
-    };
-    let mut row_coupled: BTreeSet<(String, String)> = BTreeSet::new();
-    for rel in &scene.relations {
-        if rel.axis == Axis::Row {
-            let roots: Vec<String> = rel.members.iter().filter_map(|m| root_id_of(m)).collect();
-            for a in 0..roots.len() {
-                for b in (a + 1)..roots.len() {
-                    if roots[a] != roots[b] {
-                        row_coupled.insert((roots[a].clone(), roots[b].clone()));
-                        row_coupled.insert((roots[b].clone(), roots[a].clone()));
+        parts.stable_sort_by_key(|(part, _)| std::cmp::Reverse(sizes[part[0]]));
+    }
+    // Couple a root component to the first earlier component which
+    // shares a row with it. Store one index instead of all member pairs.
+    let mut same_row: Vec<_> = (0..parts.len()).collect();
+    if owner_idx.is_none() && parts.len() > 1 && !scene.relations.is_empty() {
+        let mut part_of = vec![0; scene.nodes.len()];
+        for (i, (part, _)) in parts.iter().enumerate() {
+            for &u in part {
+                for &j in index.subtree(units[u]) {
+                    part_of[j] = i;
+                }
+            }
+        }
+        for rel in &scene.relations {
+            if rel.axis == Axis::Row {
+                let row = rel
+                    .members
+                    .iter()
+                    .filter_map(|m| scene.index(m).map(|i| part_of[i]));
+                if let Some(first) = row.clone().min() {
+                    for i in row {
+                        same_row[i] = same_row[i].min(first);
                     }
                 }
             }
         }
     }
-    let mut parts = components(&graph);
-    parts.sort_by_cached_key(|part| {
-        std::cmp::Reverse(
-            part.iter()
-                .map(|&i| {
-                    let id = &scene.nodes[units[i]].id;
-                    scene
-                        .nodes
-                        .iter()
-                        .filter(|n| n.id == *id || ancestors(scene, &n.id).contains(id))
-                        .count()
-                })
-                .sum::<usize>(),
-        )
-    });
-    for part in parts {
-        let ids: BTreeSet<_> = part.iter().map(|&i| graph.nodes[i].id.as_str()).collect();
-        let mut local = SceneGraph {
-            nodes: part.iter().map(|&i| graph.nodes[i].clone()).collect(),
-            edges: graph
-                .edges
-                .iter()
-                .filter(|e| {
-                    ids.contains(e.source.node.as_str()) && ids.contains(e.target.node.as_str())
-                })
-                .cloned()
-                .collect(),
-            ..Default::default()
-        };
-        local.node_index.clear();
+    let mut tops = vec![0.; parts.len()];
+    let mut right = f64::NEG_INFINITY;
+    for (number, (part, local)) in parts.into_iter().enumerate() {
         let part_units: Vec<usize> = part.iter().map(|&i| units[i]).collect();
-        let border = project_border_info(scene, &part_units, rects, owner_idx, macro_flow, o);
-        let mut boxes: Vec<_> = part.iter().map(|&i| rects[units[i]]).collect();
-        let ranking_graph = {
-            let sccs = crate::topology::components(&local);
-            let mut scc_of = vec![0; local.nodes.len()];
-            for (sid, members) in sccs.iter().enumerate() {
-                for &m in members {
-                    scc_of[m] = sid;
-                }
-            }
-            let unit_of_node = |id: &str| -> Option<usize> {
-                let mut cur = id;
-                loop {
-                    if let Some(pos) = part.iter().position(|&u| scene.nodes[units[u]].id == cur) {
-                        return Some(pos);
-                    }
-                    cur = scene.node(cur)?.parent.as_deref()?;
-                }
-            };
-            let mut ext_in = vec![0i32; part.len()];
-            let mut ext_out = vec![0i32; part.len()];
-            for e in &scene.edges {
-                let su = unit_of_node(&e.source.node);
-                let tu = unit_of_node(&e.target.node);
-                match (su, tu) {
-                    (None, Some(t)) => ext_in[t] += 1,
-                    (Some(s), None) => ext_out[s] += 1,
-                    _ => {}
-                }
-            }
-            let mut dag_in = vec![0i32; part.len()];
-            let mut local_out = vec![0i32; part.len()];
-            let mut local_in = vec![0i32; part.len()];
-            for e in &local.edges {
-                let u = local.index(&e.source.node).unwrap();
-                let v = local.index(&e.target.node).unwrap();
-                if u != v {
-                    local_out[u] += 1;
-                    local_in[v] += 1;
-                    if scc_of[u] != scc_of[v] {
-                        dag_in[v] += 1;
-                    }
-                }
-            }
-            let has_containers = part.iter().any(|&unit| scene.nodes[units[unit]].container);
-            let priority = |idx: usize| {
-                if has_containers {
-                    (
-                        dag_in[idx] > 0 || ext_in[idx] > 0,
-                        ext_in[idx] - ext_out[idx],
-                        local_out[idx] - local_in[idx],
-                        std::cmp::Reverse(idx),
-                    )
-                } else {
-                    (
-                        dag_in[idx] > 0,
-                        i32::from(ext_in[idx] > 0),
-                        local_out[idx] - local_in[idx],
-                        std::cmp::Reverse(idx),
-                    )
-                }
-            };
-            let mut dag = local.clone();
-            dag.edges.retain(|e| {
-                let u = local.index(&e.source.node).unwrap();
-                let v = local.index(&e.target.node).unwrap();
-                let sid = scc_of[u];
-                !(sid == scc_of[v] && sccs[sid].len() > 1 && priority(v) > priority(u))
-            });
-            dag
+        let incident;
+        let part_edges = if part.len() == units.len() {
+            &edges
+        } else {
+            incident = index.incident(&part_units);
+            &incident
         };
+        let border = project_border_info(
+            scene,
+            part_edges,
+            &part_units,
+            rects,
+            owner_idx,
+            macro_flow,
+            o,
+        );
+        let mut boxes: Vec<_> = part.iter().map(|&i| rects[units[i]]).collect();
+        let has_containers = part_units.iter().any(|&u| scene.nodes[u].container);
+        let ranking_graph = ranking_graph(&local, &border.external, has_containers);
         let mut ranks = crate::topology::coffman_graham(&ranking_graph, part.len().max(2));
         apply_boundary_slack_alignment(&ranking_graph, &mut ranks, &border);
-        let forster_constraints = build_forster_constraints(scene, units, &part, &ranks, rects, o);
+        let mut forster_constraints =
+            build_forster_constraints(scene, units, &part, &ranks, rects, o);
+        for (i, &unit) in part_units.iter().enumerate() {
+            if let Some((other, _)) = macro_flow.units[unit].zone_reverse
+                && unit < other
+                && let Some(j) = part_units.iter().position(|&v| v == other)
+                && ranks[i] == ranks[j]
+            {
+                forster_constraints.push((i, j));
+            }
+        }
         let order_in_rank = run_forster_sweeps(&local, &ranks, &border, &forster_constraints);
-        let edge_caption_w = |e: &Edge| {
-            let text = scene
-                .edge(&e.id)
-                .map(|orig| crate::labels::connection_text(scene, orig))
-                .unwrap_or_else(|| crate::labels::connection_text(&local, e));
-            crate::labels::text_width(&text)
-        };
-        let caption_width = local.edges.iter().map(edge_caption_w).fold(0., f64::max);
-        let caption_height = local
+
+        let levels = order_in_rank.len();
+        let mut widths = vec![0f64; levels];
+        let mut rank_has_container = vec![false; levels];
+        let mut column_ranks = vec![false; levels];
+        let mut zone_ranks = vec![false; levels];
+        for (i, r) in boxes.iter().enumerate() {
+            let rank = ranks[i];
+            widths[rank] = widths[rank].max(r.w);
+            rank_has_container[rank] |= scene.nodes[part_units[i]].container;
+            column_ranks[rank] |= macro_flow.units[part_units[i]].column.is_some();
+            zone_ranks[rank] |= macro_flow.units[part_units[i]].zone_reverse.is_some();
+        }
+        let links: Vec<_> = local
             .edges
             .iter()
             .map(|e| {
-                let text = scene
-                    .edge(&e.id)
-                    .map(|orig| crate::labels::connection_text(scene, orig))
-                    .unwrap_or_else(|| crate::labels::connection_text(&local, e));
-                crate::labels::text_height(&text)
+                let (u, v) = (
+                    local.node_index[&e.source.node],
+                    local.node_index[&e.target.node],
+                );
+                if ranks[u] <= ranks[v] { (u, v) } else { (v, u) }
             })
-            .fold(0., f64::max);
-        let mut widths = BTreeMap::<usize, f64>::new();
-        let mut rank_has_container = BTreeMap::<usize, bool>::new();
-        for (i, r) in boxes.iter().enumerate() {
-            widths
-                .entry(ranks[i])
-                .and_modify(|w| *w = w.max(r.w))
-                .or_insert(r.w);
-            let is_c = scene.nodes[units[part[i]]].container;
-            rank_has_container
-                .entry(ranks[i])
-                .and_modify(|c| *c |= is_c)
-                .or_insert(is_c);
+            .collect();
+        // Count each unordered bundle once. Reversing an edge does not
+        // change the channel pitch or the preferred neighbor of a column.
+        let mut pairs: Vec<_> = links.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+        pairs.stable_sort_by_key(|&p| p);
+        let mut has_parallel_or_loop = false;
+        let mut preferred = vec![(0, None); boxes.len()];
+        for bundle in pairs.chunk_by(|a, b| a == b) {
+            let (u, v) = bundle[0];
+            has_parallel_or_loop |= u == v || bundle.len() > 1;
+            if bundle.len() < 2 || ranks[u].abs_diff(ranks[v]) != 1 {
+                continue;
+            }
+            for (i, peer) in [(u, v), (v, u)] {
+                let (count, best) = &mut preferred[i];
+                if bundle.len() > *count {
+                    *count = bundle.len();
+                    *best = Some(peer);
+                } else if bundle.len() == *count {
+                    *best = None;
+                }
+            }
         }
-        let has_parallel_or_loop = local.edges.iter().enumerate().any(|(ei, ea)| {
-            ea.source.node == ea.target.node
-                || local.edges[..ei].iter().any(|eb| {
-                    (eb.source.node == ea.source.node && eb.target.node == ea.target.node)
-                        || (eb.source.node == ea.target.node && eb.target.node == ea.source.node)
-                })
-        });
-        let mut xs = BTreeMap::new();
-        let mut x = 0.;
-        let mut prev_rank: Option<(usize, f64)> = None;
-        let y_gap = (caption_height + 40.) * spacing;
-        for (&rank, &width) in &widths {
-            if let Some((pr, last_width)) = prev_rank {
-                let left_c = rank_has_container[&pr];
-                let right_c = rank_has_container[&rank];
-                let direct_w = local
-                    .edges
-                    .iter()
-                    .filter_map(|e| {
-                        let (u, v) = (local.index(&e.source.node)?, local.index(&e.target.node)?);
-                        let adj = (ranks[u] == pr && ranks[v] == rank)
-                            || (ranks[v] == pr && ranks[u] == rank);
-                        if !adj {
-                            return None;
-                        }
-                        let (lu, rv) = if ranks[u] == pr { (u, v) } else { (v, u) };
-                        let inset = if !left_c && !right_c && !has_parallel_or_loop {
-                            (last_width - boxes[lu].w).max(0.) / 2.
-                                + (width - boxes[rv].w).max(0.) / 2.
-                        } else {
-                            0.
-                        };
-                        Some((edge_caption_w(e) - inset).max(1.))
-                    })
-                    .fold(0., f64::max);
-                let span_w = if direct_w > 0. {
-                    direct_w
+        let mut caption_width = 0f64;
+        let mut caption_height = 0f64;
+        // Measure each caption once. Adjacent edges determine their own
+        // corridor, using longer spans only where no adjacent edge exists.
+        let mut required = vec![(0f64, 0f64); levels];
+        for (&(ei, _, _), &(u, v)) in border.internal.iter().zip(&links) {
+            let e = &scene.edges[ei];
+            let text = crate::labels::connection_text(scene, e);
+            // Keep a recognizable dashed segment on each side of a
+            // contracted path, even when the label sits on the shaft.
+            let w = crate::labels::text_width(&text)
+                + if e.attrs.contains_key("summary") {
+                    3. * o.stub
                 } else {
-                    local
-                        .edges
-                        .iter()
-                        .filter(|e| {
-                            let (Some(u), Some(v)) =
-                                (local.index(&e.source.node), local.index(&e.target.node))
-                            else {
-                                return false;
-                            };
-                            let (lo, hi) = (ranks[u].min(ranks[v]), ranks[u].max(ranks[v]));
-                            lo <= pr && hi >= rank
-                        })
-                        .map(edge_caption_w)
-                        .fold(0., f64::max)
+                    0.
                 };
+            caption_width = caption_width.max(w);
+            caption_height = caption_height.max(crate::labels::text_height(&text));
+            let (a, b) = (ranks[u], ranks[v]);
+            if a == b {
+                continue;
+            }
+            if b == a + 1 {
+                let inset = if rank_has_container[a]
+                    && rank_has_container[b]
+                    && scene.flows.iter().any(|f| f.edges.contains(&e.id))
+                {
+                    // Opaque flow badges can span both group walls. Use
+                    // the padded interiors, retaining the six additional
+                    // pixels of node clearance on each side of the badge.
+                    2. * (o.container_padding - 6.).max(0.)
+                } else if rank_has_container[a] != rank_has_container[b]
+                    && scene.flows.iter().any(|f| f.edges.contains(&e.id))
+                {
+                    // With only one wall, leave room for the whole badge
+                    // outside it, including both ends of its painted box.
+                    -24.
+                } else if !rank_has_container[a] && !rank_has_container[b] && !has_parallel_or_loop
+                {
+                    (widths[a] - boxes[u].w).max(0.) / 2. + (widths[b] - boxes[v].w).max(0.) / 2.
+                } else {
+                    0.
+                };
+                required[a].0 = required[a].0.max((w - inset).max(1.));
+            } else {
+                for (_, span) in &mut required[a..b] {
+                    *span = span.max(w);
+                }
+            }
+        }
+        let mut xs = vec![0.; levels];
+        let mut x = 0.;
+        // A busy fork needs room between sibling rows for the
+        // straight-through lanes and a caption on each side.
+        // Keep individual transfers here even when a bundled boundary
+        // anchor gives them the same ordering preference.
+        let busy = !has_containers
+            && levels >= 2
+            && border.external.iter().map(|&(a, b)| a + b).sum::<i32>() > part.len() as i32
+            && part_units.iter().all(|&i| scene.nodes[i].ports.is_empty());
+        let open = busy && macro_flow.packing == Packing::Open;
+        let mut y_gap = caption_height + 40.;
+        if open {
+            y_gap *= 2.;
+        }
+        if busy {
+            y_gap += 2. * (o.stub + o.margin) + o.lane_spacing;
+        }
+        let y_gap = y_gap * spacing;
+        for (rank, &width) in widths.iter().enumerate() {
+            if rank > 0 {
+                let pr = rank - 1;
+                let last_width = widths[pr];
+                let left_c = rank_has_container[pr];
+                let right_c = rank_has_container[rank];
+                let (direct, span) = required[pr];
+                let span_w = if direct > 0. { direct } else { span };
                 let pair_gap = if !left_c && !right_c {
                     if has_parallel_or_loop {
                         (span_w + 2. * o.stub + 20.).max(80.) * spacing
+                    } else if owner_idx.is_some_and(|i| macro_flow.units[i].feedback.is_some()) {
+                        // Reciprocal links between stacked peers have to
+                        // turn between the interior caption and a stub.
+                        (span_w + 2. * o.stub + 2. * o.margin).max(56.) * spacing
                     } else {
-                        (span_w + 20.).max(56.) * spacing
+                        ((span_w + 20.).max(56.) + if open { o.stub } else { 0. }) * spacing
                     }
                 } else {
-                    let credit = (if left_c { o.container_padding } else { 0. })
-                        + (if right_c { o.container_padding } else { 0. });
-                    let min_gap = if left_c && right_c { 42. } else { 58. };
-                    (span_w + 30. - credit).max(min_gap) * spacing
+                    // Captions need an uninterrupted band between the
+                    // walls. Interior padding is for the crossing shaft,
+                    // and cannot count toward the exterior text width.
+                    if column_ranks[pr] && column_ranks[rank] {
+                        (span_w + 2. * o.stub + 4. * o.margin).max(64.) * spacing
+                    } else {
+                        let min_gap = if left_c && right_c { 42. } else { 58. };
+                        (span_w + 2. * o.margin + 4.).max(min_gap) * spacing
+                    }
+                };
+                // Leave room for the curved end of the contour and
+                // the title between the two vertical runs.
+                let pair_gap = if zone_ranks[pr] || zone_ranks[rank] {
+                    pair_gap.max(7. * o.stub * spacing)
+                } else {
+                    pair_gap
                 };
                 x += (last_width + width) / 2. + pair_gap;
             } else {
                 x += width / 2.;
             }
-            xs.insert(rank, x);
-            prev_rank = Some((rank, width));
+            xs[rank] = x;
         }
-        let mut rows = BTreeMap::<usize, f64>::new();
-        for (&rk, rank_order) in &order_in_rank {
-            let y = rows.entry(rk).or_insert(0.);
+        let mut rows = vec![0f64; levels];
+        let mut max_col_h = 0f64;
+        for (rk, rank_order) in order_in_rank.iter().enumerate() {
+            let mut y = 0.;
             for &i in rank_order {
-                boxes[i].x = xs[&rk];
-                let extra = top_extra(&scene.nodes[units[part[i]]]);
-                boxes[i].y = *y + extra + boxes[i].h / 2.;
-                *y += extra + boxes[i].h + y_gap;
+                boxes[i].x = xs[rk];
+                let extra = top_extra(&scene.nodes[part_units[i]]);
+                boxes[i].y = y + extra + boxes[i].h / 2.;
+                y += extra + boxes[i].h + y_gap;
             }
+            rows[rk] = (y - y_gap).max(0.);
+            max_col_h = max_col_h.max(rows[rk]);
         }
-        let max_col_h = rows
-            .values()
-            .map(|h| (h - y_gap).max(0.))
-            .fold(0., f64::max);
         for (i, r) in boxes.iter_mut().enumerate() {
-            let col_h = (rows[&ranks[i]] - y_gap).max(0.);
-            r.y += (max_col_h - col_h) / 2.;
+            r.y += (max_col_h - rows[ranks[i]]) / 2.;
         }
-        let mut rank_counts = BTreeMap::<usize, usize>::new();
-        for &rk in &ranks {
-            *rank_counts.entry(rk).or_default() += 1;
-        }
-        for i in 0..boxes.len() {
-            if rank_counts[&ranks[i]] != 1 {
-                continue;
-            }
-            let mut peer_bundles = BTreeMap::<usize, usize>::new();
-            for e in &local.edges {
-                let (Some(u), Some(v)) = (local.index(&e.source.node), local.index(&e.target.node))
-                else {
-                    continue;
-                };
-                if u == v {
-                    continue;
-                }
-                if u == i && ranks[v].abs_diff(ranks[i]) == 1 {
-                    *peer_bundles.entry(v).or_default() += 1;
-                } else if v == i && ranks[u].abs_diff(ranks[i]) == 1 {
-                    *peer_bundles.entry(u).or_default() += 1;
-                }
-            }
-            if let Some((&best_peer, &cnt)) = peer_bundles.iter().max_by_key(|(_, c)| *c)
-                && cnt >= 2
-                && peer_bundles
-                    .iter()
-                    .filter(|(k, c)| **k != best_peer && **c == cnt)
-                    .count()
-                    == 0
+        for (i, (_, best)) in preferred.into_iter().enumerate() {
+            if order_in_rank[ranks[i]].len() == 1
+                && let Some(peer) = best
             {
-                boxes[i].y = boxes[best_peer].y;
+                boxes[i].y = boxes[peer].y;
             }
         }
+        let mut component_gap = 36. * spacing;
         // Short-chain and wide-DAG orientation applies to leaf bodies inside root containers.
         if part.iter().all(|&unit| !scene.nodes[units[unit]].container) {
             crate::topology::readable_concept(&local, &mut boxes, o, true);
-            let root_count = scene.nodes.iter().filter(|n| n.parent.is_none()).count();
+            let root_count = index.data[scene.nodes.len()].children.len();
             let owner_id = scene.nodes[units[part[0]]]
                 .parent
                 .as_deref()
@@ -1926,9 +2269,71 @@ fn group(
                     && scene.edges.iter().any(|e| e.target.node == root_leaves[0])
                     && scene.edges.iter().any(|e| e.source.node == root_leaves[0])
             };
+            // Avoid multiplying the entire inner pipeline width across
+            // successive regions. Score columns using the measured nodes.
+            let column = owner_idx.and_then(|i| macro_flow.units[i].column);
+            // A caption too wide for either side of the column will sit
+            // on the line. Leave a visible shaft beyond its background
+            // on both sides, including the arrowhead at the bottom.
+            let hgap = 36. * spacing;
+            let row_width = |boxes: &[Rect], row: &[usize]| {
+                row.iter().map(|&i| boxes[i].w).sum::<f64>()
+                    + hgap * row.len().saturating_sub(1) as f64
+            };
+            // With a split or join the widest row can span several nodes.
+            // A caption beside a single central shaft can use all that space.
+            let span = order_in_rank
+                .iter()
+                .map(|row| row_width(&boxes, row))
+                .fold(0., f64::max);
+            let half = span / 2. + o.container_padding;
+            let needs_inline =
+                caption_width + 2. * crate::labels::CAPTION_PADDING + o.margin + 6. > half;
+            let reserve = if needs_inline { 40. } else { 28. };
+            let vertical_pitch = (caption_height + reserve).max(52.) * spacing;
+            let stack_extent =
+                boxes.iter().map(|r| r.h).sum::<f64>() + (part.len() - 1) as f64 * vertical_pitch;
+            let free_pipeline = is_dag
+                && widths.len() == part.len()
+                && part.len() >= 2
+                && local.edges.len() + 1 == part.len()
+                && forster_constraints.is_empty()
+                && part_units.iter().all(|&i| scene.nodes[i].ports.is_empty())
+                && part_edges.iter().all(|&ei| {
+                    let e = &scene.edges[ei];
+                    [&e.source, &e.target].iter().all(|ep| {
+                        !local.node_index.contains_key(&ep.node)
+                            || matches!(ep.constraint, PortConstraint::Free)
+                    })
+                });
+            // Folding a short relay with two branches on the same
+            // boundary closes the through lane between those branches.
+            let same_side = part.len() == 2
+                && units.len() == 2
+                && border.anchors.len() >= 2
+                && border
+                    .anchors
+                    .iter()
+                    .all(|a| a.side == border.anchors[0].side);
+            let make_column = o.explore_candidates
+                && !same_side
+                && free_pipeline
+                && column.is_some_and(|(_, count)| {
+                    cur_bounds.w * count as f64 / o.target_aspect_ratio
+                        > stack_extent + 2. * o.container_padding
+                });
+            let zone_reverse = owner_idx
+                .filter(|_| free_pipeline && part.len() == units.len())
+                .and_then(|i| {
+                    macro_flow.units[i]
+                        .zone_reverse
+                        .map(|(_, reversed)| reversed)
+                });
             let should_stack_ranks = owner_id.is_some()
                 && is_dag
-                && ((widths.len() >= 3 && cur_bounds.w > 760.)
+                && (make_column
+                    || zone_reverse.is_some()
+                    || (widths.len() >= 3 && cur_bounds.w > 760.)
                     || (is_leaf_bridge_topology && widths.len() >= 2 && cur_bounds.w > 360.)
                     || (root_count >= 4
                         && (3..=4).contains(&part.len())
@@ -1987,17 +2392,19 @@ fn group(
                 && forster_constraints.is_empty()
                 && !owner_idx.is_some_and(|oi| has_node_annotation(scene, oi, o, &["flow"]));
             if (owner_id.is_some() && should_stack_ranks) || port_prefers_tb {
-                let by_rank = &order_in_rank;
                 // If this container only transmits out of its final rank into a non-container
                 // bridge between root platforms, place that exit rank at the top so the dish/port
                 // faces the upper bridge directly without crossing internal stages.
-                let max_rk = *by_rank.keys().max().unwrap();
+                let max_rk = levels - 1;
                 let mut ext_in_any = false;
                 let mut ext_out_max_only = false;
-                if let Some(oid) = owner_id {
-                    for e in &scene.edges {
-                        let s_in = ancestors(scene, &e.source.node).contains(oid);
-                        let t_in = ancestors(scene, &e.target.node).contains(oid);
+                if root_count == 3
+                    && let Some(oid) = owner_id
+                {
+                    for &ei in &edges {
+                        let e = &scene.edges[ei];
+                        let s_in = has_ancestor(scene, &e.source.node, oid);
+                        let t_in = has_ancestor(scene, &e.target.node, oid);
                         if !s_in && t_in {
                             ext_in_any = true;
                         } else if s_in
@@ -2007,7 +2414,7 @@ fn group(
                             let bridge_target = scene
                                 .node(&e.target.node)
                                 .is_some_and(|tn| tn.parent.is_none() && !tn.container);
-                            if ranks[u] == max_rk && bridge_target && root_count == 3 {
+                            if ranks[u] == max_rk && bridge_target {
                                 ext_out_max_only = true;
                             } else {
                                 ext_in_any = true;
@@ -2016,25 +2423,36 @@ fn group(
                     }
                 }
                 let reverse_tb = (ext_out_max_only && !ext_in_any)
+                    || (make_column && column.is_some_and(|(col, _)| col % 2 == 1))
                     || (port_prefers_tb && s_in_n_out > n_in_s_out);
-                let rank_seq: Vec<Vec<usize>> = if reverse_tb {
-                    by_rank.values().rev().cloned().collect()
-                } else {
-                    by_rank.values().cloned().collect()
-                };
-                let vgap = (caption_height + 28.).max(52.) * spacing;
-                let hgap = 36. * spacing;
+                let reverse_tb = zone_reverse.unwrap_or(
+                    reverse_tb
+                        ^ (macro_flow.packing == Packing::Reverse
+                            && free_pipeline
+                            && units.len() > part.len()
+                            && !port_prefers_tb),
+                );
+                let vgap = vertical_pitch
+                    + if zone_reverse.is_some() {
+                        o.stub * spacing
+                    } else {
+                        0.
+                    };
+                if free_pipeline {
+                    // A disconnected component should read as a new group.
+                    component_gap = vgap + o.stub * spacing;
+                }
                 let mut cursor_y = 0.;
-                for row_nodes in rank_seq {
+                for i in 0..levels {
+                    let row_nodes = &order_in_rank[if reverse_tb { levels - 1 - i } else { i }];
                     let row_extra = row_nodes
                         .iter()
                         .map(|&idx| top_extra(&scene.nodes[units[part[idx]]]))
                         .fold(0., f64::max);
                     let row_h = row_nodes.iter().map(|&idx| boxes[idx].h).fold(0., f64::max);
-                    let row_w: f64 = row_nodes.iter().map(|&idx| boxes[idx].w).sum::<f64>()
-                        + hgap * row_nodes.len().saturating_sub(1) as f64;
+                    let row_w = row_width(&boxes, row_nodes);
                     let mut cursor_x = -row_w / 2.;
-                    for idx in row_nodes {
+                    for &idx in row_nodes {
                         boxes[idx].x = cursor_x + boxes[idx].w / 2.;
                         boxes[idx].y = cursor_y + row_extra + row_h / 2.;
                         cursor_x += boxes[idx].w + hgap;
@@ -2098,7 +2516,7 @@ fn group(
             && !owners.is_empty()
             && ranking_graph.edges.len() == local.edges.len()
             && widths.len() == 3
-            && rank_counts.values().all(|&c| c == 1)
+            && order_in_rank.iter().all(|rank| rank.len() == 1)
         {
             let row_bounds = boxes
                 .iter()
@@ -2107,7 +2525,7 @@ fn group(
                 .unwrap_or_default();
             if row_bounds.w > 980. && row_bounds.w / row_bounds.h.max(1.) > 1.8 {
                 let mut seq: Vec<usize> = (0..part.len()).collect();
-                seq.sort_by_key(|&i| ranks[i]);
+                seq.stable_sort_by_key(|&i| ranks[i]);
                 let (u0, u1, u2) = (seq[0], seq[1], seq[2]);
                 if !scene.nodes[units[part[u1]]].container
                     && boxes[u1].h < boxes[u0].h * 0.85
@@ -2143,26 +2561,9 @@ fn group(
         };
         let mut base_x_shift = 0.0;
         let mut base_y_top = bottom;
-        if !in_container && !placed_parts.is_empty() {
-            let cur_ids: BTreeSet<String> = part
-                .iter()
-                .map(|&u| scene.nodes[units[u]].id.clone())
-                .collect();
-            let coupled_prev = placed_parts.iter().find(|(prev_ids, _)| {
-                cur_ids.iter().any(|cid| {
-                    prev_ids
-                        .iter()
-                        .any(|pid| row_coupled.contains(&(cid.clone(), pid.clone())))
-                })
-            });
-            if let Some((_, prev_rect)) = coupled_prev {
-                let max_right = placed_parts
-                    .iter()
-                    .map(|(_, r)| r.right())
-                    .fold(f64::NEG_INFINITY, f64::max);
-                base_x_shift = max_right + 96. * spacing;
-                base_y_top = prev_rect.top();
-            }
+        if same_row[number] != number {
+            base_x_shift = right + 96. * spacing;
+            base_y_top = tops[same_row[number]];
         }
         let mut pin_shift = (0.0, 0.0);
         if !in_container
@@ -2174,7 +2575,7 @@ fn group(
                 .or_else(|| {
                     (0..part.len()).find(|&at| {
                         let gi = units[part[at]];
-                        subtree_has_pin_or_lock(scene, gi, o)
+                        subtree_has_pin_or_lock(scene, index, gi, o)
                     })
                 })
         {
@@ -2188,18 +2589,12 @@ fn group(
         let mut placed_box: Option<Rect> = None;
         for (at, &unit) in part.iter().enumerate() {
             let i = units[unit];
-            if !in_container && subtree_has_pin_or_lock(scene, i, o) {
+            if !in_container && subtree_has_pin_or_lock(scene, index, i, o) {
                 continue;
             }
             let dx = boxes[at].x - ref_x + base_x_shift + pin_shift.0 - rects[i].x;
             let dy = boxes[at].y - bounds.top() + base_y_top + pin_shift.1 - rects[i].y;
-            let id = &scene.nodes[i].id;
-            for (j, r) in rects.iter_mut().enumerate() {
-                if j == i || ancestors(scene, &scene.nodes[j].id).contains(id) {
-                    r.x += dx;
-                    r.y += dy;
-                }
-            }
+            translate_subtree(index, rects, i, dx, dy);
             rects[i].w = boxes[at].w;
             rects[i].h = boxes[at].h;
             let cur_r = with_top_extra(&scene.nodes[i], rects[i]);
@@ -2210,12 +2605,16 @@ fn group(
         }
         let part_rect =
             placed_box.unwrap_or(Rect::new(base_x_shift, base_y_top, bounds.w, bounds.h));
-        let part_ids: BTreeSet<String> = part
-            .iter()
-            .map(|&u| scene.nodes[units[u]].id.clone())
-            .collect();
-        placed_parts.push((part_ids, part_rect));
-        bottom = bottom.max(part_rect.bottom() + (if in_container { 36. } else { 96. }) * spacing);
+        tops[number] = part_rect.top();
+        right = right.max(part_rect.right());
+        bottom = bottom.max(
+            part_rect.bottom()
+                + if in_container {
+                    component_gap
+                } else {
+                    96. * spacing
+                },
+        );
     }
 }
 
@@ -2257,9 +2656,19 @@ mod tests {
         let src = "client -> prod.api: req @label(slot: above)\nprod {\n  api -> worker\n}\nclient @pin(grid: 0, 0)\n";
         let d = crate::compile(src).expect("should compile");
         let opts = LayoutOptions::default();
-        assert!(!should_skip_owner_pack(&d.scene, None, &opts));
+        assert!(!should_skip_owner_pack(
+            &d.scene,
+            &ScopeIndex::new(&d.scene),
+            None,
+            &opts
+        ));
         let prod_idx = d.scene.index("prod").unwrap();
-        assert!(!should_skip_owner_pack(&d.scene, Some(prod_idx), &opts));
+        assert!(!should_skip_owner_pack(
+            &d.scene,
+            &ScopeIndex::new(&d.scene),
+            Some(prod_idx),
+            &opts
+        ));
         let prod = d.layout.nodes["prod"];
         let api = d.layout.nodes["prod.api"];
         let worker = d.layout.nodes["prod.worker"];
@@ -2278,8 +2687,85 @@ mod tests {
         let opts = LayoutOptions::default();
         let a_idx = scene.index("a").unwrap();
         let b_idx = scene.index("b").unwrap();
-        assert!(should_skip_owner_pack(&scene, Some(a_idx), &opts));
-        assert!(!should_skip_owner_pack(&scene, Some(b_idx), &opts));
+        assert!(should_skip_owner_pack(
+            &scene,
+            &ScopeIndex::new(&scene),
+            Some(a_idx),
+            &opts
+        ));
+        assert!(!should_skip_owner_pack(
+            &scene,
+            &ScopeIndex::new(&scene),
+            Some(b_idx),
+            &opts
+        ));
+    }
+
+    #[test]
+    fn scope_index_keeps_parallel_and_cross_boundary_edges_once_in_source_order() {
+        let scene = crate::compile(
+            "other -> exit\nregion { inner { a -> b; a -> b }; c }\nregion.inner.a -> region.c\nother -> region.inner.b\nexit -> region.c",
+        ).unwrap().scene;
+        let index = ScopeIndex::new(&scene);
+        let inner = scene.index("region.inner").unwrap();
+        let outer = scene.index("region").unwrap();
+        assert_eq!(index.subtree(outer).len(), 5);
+        assert_eq!(index.edges(&scene, Some(inner)), [1, 2, 3, 4]);
+        assert_eq!(index.edges(&scene, Some(outer)), [1, 2, 3, 4, 5]);
+        assert_eq!(index.edges(&scene, None), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn split_projection_preserves_parallel_edges_and_scene_indices() {
+        // Interleave declarations and edges from two groups and a singleton.
+        let scene = crate::compile("a\nx\nb\ny\nz\na -> b: first\nx -> y\nb -> a\na -> b: last\n")
+            .unwrap()
+            .scene;
+        let index = ScopeIndex::new(&scene);
+        let roots = &index.data[scene.nodes.len()].children;
+        let mut parts = split_projection(project(&scene, roots, &index.edges(&scene, None)));
+        assert_eq!(parts.len(), 3);
+        let (part, local) = &parts[0];
+        assert_eq!(part, &[0, 2]);
+        assert_eq!(local.index("b"), Some(1));
+        assert_eq!(index.incident(part), [0, 2, 3]);
+        for (edge, i) in local.edges.iter().zip([0, 2, 3]) {
+            assert_eq!(edge.id, scene.edges[i].id);
+        }
+        assert_eq!(parts[1].0, [1, 3]);
+        assert_eq!(parts[1].1.edges.len(), 1);
+        assert_eq!(parts.pop().unwrap().0, [4]);
+    }
+
+    #[test]
+    fn a_free_border_link_does_not_mask_an_explicit_peer() {
+        for links in [
+            "west.a -> east.c\nwest.a.E -> east.d",
+            "west.a.E -> east.d\nwest.a -> east.c",
+        ] {
+            let scene = crate::compile(&format!("west {{ a }}\neast {{ c -> d }}\n{links}\n"))
+                .unwrap()
+                .scene;
+            let index = ScopeIndex::new(&scene);
+            let flow = compute_macro_flow(&scene, &index, &containers_postorder(&scene));
+            let owner = scene.index("west").unwrap();
+            let mut rects = vec![Rect::new(0., 0., 100., 50.); scene.nodes.len()];
+            rects[scene.index("east.d").unwrap()].y = 120.;
+            let border = project_border_info(
+                &scene,
+                &index.edges(&scene, Some(owner)),
+                &index.data[owner].children,
+                &rects,
+                Some(owner),
+                &flow,
+                &LayoutOptions::default(),
+            );
+            assert_eq!(border.external, [(0, 2)]);
+            assert_eq!(border.anchors.len(), 1);
+            assert_eq!(border.anchors[0].side, Side::E);
+            assert!(border.anchors[0].explicit_side);
+            assert!((border.anchors[0].hint_pos - 0.7).abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -2289,7 +2775,8 @@ mod tests {
         let scene = compiled.scene;
         let opts = LayoutOptions::default();
         let owners = containers_postorder(&scene);
-        let macro_flow = compute_macro_flow(&scene, &owners);
+        let index = ScopeIndex::new(&scene);
+        let macro_flow = compute_macro_flow(&scene, &index, &owners);
         let rects = vec![Rect::new(0., 0., 100., 50.); scene.nodes.len()];
 
         let west_idx = scene.index("west").unwrap();
@@ -2302,6 +2789,7 @@ mod tests {
             .collect();
         let west_border = project_border_info(
             &scene,
+            &index.edges(&scene, Some(west_idx)),
             &west_children,
             &rects,
             Some(west_idx),
@@ -2322,6 +2810,7 @@ mod tests {
             .collect();
         let east_border = project_border_info(
             &scene,
+            &index.edges(&scene, Some(east_idx)),
             &east_children,
             &rects,
             Some(east_idx),
@@ -2334,15 +2823,101 @@ mod tests {
     }
 
     #[test]
+    fn every_four_node_dag_preserves_its_precedences() {
+        // Every DAG has some topological order. Try all 24 and all 64
+        // subsets of the forward edges in each order, including shortcuts.
+        for a in 0..4 {
+            for b in 0..4 {
+                for c in 0..4 {
+                    if a == b || a == c || b == c {
+                        continue;
+                    }
+                    let d = 6 - a - b - c;
+                    let possible = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)];
+                    for mask in 0..64 {
+                        let edges: Vec<_> = possible
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| mask & (1 << i) != 0)
+                            .map(|(_, &edge)| edge)
+                            .collect();
+                        for weights in [
+                            [(0.5, 1); 4],
+                            [(1., 1), (0., 2), (0.75, 1), (0.25, 3)],
+                            [(1e-12, 1), (0., 1), (-1e-12, 2), (0., 2)],
+                        ] {
+                            let order = forster_constrained_order(&[0, 1, 2, 3], &weights, &edges);
+                            let mut position = [usize::MAX; 4];
+                            for (i, &u) in order.iter().enumerate() {
+                                position[u] = i;
+                            }
+                            assert!(!position.contains(&usize::MAX));
+                            for &(u, v) in &edges {
+                                assert!(position[u] < position[v], "{edges:?} gave {order:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adjacent_exchange_matches_full_inversion_count() {
+        fn count(order: &[usize], lanes: &[Vec<f64>]) -> usize {
+            let mut total = 0;
+            for (i, &a) in order.iter().enumerate() {
+                for &b in &order[i + 1..] {
+                    for &first in &lanes[a] {
+                        total += lanes[b]
+                            .iter()
+                            .filter(|&&other| other + 1e-6 < first)
+                            .count();
+                    }
+                }
+            }
+            total
+        }
+        let mut seed = 145_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        for _ in 0..256 {
+            let mut order = [0, 1, 2, 3, 4];
+            let lanes: Vec<Vec<_>> = order
+                .iter()
+                .map(|_| {
+                    (0..next() % 7)
+                        .map(|_| (next() % 9) as f64 + (next() % 3) as f64 * 1e-6)
+                        .collect()
+                })
+                .collect();
+            for i in 0..order.len() - 1 {
+                let before = count(&order, &lanes);
+                let changes = exchange_improves(&lanes[order[i]], &lanes[order[i + 1]]);
+                order.swap(i, i + 1);
+                assert_eq!(changes, count(&order, &lanes) < before);
+            }
+        }
+    }
+
+    #[test]
+    fn merging_a_shortcut_cannot_skip_a_required_middle_node() {
+        let nodes = [0, 1, 2];
+        let barycenters = [(1., 1), (0., 1), (0.5, 1)];
+        let ordered = forster_constrained_order(&nodes, &barycenters, &[(0, 1), (0, 2), (2, 1)]);
+        assert_eq!(ordered, [0, 2, 1]);
+    }
+
+    #[test]
     fn forster_constrained_order_respects_precedence_and_minimizes_crossings() {
         // Nodes 0, 1, 2 in rank; unconstrained barycenters say [0: 0.9, 1: 0.2, 2: 0.8].
         // With constraint (0 < 1), 0 & 1 merge with weighted bary (0.9 + 0.2)/2 = 0.55 < 0.8,
         // so final order must keep 0 before 1, then 2 => [0, 1, 2].
         let nodes = vec![0usize, 1, 2];
-        let raw_bary = BTreeMap::from([(0, 0.9), (1, 0.2), (2, 0.8)]);
-        let weights = BTreeMap::from([(0, 1), (1, 1), (2, 1)]);
-        let tie_slot = BTreeMap::from([(0, 0), (1, 1), (2, 2)]);
-        let ordered = forster_constrained_order(&nodes, &raw_bary, &weights, &[(0, 1)], &tie_slot);
+        let barycenters = [(0.9, 1), (0.2, 1), (0.8, 1)];
+        let ordered = forster_constrained_order(&nodes, &barycenters, &[(0, 1)]);
         assert_eq!(ordered, vec![0, 1, 2]);
         let pos_0 = ordered.iter().position(|&x| x == 0).unwrap();
         let pos_1 = ordered.iter().position(|&x| x == 1).unwrap();
@@ -2363,7 +2938,7 @@ mod tests {
             explore_candidates: true,
             ..LayoutOptions::default()
         };
-        pack(&scene, &mut rects, &opts_explore, 1.0);
+        pack(&scene, &mut rects, &opts_explore, 1.0, Packing::Normal);
         let s1 = rects[scene.index("box_c.s1").unwrap()];
         let s2 = rects[scene.index("box_c.s2").unwrap()];
         let s3 = rects[scene.index("box_c.s3").unwrap()];

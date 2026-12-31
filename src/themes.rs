@@ -1,6 +1,6 @@
 //! Curated color palettes and Base16 scheme loading with WCAG contrast guarantees.
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, collections::BTreeMap, path::Path};
+use std::{borrow::Cow, path::Path};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemePalette {
@@ -101,7 +101,15 @@ impl ThemePalette {
     pub fn from_base16_str(spec: &str) -> Result<Self, crate::Error> {
         let mut scheme: Option<String> = None;
         let mut variant: Option<bool> = None;
-        let mut raw = BTreeMap::<String, Rgb>::new();
+        let mut raw = [None; 16];
+        let mut record = |key: &str, value: &str| {
+            if let Some([digit]) = key.as_bytes().strip_prefix(b"base0")
+                && let Some(index) = char::from(*digit).to_digit(16)
+                && let Some(hex) = parse_hex(value)
+            {
+                raw[index as usize] = Some(hex);
+            }
+        };
 
         if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(spec)
         {
@@ -122,12 +130,8 @@ impl ThemePalette {
                 .and_then(|v| v.as_object())
                 .unwrap_or(&map);
             for (k, v) in palette_map {
-                let key = k.trim().to_ascii_lowercase();
-                if key.starts_with("base0")
-                    && key.len() == 6
-                    && let Some(hex) = v.as_str().and_then(parse_hex)
-                {
-                    raw.insert(key, hex);
+                if let Some(value) = v.as_str() {
+                    record(&k.trim().to_ascii_lowercase(), value);
                 }
             }
         } else {
@@ -154,24 +158,17 @@ impl ThemePalette {
                         "light" => Some(false),
                         _ => None,
                     };
-                } else if key.starts_with("base0")
-                    && key.len() == 6
-                    && let Some(hex) = parse_hex(val)
-                {
-                    raw.insert(key, hex);
+                } else {
+                    record(&key, val);
                 }
             }
         }
 
-        let keys = [
-            "base00", "base01", "base02", "base03", "base04", "base05", "base06", "base07",
-            "base08", "base09", "base0a", "base0b", "base0c", "base0d", "base0e", "base0f",
-        ];
         let mut slots = [Rgb(0, 0, 0); 16];
-        for (idx, k) in keys.iter().enumerate() {
-            slots[idx] = *raw
-                .get(*k)
-                .ok_or_else(|| crate::Error::Layout(format!("Base16 scheme missing slot {k}")))?;
+        for (idx, color) in raw.into_iter().enumerate() {
+            slots[idx] = color.ok_or_else(|| {
+                crate::Error::Layout(format!("Base16 scheme missing slot base0{idx:x}"))
+            })?;
         }
         let label = scheme.unwrap_or_else(|| "Base16 Custom".to_string());
         let id = format!("base16-{}", slugify(&label));

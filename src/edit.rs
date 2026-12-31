@@ -1,7 +1,8 @@
 //! Typed, atomic UTF-8 source edits and semantic canvas gesture synthesis.
+use crate::collections::{CollectTree, StableSort};
 use crate::{
     Error,
-    layout::{GRID, Layout, Point, Rect},
+    layout::{Layout, Point, Rect, effective_annotations},
     model::*,
     syntax::{self, Kind, Span},
 };
@@ -32,7 +33,7 @@ impl TextPatch {
 /// Validate all patches against the same source, then apply from right to left.
 pub fn apply_patches(source: &str, patches: &[TextPatch]) -> Result<String, Error> {
     let mut sorted: Vec<_> = patches.iter().collect();
-    sorted.sort_by_key(|p| (p.delete_range.start, p.delete_range.end));
+    sorted.stable_sort_by_key(|p| (p.delete_range.start, p.delete_range.end));
     for (i, p) in sorted.iter().enumerate() {
         let r = p.delete_range;
         if r.start > r.end
@@ -134,6 +135,15 @@ pub fn apply_ops(
     ops: &[DiagramEditOp],
     placement: Placement,
 ) -> Result<EditResult, Error> {
+    apply_ops_in(source, ops, placement, None)
+}
+
+pub(crate) fn apply_ops_in(
+    source: &str,
+    ops: &[DiagramEditOp],
+    placement: Placement,
+    variant: Option<&str>,
+) -> Result<EditResult, Error> {
     let layout = placement == Placement::Layout
         || placement == Placement::Auto
             && ops
@@ -146,7 +156,7 @@ pub fn apply_ops(
         batches: Vec::new(),
     };
     for op in ops {
-        let mut patches = patches_for(&result.source, op, layout)?;
+        let mut patches = patches_for(&result.source, op, layout, variant)?;
         if let DiagramEditOp::LockPort { node, port, spec } = op {
             let scene = lower(&syntax::parse(&result.source));
             if scene.node(node).is_some_and(|n| n.ports.contains_key(port)) {
@@ -164,7 +174,7 @@ pub fn apply_ops(
                         patches.push(TextPatch::replace(&result.source, span, format!("#{port}")));
                     }
                 }
-                patches.sort_by_key(|p| p.delete_range.start);
+                patches.stable_sort_by_key(|p| p.delete_range.start);
                 patches.dedup_by_key(|p| p.delete_range);
             }
         }
@@ -182,7 +192,30 @@ pub fn apply_ops(
     }
     Ok(result)
 }
-fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<TextPatch>, Error> {
+fn editable_pin<'a>(
+    scene: &'a SceneGraph,
+    node: &'a Node,
+    variant: Option<&str>,
+) -> Option<&'a Annotation> {
+    scene
+        .layout_rules
+        .iter()
+        .rev()
+        .filter(|r| r.target == node.id && r.variant.as_deref() == variant)
+        .find_map(|r| r.annotations.iter().find(|a| a.name == "pin"))
+        .or_else(|| {
+            node.annotations
+                .iter()
+                .find(|a| variant.is_none() && a.name == "pin")
+        })
+}
+
+fn patches_for(
+    source: &str,
+    op: &DiagramEditOp,
+    separate: bool,
+    variant: Option<&str>,
+) -> Result<Vec<TextPatch>, Error> {
     let parse = syntax::parse(source);
     let scene = lower(&parse);
     match op {
@@ -218,14 +251,7 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
                 }
                 attrs.insert("lock".into(), format!("[w: {w}g, h: {h}g]"));
             }
-            let existing = scene
-                .layout_rules
-                .iter()
-                .rev()
-                .find(|r| r.variant.is_none() && r.target == *node)
-                .and_then(|r| r.annotations.iter().find(|a| a.name == "pin"))
-                .or_else(|| n.annotations.iter().find(|a| a.name == "pin"));
-            if let Some(a) = existing {
+            if let Some(a) = editable_pin(&scene, n, variant) {
                 return update_annotation(
                     source,
                     a,
@@ -241,8 +267,14 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
                     },
                 );
             }
-            if separate || !n.explicit || n.origin.layout_rule.is_some() {
-                upsert_layout(source, &scene, node, "pin", attrs)
+            if variant.is_some()
+                && size_lock.is_none()
+                && let Some(lock) = editable_pin(&scene, n, None).and_then(|p| p.attrs.get("lock"))
+            {
+                attrs.insert("lock".into(), lock.text.clone());
+            }
+            if separate || variant.is_some() || !n.explicit || n.origin.layout_rule.is_some() {
+                upsert_layout(source, &scene, node, "pin", attrs, variant)
             } else {
                 let at = inline_insertion(source, n.origin.primary_decl);
                 Ok(vec![TextPatch::insert(
@@ -497,11 +529,13 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
             if scene.edge(edge).is_none() {
                 return Err(Error::Edit(format!("unknown edge {edge}")));
             }
-            let attrs = BTreeMap::from([
+            let attrs = [
                 ("segment".into(), segment_idx.to_string()),
                 ("lane".into(), format!("{lane_grid}g")),
-            ]);
-            upsert_layout(source, &scene, edge, "route", attrs)
+            ]
+            .into_iter()
+            .collect_tree();
+            upsert_layout(source, &scene, edge, "route", attrs, variant)
         }
         DiagramEditOp::ResetLabel { edge } => {
             let e = scene
@@ -509,7 +543,9 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
                 .ok_or_else(|| Error::Edit(format!("unknown edge {edge}")))?;
             let mut patches = Vec::new();
             for a in e.annotations.iter().filter(|a| {
-                a.name == "label" && (a.attrs.contains_key("x") || a.attrs.contains_key("y"))
+                variant.is_none()
+                    && a.name == "label"
+                    && (a.attrs.contains_key("x") || a.attrs.contains_key("y"))
             }) {
                 if a.attrs.keys().all(|k| k == "x" || k == "y") {
                     patches.push(remove_preserving_comments(source, a.span));
@@ -520,7 +556,7 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
             for rule in scene
                 .layout_rules
                 .iter()
-                .filter(|r| r.target == *edge && r.variant.is_none())
+                .filter(|r| r.target == *edge && r.variant.as_deref() == variant)
             {
                 for a in rule.annotations.iter().filter(|a| {
                     a.name == "label" && (a.attrs.contains_key("x") || a.attrs.contains_key("y"))
@@ -556,10 +592,13 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
                 &scene,
                 edge,
                 "label",
-                BTreeMap::from([
+                [
                     ("x".into(), position.x.to_string()),
                     ("y".into(), position.y.to_string()),
-                ]),
+                ]
+                .into_iter()
+                .collect_tree(),
+                variant,
             )
         }
         DiagramEditOp::SlideLabel { edge, slot, t_arc } => {
@@ -574,7 +613,7 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
                 &scene,
                 edge,
                 "label",
-                BTreeMap::from([
+                [
                     (
                         "slot".into(),
                         match slot {
@@ -585,7 +624,10 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
                         .into(),
                     ),
                     ("slide".into(), t_arc.to_string()),
-                ]),
+                ]
+                .into_iter()
+                .collect_tree(),
+                variant,
             )
         }
         DiagramEditOp::UnpinEntities { targets } => {
@@ -594,13 +636,17 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
                 let n = scene
                     .node(target)
                     .ok_or_else(|| Error::Edit(format!("unknown node {target}")))?;
-                for a in n.annotations.iter().filter(|a| a.name == "pin") {
+                for a in n
+                    .annotations
+                    .iter()
+                    .filter(|a| variant.is_none() && a.name == "pin")
+                {
                     patches.push(remove_preserving_comments(source, a.span));
                 }
                 for rule in scene
                     .layout_rules
                     .iter()
-                    .filter(|r| r.target == *target && r.variant.is_none())
+                    .filter(|r| r.target == *target && r.variant.as_deref() == variant)
                 {
                     for a in rule.annotations.iter().filter(|a| a.name == "pin") {
                         let span = if rule.annotations.len() == 1 {
@@ -612,7 +658,7 @@ fn patches_for(source: &str, op: &DiagramEditOp, separate: bool) -> Result<Vec<T
                     }
                 }
             }
-            patches.sort_by_key(|p| p.delete_range.start);
+            patches.stable_sort_by_key(|p| p.delete_range.start);
             patches.dedup_by_key(|p| p.delete_range);
             Ok(patches)
         }
@@ -798,7 +844,15 @@ fn update_annotation(
         .attrs
         .iter()
         .map(|(key, value)| {
-            let colon = source[a.span.start..value.span.start].rfind(':').unwrap() + a.span.start;
+            // A bare flag occupies its own span, with no colon or separate
+            // value. It must survive edits to neighboring attributes.
+            if value.span.text(source) == key && value.text == "true" {
+                return (key.as_str(), value.span.start, value.span);
+            }
+            let Some(colon) = source[a.span.start..value.span.start].rfind(':') else {
+                return (key.as_str(), value.span.start, value.span);
+            };
+            let colon = colon + a.span.start;
             let before = source[a.span.start..colon].trim_end();
             let mut start = a.span.start + before.len();
             while start > a.span.start {
@@ -812,7 +866,7 @@ fn update_annotation(
             (key.as_str(), start, value.span)
         })
         .collect();
-    entries.sort_by_key(|e| e.1);
+    entries.stable_sort_by_key(|e| e.1);
     let mut i = 0;
     let mut remaining = entries.len();
     while i < entries.len() {
@@ -872,15 +926,21 @@ fn upsert_layout(
     target: &str,
     name: &str,
     attrs: BTreeMap<String, String>,
+    variant: Option<&str>,
 ) -> Result<Vec<TextPatch>, Error> {
     if let Some(rule) = scene
         .layout_rules
         .iter()
         .rev()
-        .find(|r| r.target == target && r.variant.is_none())
+        .find(|r| r.target == target && r.variant.as_deref() == variant)
     {
         if let Some(a) = rule.annotations.iter().find(|a| a.name == name) {
-            return update_annotation(source, a, &attrs, &[]);
+            let remove: &[&str] = if name == "label" && attrs.contains_key("slide") {
+                &["x", "y"]
+            } else {
+                &[]
+            };
+            return update_annotation(source, a, &attrs, remove);
         }
         let at = inline_insertion(source, rule.span);
         return Ok(vec![TextPatch::insert(
@@ -888,6 +948,20 @@ fn upsert_layout(
             format!(" @{name}({})", format_attrs(&attrs)),
         )]);
     }
+    let target = if target.contains("->") {
+        format!("({})", target.replace("->", " -> "))
+    } else {
+        target.into()
+    };
+    let line = format!("  {target} @{name}({})", format_attrs(&attrs));
+    insert_layout_rules(source, &line, variant)
+}
+
+fn insert_layout_rules(
+    source: &str,
+    line: &str,
+    variant: Option<&str>,
+) -> Result<Vec<TextPatch>, Error> {
     let parse = syntax::parse(source);
     let block = parse
         .syntax()
@@ -895,15 +969,15 @@ fn upsert_layout(
         .filter(|n| n.kind() == Kind::LayoutBlock)
         .filter(|n| {
             let s = n.text().to_string();
-            !s.trim_start().starts_with("@layout(") && !s.trim_start().starts_with("@layout (")
+            let tokens = syntax::lex(&s);
+            let mut header = syntax::significant(&tokens).take_while(|t| t.kind != Kind::LBrace);
+            let name = header
+                .find(|t| t.kind == Kind::LParen)
+                .and_then(|_| header.next())
+                .map(|t| t.text(&s));
+            name == variant
         })
         .last();
-    let target = if target.contains("->") {
-        format!("({})", target.replace("->", " -> "))
-    } else {
-        target.into()
-    };
-    let line = format!("  {target} @{name}({})", format_attrs(&attrs));
     let nl = newline(source);
     if let Some(block) = block {
         let close = block
@@ -911,7 +985,7 @@ fn upsert_layout(
             .filter_map(|e| e.into_token())
             .filter(|t| t.kind() == Kind::RBrace)
             .last()
-            .unwrap();
+            .ok_or_else(|| Error::Edit("cannot insert into an unclosed layout block".into()))?;
         let at = Span::from(close.text_range()).start;
         let line_start = source[..at].rfind('\n').map(|i| i + 1).unwrap_or(at);
         let at = if source[line_start..at].trim().is_empty() {
@@ -934,9 +1008,23 @@ fn upsert_layout(
             } else {
                 format!("{nl}{nl}")
             };
+        let suffix = if let Some(name) = variant {
+            if !matches!(
+                syntax::lex(name).as_slice(),
+                [syntax::Token {
+                    kind: Kind::Ident,
+                    ..
+                }]
+            ) {
+                return Err(Error::Edit("layout variant must be an identifier".into()));
+            }
+            format!("({name})")
+        } else {
+            String::new()
+        };
         Ok(vec![TextPatch::insert(
             source.len(),
-            format!("{prefix}@layout {{{nl}{line}{nl}}}{nl}"),
+            format!("{prefix}@layout{suffix} {{{nl}{line}{nl}}}{nl}"),
         )])
     }
 }
@@ -948,47 +1036,64 @@ pub struct Drag {
 // Freeze automatic axes for a manual canvas gesture while retaining declared
 // relative anchors, existing locks, comments and topology text.
 pub(crate) fn anchor_geometry(
-    source: &str,
-    node: &str,
-    bounds: crate::layout::Rect,
-    grid: f64,
+    diagram: &crate::Diagram,
+    options: &crate::LayoutOptions,
 ) -> Result<String, Error> {
-    let scene = lower(&syntax::parse(source));
-    let n = scene
-        .node(node)
-        .ok_or_else(|| Error::Edit(format!("unknown node {node}")))?;
-    let existing = scene
-        .layout_rules
-        .iter()
-        .rev()
-        .find(|r| r.variant.is_none() && r.target == node)
-        .and_then(|r| r.annotations.iter().find(|a| a.name == "pin"))
-        .or_else(|| n.annotations.iter().find(|a| a.name == "pin"));
-    let mut attrs = BTreeMap::new();
-    if !existing.is_some_and(|a| a.attrs.contains_key("grid")) {
-        for (key, value) in [("x", bounds.x), ("y", bounds.y)] {
-            if !existing.is_some_and(|a| a.attrs.contains_key(key)) {
-                attrs.insert(key.into(), format!("{}g", value / grid));
+    let source = &diagram.parse.source;
+    let scene = &diagram.scene;
+    let variant = options.variant.as_deref();
+    let sizes = crate::layout::intrinsic_sizes(scene, options)?;
+    let mut patches = Vec::new();
+    let mut lines = Vec::new();
+    for (n, size) in scene.nodes.iter().zip(sizes) {
+        let bounds = diagram.layout.nodes[&n.id];
+        let editable = editable_pin(scene, n, variant);
+        let existing = editable.or_else(|| editable_pin(scene, n, None));
+        let mut attrs = BTreeMap::new();
+        if !existing.is_some_and(|a| a.attrs.contains_key("grid")) {
+            for (key, value) in [("x", bounds.x), ("y", bounds.y)] {
+                if !existing.is_some_and(|a| a.attrs.contains_key(key)) {
+                    attrs.insert(key.into(), format!("{}g", value / options.grid));
+                }
             }
         }
+        if !existing.is_some_and(|a| a.attrs.contains_key("lock")) {
+            // A reroute can release a slot even on a stationary neighbor.
+            // Preserve only expanded dimensions and container boundaries.
+            let group = n.container && !crate::layout::is_record_shape(&n.shape);
+            let mut dimensions = Vec::new();
+            for (key, actual, natural) in [("w", bounds.w, size.x), ("h", bounds.h, size.y)] {
+                if group || actual > natural + 1e-5 {
+                    dimensions.push(format!("{key}: {}g", actual / options.grid));
+                }
+            }
+            if !dimensions.is_empty() {
+                attrs.insert("lock".into(), format!("[{}]", dimensions.join(", ")));
+            }
+        }
+        if attrs.is_empty() {
+            continue;
+        }
+        if let Some(a) = editable {
+            patches.extend(update_annotation(source, a, &attrs, &[])?);
+        } else {
+            // A named pin replaces the entire inherited annotation. Copy
+            // the existing axes and size locks into the new override.
+            if let Some(a) = existing {
+                attrs.extend(a.attrs.iter().map(|(k, v)| (k.clone(), v.text.clone())));
+            }
+            lines.push(format!("  {} @pin({})", n.id, format_attrs(&attrs)));
+        }
     }
-    if n.container
-        && !crate::layout::is_record_shape(&n.shape)
-        && !existing.is_some_and(|a| a.attrs.contains_key("lock"))
-    {
-        attrs.insert(
-            "lock".into(),
-            format!("[w: {}g, h: {}g]", bounds.w / grid, bounds.h / grid),
-        );
+    // All offsets are relative to the same immutable snapshot. Insert
+    // the new rules together instead of parsing once for every node.
+    if !lines.is_empty() {
+        patches.extend(insert_layout_rules(
+            source,
+            &lines.join(newline(source)),
+            variant,
+        )?);
     }
-    if attrs.is_empty() {
-        return Ok(source.into());
-    }
-    let patches = if let Some(a) = existing {
-        update_annotation(source, a, &attrs, &[])?
-    } else {
-        upsert_layout(source, &scene, node, "pin", attrs)?
-    };
     apply_patches(source, &patches)
 }
 /// Return true if a relation constrains the X coordinate (`false` for Y).
@@ -1002,7 +1107,7 @@ pub(crate) fn relation_constrains_x(r: &Relation) -> bool {
 }
 
 /// Return true if `remaining` members of `r` still satisfy its `distribute` constraints.
-pub(crate) fn distribute_subset_valid(
+fn distribute_subset_valid(
     r: &Relation,
     remaining: &[&str],
     rects: &BTreeMap<NodeId, Rect>,
@@ -1045,21 +1150,68 @@ pub(crate) fn distribute_subset_valid(
     }
 }
 
-fn has_axis_pin(scene: &SceneGraph, id: &str, is_x: bool) -> bool {
+fn has_axis_pin(scene: &SceneGraph, id: &str, is_x: bool, variant: Option<&str>) -> bool {
     let Some(node) = scene.node(id) else {
         return false;
     };
     let key = if is_x { "x" } else { "y" };
-    let has_pin = |anns: &[Annotation]| {
-        anns.iter()
-            .filter(|a| a.name == "pin")
-            .any(|a| a.attrs.contains_key("grid") || a.attrs.contains_key(key))
-    };
-    has_pin(&node.annotations)
-        || scene
-            .layout_rules
-            .iter()
-            .any(|r| r.variant.is_none() && r.target == id && has_pin(&r.annotations))
+    effective_annotations(scene, id, &node.annotations, variant)
+        .iter()
+        .any(|a| a.name == "pin" && (a.attrs.contains_key("grid") || a.attrs.contains_key(key)))
+}
+
+/// Removing one member can invalidate the pitch of another distribution.
+/// Repeat until all surviving fixed subsets still satisfy their gaps.
+/// A pointer preview anchors every bystander. A snapping edit leaves
+/// automatic positions free to move with the remaining relation.
+pub(crate) fn relax_distributions<'a>(
+    scene: &'a SceneGraph,
+    layout: &Layout,
+    positions: &BTreeMap<NodeId, Point>,
+    options: &crate::LayoutOptions,
+    removed: &mut [BTreeSet<&'a str>; 2],
+    anchored: bool,
+    mut on_break: impl FnMut(&'a str, Axis),
+) {
+    loop {
+        let mut changed = false;
+        for r in &scene.relations {
+            if !r.distribute {
+                continue;
+            }
+            let broken = &mut removed[(r.axis == Axis::Row) as usize];
+            if broken.is_empty() {
+                continue;
+            }
+            let remaining: Vec<_> = r
+                .members
+                .iter()
+                .map(String::as_str)
+                .filter(|id| !broken.contains(id))
+                .collect();
+            let min = if r.gap_grid.is_some() { 2 } else { 3 };
+            let x = relation_constrains_x(r);
+            if remaining.len() >= min
+                && remaining.len() < r.members.len()
+                && (anchored
+                    || remaining.iter().all(|&id| {
+                        positions.contains_key(id)
+                            || has_axis_pin(scene, id, x, options.variant.as_deref())
+                    }))
+                && !distribute_subset_valid(r, &remaining, &layout.nodes, positions, options.grid)
+            {
+                for id in remaining {
+                    if broken.insert(id) {
+                        on_break(id, r.axis);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// Convert canvas positions into semantic edits. Positions are node centroids in pixels.
@@ -1068,6 +1220,20 @@ pub fn synthesize_drag(
     layout: &Layout,
     drags: &[Drag],
 ) -> Result<Vec<DiagramEditOp>, Error> {
+    synthesize_drag_with_options(scene, layout, drags, &Default::default())
+}
+
+/// Infer semantic snapping edits using a document's grid and active layout.
+pub fn synthesize_drag_with_options(
+    scene: &SceneGraph,
+    layout: &Layout,
+    drags: &[Drag],
+    options: &crate::LayoutOptions,
+) -> Result<Vec<DiagramEditOp>, Error> {
+    let grid = options.grid;
+    if !grid.is_finite() || grid <= 0. {
+        return Err(Error::Edit("invalid drag grid".into()));
+    }
     let mut drag_positions = BTreeMap::new();
     for drag in drags {
         if !drag.position.x.is_finite() || !drag.position.y.is_finite() {
@@ -1080,10 +1246,16 @@ pub fn synthesize_drag(
             .nodes
             .get(&drag.node)
             .ok_or_else(|| Error::Edit("node is absent from layout".into()))?;
-        drag_positions.insert(drag.node.clone(), drag.position);
+        if drag_positions
+            .insert(drag.node.clone(), drag.position)
+            .is_some()
+        {
+            return Err(Error::Edit("duplicate drag node".into()));
+        }
     }
 
-    let mut broken_relations: BTreeSet<(NodeId, bool)> = BTreeSet::new();
+    // Keep each axis independent and borrow IDs for repeated membership checks.
+    let mut broken_relations = [BTreeSet::<&str>::new(), BTreeSet::new()];
     let mut ops = Vec::new();
     for drag in drags {
         let n = scene.node(&drag.node).unwrap();
@@ -1109,7 +1281,7 @@ pub fn synthesize_drag(
             if r.members
                 .iter()
                 .any(|peer| (disp(peer) - id_disp).abs() >= 24.)
-                && broken_relations.insert((n.id.clone(), is_row))
+                && broken_relations[is_row as usize].insert(&n.id)
             {
                 ops.push(DiagramEditOp::BreakAlignment {
                     node: n.id.clone(),
@@ -1153,7 +1325,7 @@ pub fn synthesize_drag(
                 node: n.id.clone(),
                 pin: PinExpr::AxisLock {
                     axis,
-                    coord_grid: (coordinate / GRID).round() as i32,
+                    coord_grid: (coordinate / grid).round() as i32,
                 },
                 size_lock: None,
             });
@@ -1198,14 +1370,14 @@ pub fn synthesize_drag(
                 .into_iter()
                 .flatten()
             })
-            .filter(|(_, _, _, dist)| *dist <= 6. * GRID)
+            .filter(|(_, _, _, dist)| *dist <= 6. * grid)
             .min_by(|a, b| a.3.total_cmp(&b.3));
         let grid_offset = |px: f64, min_px: f64| {
-            let g = (px / GRID).round().max((min_px / GRID).ceil()) + 0.0;
+            let g = (px / grid).round().max((min_px / grid).ceil()) + 0.0;
             format!("{g}g")
         };
         let grid_abs = |px: f64| {
-            let g = (px / GRID).round() + 0.0;
+            let g = (px / grid).round() + 0.0;
             format!("{g}g")
         };
         let pin = if let Some((c, r, side, _)) = container {
@@ -1245,8 +1417,8 @@ pub fn synthesize_drag(
             }
         } else {
             PinExpr::AbsoluteGrid {
-                x: (drag.position.x / GRID).round() as i32,
-                y: (drag.position.y / GRID).round() as i32,
+                x: (drag.position.x / grid).round() as i32,
+                y: (drag.position.y / grid).round() as i32,
             }
         };
         ops.push(DiagramEditOp::PinNode {
@@ -1255,44 +1427,19 @@ pub fn synthesize_drag(
             size_lock: None,
         });
     }
-    // If breaking a member out of a `distribute` relation leaves pinned members
-    // whose coordinates conflict with the remaining spacing rule, dissolve it.
-    loop {
-        let mut changed = false;
-        for r in &scene.relations {
-            if !r.distribute {
-                continue;
-            }
-            let is_row = r.axis == Axis::Row;
-            let remaining: Vec<&str> = r
-                .members
-                .iter()
-                .filter(|m| !broken_relations.contains(&(m.to_string(), is_row)))
-                .map(String::as_str)
-                .collect();
-            let min_remaining = if r.gap_grid.is_some() { 2 } else { 3 };
-            let is_x = relation_constrains_x(r);
-            if remaining.len() >= min_remaining
-                && remaining.len() < r.members.len()
-                && remaining
-                    .iter()
-                    .all(|id| drag_positions.contains_key(*id) || has_axis_pin(scene, id, is_x))
-                && !distribute_subset_valid(r, &remaining, &layout.nodes, &drag_positions, GRID)
-            {
-                for m in remaining {
-                    if broken_relations.insert((m.to_string(), is_row)) {
-                        ops.push(DiagramEditOp::BreakAlignment {
-                            node: m.to_string(),
-                            axis: r.axis,
-                        });
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    relax_distributions(
+        scene,
+        layout,
+        &drag_positions,
+        options,
+        &mut broken_relations,
+        false,
+        |id, axis| {
+            ops.push(DiagramEditOp::BreakAlignment {
+                node: id.to_owned(),
+                axis,
+            });
+        },
+    );
     Ok(ops)
 }

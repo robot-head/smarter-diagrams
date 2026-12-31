@@ -171,6 +171,10 @@ impl Parse {
         }
         let mut source = self.source.to_string();
         source.replace_range(span.range(), insert);
+        Ok(self.reparse_applied(span, insert, source))
+    }
+    /// A document has already validated and applied its single patch.
+    pub(crate) fn reparse_applied(&self, span: Span, insert: &str, source: String) -> Self {
         if self.errors.is_empty()
             && !insert.contains(['{', '}', '\n', '\r', ';'])
             && !span
@@ -202,17 +206,17 @@ impl Parse {
                             && children[0].as_node().is_some()
                         {
                             let green = self.green.replace_child(i, children[0].to_owned());
-                            return Ok(Self {
+                            return Self {
                                 source: source.into(),
                                 green,
                                 errors: Vec::new(),
-                            });
+                            };
                         }
                     }
                 }
             }
         }
-        Ok(parse(&source))
+        parse(&source)
     }
 }
 pub fn lex(source: &str) -> Vec<Token> {

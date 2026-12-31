@@ -1,0 +1,9 @@
+ui: Web { token: Cache; ui: User portal; ui -> token: POST }
+svc: Application { pay: Card processing; api: Authentication service; users: Identity provider; api -> users: lookup; api -> pay: charge }
+data: Stores { items: Ledger [shape: database]; logs: History [shape: database]; users: Members [shape: database] }
+svc.pay -> ui.ui: result
+ui.token -> svc.api: dispatch
+svc.api -> data.logs: append
+svc.pay -> data.items: issue
+svc.users -> data.users: read
+data.users -> svc.api: return profile

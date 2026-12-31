@@ -62,12 +62,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "-h" | "--help" => {
                 println!(
-                    "smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME] [--step NAME] [--theme NAME] [--theme-file PATH] [--format svg|json|check|lint|png|pdf|gif|apng] [--frames N] [--fps N] [--events E1,E2,...] [--no-explore-candidates]\nsmarter-diagrams mcp\nsmarter-diagrams lsp\nPNG/PDF/GIF/APNG require cargo install --features export. Omit INPUT to read stdin."
+                    "smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME] [--step NAME] [--variant NAME] [--theme NAME] [--theme-file PATH] [--format svg|json|check|lint|png|pdf|gif|apng] [--frames N] [--fps N] [--events E1,E2,...] [--no-explore-candidates]\nsmarter-diagrams mcp\nsmarter-diagrams lsp\nPNG/PDF/GIF/APNG require cargo install --features export. Omit INPUT to read stdin."
                 );
                 return Ok(());
             }
             "-o" | "--output" => output = Some(args.next().ok_or("missing output path")?),
             "--format" => format = args.next().ok_or("missing format")?,
+            "--variant" => options.variant = Some(args.next().ok_or("missing layout variant")?),
             "--view" => view = Some(args.next().ok_or("missing view name")?),
             "--step" => step_name = Some(args.next().ok_or("missing step name")?),
             "--theme" => theme_name = Some(args.next().ok_or("missing theme name")?),
@@ -112,6 +113,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         d.scene = smarter_diagrams::views::project(&d.scene, &name)?;
         d.layout = smarter_diagrams::layout::layout(&d.scene, &options, None)?;
     }
+    if let Some(name) = &step_name {
+        match format.as_str() {
+            "json" | "check" | "lint" => {
+                d = smarter_diagrams::views::step_diagram(&d, name, &options)?;
+            }
+            "gif" | "apng" => {
+                return Err("--step selects a single frame. Omit it to animate all steps".into());
+            }
+            _ => {}
+        }
+    }
     let active_theme = if let Some(path) = theme_file {
         let spec = std::fs::read_to_string(&path)?;
         Some(smarter_diagrams::themes::ThemePalette::from_base16_str(
@@ -130,9 +142,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let render_svg =
         |diagram: &smarter_diagrams::Diagram| -> Result<String, Box<dyn std::error::Error>> {
             if let Some(ref step) = step_name {
-                Ok(smarter_diagrams::views::step_svg(
+                Ok(smarter_diagrams::views::step_svg_with_options(
                     diagram,
                     step,
+                    &options,
                     active_theme.as_ref(),
                 )?)
             } else {
@@ -158,15 +171,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "pdf" => smarter_diagrams::export::pdf(&render_svg(&d)?)?,
         #[cfg(feature = "export")]
         "gif" => {
-            let svgs =
-                collect_animation_frames(d, active_theme.as_ref(), frames, events_arg.as_deref())?;
+            let svgs = collect_animation_frames(
+                d,
+                &options,
+                active_theme.as_ref(),
+                frames,
+                events_arg.as_deref(),
+            )?;
             let delay_cs = (100u32 / u32::from(fps)).clamp(2, 500) as u16;
             smarter_diagrams::export::gif(&svgs, 1., delay_cs)?
         }
         #[cfg(feature = "export")]
         "apng" => {
-            let svgs =
-                collect_animation_frames(d, active_theme.as_ref(), frames, events_arg.as_deref())?;
+            let svgs = collect_animation_frames(
+                d,
+                &options,
+                active_theme.as_ref(),
+                frames,
+                events_arg.as_deref(),
+            )?;
             let delay_ms = (1000u32 / u32::from(fps)).clamp(20, 5000) as u16;
             smarter_diagrams::export::apng(&svgs, 1., delay_ms)?
         }
@@ -188,6 +211,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(feature = "export")]
 fn collect_animation_frames(
     d: smarter_diagrams::Diagram,
+    options: &smarter_diagrams::LayoutOptions,
     theme: Option<&smarter_diagrams::themes::ThemePalette>,
     frames: usize,
     events_arg: Option<&str>,
@@ -255,40 +279,29 @@ fn collect_animation_frames(
     if has_sim {
         let mut sim = smarter_diagrams::simulation::Simulation::from_scene(&d.scene)?;
         let mut out = Vec::with_capacity(frames);
-        out.push(smarter_diagrams::statecharts::simulation_frame_svg(
-            &d, &sim,
-        ));
+        out.push(smarter_diagrams::statecharts::simulation_frame_svg_with_theme(&d, &sim, theme));
         for _ in 1..frames {
             sim.advance(0.25)?;
-            out.push(smarter_diagrams::statecharts::simulation_frame_svg(
-                &d, &sim,
-            ));
+            out.push(
+                smarter_diagrams::statecharts::simulation_frame_svg_with_theme(&d, &sim, theme),
+            );
         }
         return Ok(out);
     }
 
-    if let Some(flow) = d.scene.flows.first() {
-        let mut out = Vec::with_capacity(flow.steps.len().max(1));
-        for step in 0..flow.steps.len().max(1) {
-            out.push(smarter_diagrams::render::flow_frame_svg(
-                &d.scene, &d.layout, &flow.id, step,
+    if let Some(flow) = d.scene.flows.iter().find(|f| !f.edges.is_empty()) {
+        let mut out = Vec::with_capacity(flow.edges.len());
+        for step in 0..flow.edges.len() {
+            out.push(smarter_diagrams::render::flow_frame_svg_with_theme(
+                &d.scene, &d.layout, &flow.id, step, theme,
             )?);
         }
         return Ok(out);
     }
 
-    let step_views: Vec<_> = d
-        .scene
-        .views
-        .iter()
-        .filter(|v| v.kind == smarter_diagrams::model::ViewKind::Step)
-        .collect();
-    if !step_views.is_empty() {
-        let mut out = Vec::with_capacity(step_views.len());
-        for sv in step_views {
-            out.push(smarter_diagrams::views::step_svg(&d, &sv.id, theme)?);
-        }
-        return Ok(out);
+    let steps = smarter_diagrams::views::step_frames(&d, options, theme)?;
+    if !steps.is_empty() {
+        return Ok(steps);
     }
 
     let single = match theme {

@@ -1,4 +1,5 @@
 //! Accessible, deterministic vector output. User strings are always XML escaped.
+use crate::collections::{CollectTree, StableSort};
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,7 +23,7 @@ pub(crate) fn namespace_svg(svg: String) -> String {
         .skip(1)
         .filter_map(|s| s.split('"').next())
         .map(|id| (id.to_owned(), format!("{prefix}-{id}")))
-        .collect();
+        .collect_tree();
     // The emitter quotes attributes and escapes user strings. Rewrite only
     // reference attributes, preserving captions, descriptions and aria-labels.
     let mut output = String::with_capacity(svg.len());
@@ -61,11 +62,21 @@ pub(crate) fn namespace_svg(svg: String) -> String {
                     .unwrap_or_else(|| value.to_owned()),
                 "mask" | "clip-path" | "filter" | "fill" | "stroke" | "style" | "marker-start"
                 | "marker-mid" | "marker-end" => {
-                    let mut value = value.to_owned();
-                    for (old, new) in &ids {
-                        value = value.replace(&format!("url(#{old})"), &format!("url(#{new})"));
+                    // Look up references in this attribute. Iterating over
+                    // every ID for each stroke made large SVGs quadratic.
+                    let mut tail = value;
+                    while let Some((head, url)) = tail.split_once("url(#")
+                        && let Some((id, rest)) = url.split_once(')')
+                    {
+                        output.push_str(head);
+                        output.push_str("url(#");
+                        output.push_str(ids.get(id).map(String::as_str).unwrap_or(id));
+                        output.push(')');
+                        tail = rest;
                     }
-                    value
+                    output.push_str(tail);
+                    at = finish;
+                    continue;
                 }
                 _ => value.to_owned(),
             };
@@ -92,10 +103,10 @@ pub(crate) fn flow_caption(scene: &SceneGraph, edge: &Edge) -> Option<String> {
         Some(format!(
             "{}{}",
             steps.join("/"),
-            if edge.label.is_empty() {
+            if edge.caption().is_empty() {
                 String::new()
             } else {
-                format!(" · {}", edge.label)
+                format!(" · {}", edge.caption())
             }
         ))
     }
@@ -219,6 +230,8 @@ pub fn description(scene: &SceneGraph) -> String {
                     endpoint(&e.target),
                     if e.label.is_empty() {
                         String::new()
+                    } else if e.label.starts_with("via ") {
+                        format!(" {}", inline(&e.label))
                     } else {
                         format!(" via {}", inline(&e.label))
                     }
@@ -320,8 +333,9 @@ fn ellipse_y_range_on_span(e: crate::zones::ZoneEllipse, x0: f64, x1: f64) -> (f
     if x_bot >= lo - 1e-6 && x_bot <= hi + 1e-6 {
         max_y = max_y.max(e.cy + ry_eff);
     }
-    for i in 0..=8 {
-        let x = lo + (hi - lo) * (i as f64) / 8.;
+    // The two extrema and intersections with the two vertical
+    // sides are the only possible bounds on this interval.
+    for x in [lo, hi] {
         let delta = ((x - e.cx) / rx_eff).clamp(-1., 1.).acos();
         for t in [phi_x + delta, phi_x - delta] {
             let y = e.cy + ay * t.cos() + by * t.sin();
@@ -354,16 +368,14 @@ fn zone_title_at(
         .iter()
         .filter(|n| {
             zone.members.contains(&n.id)
-                || crate::model::ancestors(scene, &n.id)
-                    .iter()
-                    .any(|id| zone.members.contains(id))
+                || crate::model::parent_ids(scene, &n.id)
+                    .any(|id| zone.members.iter().any(|m| m == id))
         })
         .map(|n| n.id.as_str())
-        .collect();
+        .collect_tree();
 
     let clear = |r: Rect| {
-        !e.contains(r.center())
-            && !occupied.iter().any(|old| r.inflate(4.).intersects(*old))
+        !occupied.iter().any(|old| r.inflate(4.).intersects(*old))
             && !scene.nodes.iter().any(|n| {
                 let node = l.nodes[&n.id];
                 if crate::layout::container_header_rect_with_ports(n, node, &l.ports)
@@ -384,7 +396,10 @@ fn zone_title_at(
                     4.
                 };
                 r.inflate(node_pad).intersects(node)
-                    && !(n.container && node.inflate(-6.).encloses(r.inflate(4.)))
+                    // A zone spanning several owners must not look like
+                    // a subsection of the first owner it intersects.
+                    && !(n.container && node.inflate(-6.).encloses(r.inflate(4.))
+                        && zone.members.iter().all(|id| l.nodes.get(id).is_some_and(|b| node.encloses(*b))))
             })
             && !l.routes.values().any(|route| {
                 route
@@ -398,9 +413,25 @@ fn zone_title_at(
                 .any(|label| r.inflate(4.).intersects(label.bounds))
     };
 
+    // A roomy cap can carry its own title. An exterior title between
+    // this zone and an unrelated wire may read as a caption on the wire.
+    // Convexity makes the four corners sufficient for full enclosure.
+    let inset = Rect::new(x_top, eb.top() + h / 2. + 20., w, h);
+    let outer = inset.inflate(8.);
+    if [outer.left(), outer.right()].iter().all(|&x| {
+        e.contains(Point::new(x, outer.top())) && e.contains(Point::new(x, outer.bottom()))
+    }) && clear(inset)
+        && !other_ellipses
+            .iter()
+            .any(|other| other.contains(inset.center()))
+    {
+        return Some(inset);
+    }
     let xs_from = |anchor: f64| -> Vec<f64> {
-        let min_x = eb.left() + w / 2.;
-        let max_x = eb.right() - w / 2.;
+        // A wide title can extend past a narrow cap. Keep its center
+        // over the ellipse before considering more distant rows.
+        let min_x = eb.left();
+        let max_x = eb.right();
         if max_x <= min_x {
             return vec![e.cx];
         }
@@ -434,7 +465,8 @@ fn zone_title_at(
                         y_max + h / 2. + 6. + offset
                     };
                     let r = Rect::new(x, y, w, h);
-                    if clear(r)
+                    if !e.contains(r.center())
+                        && clear(r)
                         && (!avoid_other_zones
                             || !other_ellipses
                                 .iter()
@@ -461,36 +493,86 @@ fn zone_title_at(
         .fold(eb.top(), f64::min);
     Some(Rect::new(e.cx, top - h / 2. - 16., w, h))
 }
-fn crossing_gaps(l: &Layout, visible: impl Fn(&str) -> bool) -> BTreeMap<String, Vec<Point>> {
+// Vias can run diagonally. Use the exact grid intersection for ordinary
+// routes and exclude endpoint touches on both kinds of segment.
+fn ink_crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let (ex, ey) = (d.x - c.x, d.y - c.y);
+    if (dx.abs() < 1e-6 || dy.abs() < 1e-6) && (ex.abs() < 1e-6 || ey.abs() < 1e-6) {
+        return crate::routing::proper_crossing(a, b, c, d).then(|| {
+            if dx.abs() < 1e-6 {
+                Point::new(a.x, c.y)
+            } else {
+                Point::new(c.x, a.y)
+            }
+        });
+    }
+    let det = dx * ey - dy * ex;
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let (x, y) = (c.x - a.x, c.y - a.y);
+    let t = (x * ey - y * ex) / det;
+    let u = (x * dy - y * dx) / det;
+    if t <= 1e-6 || u <= 1e-6 || t >= 1. - 1e-6 || u >= 1. - 1e-6 {
+        return None;
+    }
+    Some(a.offset(t * dx, t * dy))
+}
+
+fn crossing_gaps(l: &Layout, visible: impl Fn(&str) -> bool) -> BTreeMap<String, EdgeMask> {
     let routes: Vec<_> = l
         .routes
         .iter()
         .filter(|(id, _)| visible(id))
         .map(|(id, r)| (id, crate::routing::coalesced(&r.points)))
         .collect();
-    let mut gaps: BTreeMap<String, Vec<Point>> = BTreeMap::new();
+    let mut gaps: BTreeMap<String, EdgeMask> = BTreeMap::new();
     for (i, (aid, a)) in routes.iter().enumerate() {
         for (bid, b) in &routes[i + 1..] {
             for p in a.windows(2) {
                 for q in b.windows(2) {
-                    if !crate::routing::proper_crossing(p[0], p[1], q[0], q[1]) {
+                    let Some(point) = ink_crossing(p[0], p[1], q[0], q[1]) else {
                         continue;
-                    }
-                    let (vertical, point) = if (p[0].x - p[1].x).abs() < 1e-6 {
-                        (*aid, Point::new(p[0].x, q[0].y))
-                    } else {
-                        (*bid, Point::new(q[0].x, p[0].y))
                     };
-                    if [a.first(), a.last(), b.first(), b.last()]
-                        .into_iter()
-                        .flatten()
-                        .any(|end| end.distance(point) < 12.)
+                    let (vertical, horizontal) = if (p[0].x - p[1].x).abs() < 1e-6 {
+                        ((*aid, a, p), (*bid, b, q))
+                    } else {
+                        ((*bid, b, q), (*aid, a, p))
+                    };
+                    // Keep the arrow intact when a different wire crosses
+                    // a short stub. Cutting the other shaft leaves a white
+                    // margin around the head instead of a false junction.
+                    let clearance =
+                        |p: &[Point]| point.distance(p[0]).min(point.distance(p[p.len() - 1]));
+                    let dv = clearance(vertical.1);
+                    let dh = clearance(horizontal.1);
+                    // Away from arrowheads, avoid cutting the rounded
+                    // corner off a short leg. Interrupt the longer run.
+                    let turn = clearance(vertical.2);
+                    let under = if (dv < 16. && dh > dv)
+                        || (dv.min(dh) >= 16. && turn < 12. && clearance(horizontal.2) > turn)
                     {
-                        continue;
-                    }
-                    let points = gaps.entry(vertical.clone()).or_default();
-                    if !points.iter().any(|p| p.distance(point) < 1e-6) {
-                        points.push(point);
+                        horizontal.0
+                    } else {
+                        vertical.0
+                    };
+                    let mut radius: f64 = if dv.min(dh) < 12. { 7. } else { 4. };
+                    let cuts = &mut gaps.entry(under.clone()).or_default().crossings;
+                    if !cuts.iter().any(|(p, _)| p.distance(point) < 1e-6) {
+                        // Two nearby cuts in one shaft can leave a tiny
+                        // dot that looks like a junction. Join their masks.
+                        for (p, prior) in &mut *cuts {
+                            let d = p.distance(point);
+                            if d < 12.
+                                && ((p.x - point.x).abs() < 1e-6 || (p.y - point.y).abs() < 1e-6)
+                            {
+                                let reach = d / 2. + 0.5;
+                                *prior = prior.max(reach);
+                                radius = radius.max(reach);
+                            }
+                        }
+                        cuts.push((point, radius));
                     }
                 }
             }
@@ -500,7 +582,7 @@ fn crossing_gaps(l: &Layout, visible: impl Fn(&str) -> bool) -> BTreeMap<String,
 }
 #[derive(Default)]
 struct EdgeMask {
-    crossings: Vec<Point>,
+    crossings: Vec<(Point, f64)>,
     knockouts: Vec<Rect>,
 }
 
@@ -509,18 +591,7 @@ fn edge_masks(
     l: &Layout,
     visible: impl Fn(&str) -> bool,
 ) -> BTreeMap<String, EdgeMask> {
-    let mut masks: BTreeMap<String, EdgeMask> = crossing_gaps(l, &visible)
-        .into_iter()
-        .map(|(id, crossings)| {
-            (
-                id,
-                EdgeMask {
-                    crossings,
-                    knockouts: Vec::new(),
-                },
-            )
-        })
-        .collect();
+    let mut masks = crossing_gaps(l, &visible);
     for label in &l.labels {
         if label.knockout
             && !label.callout
@@ -605,15 +676,7 @@ pub fn svg_with_theme(
     l: &Layout,
     theme: Option<&crate::themes::ThemePalette>,
 ) -> String {
-    let owned;
-    let resolved = match theme {
-        Some(t) => Some(t),
-        None => {
-            owned = scene.theme.as_deref().and_then(crate::themes::by_name);
-            owned.as_ref()
-        }
-    };
-    svg_themed_with_decorations(scene, l, resolved, |_| true, |_, _| String::new())
+    svg_themed_with_decorations(scene, l, theme, |_| true, |_, _| String::new())
 }
 
 // Decorations belong inside the node's opacity group and below its text.
@@ -623,8 +686,7 @@ pub(crate) fn svg_with_decorations(
     edge_visible: impl Fn(&str) -> bool,
     decorate: impl Fn(&Node, Rect) -> String,
 ) -> String {
-    let owned = scene.theme.as_deref().and_then(crate::themes::by_name);
-    svg_themed_with_decorations(scene, l, owned.as_ref(), edge_visible, decorate)
+    svg_themed_with_decorations(scene, l, None, edge_visible, decorate)
 }
 
 fn write_link_open(s: &mut String, href: &str) {
@@ -675,7 +737,7 @@ pub(crate) fn svg_themed_with_decorations(
     edge_visible: impl Fn(&str) -> bool,
     decorate: impl Fn(&Node, Rect) -> String,
 ) -> String {
-    svg_themed_with_bounds(scene, l, None, theme, edge_visible, decorate)
+    svg_themed_with_bounds(scene, l, None, theme, None, &edge_visible, &decorate)
 }
 
 pub(crate) fn svg_themed_with_bounds(
@@ -683,13 +745,33 @@ pub(crate) fn svg_themed_with_bounds(
     l: &Layout,
     explicit_bounds: Option<Rect>,
     theme: Option<&crate::themes::ThemePalette>,
-    edge_visible: impl Fn(&str) -> bool,
-    decorate: impl Fn(&Node, Rect) -> String,
+    focus: Option<(&str, usize)>,
+    edge_visible: &dyn Fn(&str) -> bool,
+    decorate: &dyn Fn(&Node, Rect) -> String,
 ) -> String {
+    // Emit focus classes while writing each group. Replacing a substring
+    // for each muted node scanned and copied the entire SVG on every hover.
+    let visible = focus.map(|(id, hops)| {
+        crate::views::causal_cone(scene, id, hops, crate::views::Direction::Both)
+    });
+    let group = |n: &Node| {
+        if visible.as_ref().is_some_and(|v| !v.contains(&n.id)) {
+            r#"<g class="context-node" data-focus-opacity="0.35""#
+        } else {
+            "<g"
+        }
+    };
+    let owned;
+    let theme = if theme.is_some() {
+        theme
+    } else {
+        owned = scene.theme.as_deref().and_then(crate::themes::by_name);
+        owned.as_ref()
+    };
     let ellipses = all_zone_ellipses(scene, l);
     let titles = zone_titles_from_ellipses(scene, l, &ellipses);
     let bounds = explicit_bounds.unwrap_or_else(|| bounds_with(scene, l, &ellipses, &titles));
-    let masks = edge_masks(scene, l, &edge_visible);
+    let masks = edge_masks(scene, l, edge_visible);
     let theme_attrs = theme
         .map(|t| {
             format!(
@@ -722,10 +804,12 @@ pub(crate) fn svg_themed_with_bounds(
         bounds.h,
         escape(&description(scene))
     );
+    // Match the precision of the paths and viewBox. Subpixel solver noise
+    // in hidden geometry must not change the IDs of an identical drawing.
     for (i, (_, em)) in masks.iter().enumerate() {
         let _ = write!(
             s,
-            "<defs><mask id=\"gap-{i}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"white\"/>",
+            "<defs><mask id=\"gap-{i}\" maskUnits=\"userSpaceOnUse\" x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\"><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"white\"/>",
             bounds.left(),
             bounds.top(),
             bounds.w,
@@ -735,10 +819,10 @@ pub(crate) fn svg_themed_with_bounds(
             bounds.w,
             bounds.h
         );
-        for p in &em.crossings {
+        for (p, radius) in &em.crossings {
             let _ = write!(
                 s,
-                "<circle data-crossing=\"true\" cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"black\"/>",
+                "<circle data-crossing=\"true\" cx=\"{:.2}\" cy=\"{:.2}\" r=\"{radius}\" fill=\"black\"/>",
                 p.x, p.y
             );
         }
@@ -779,7 +863,8 @@ pub(crate) fn svg_themed_with_bounds(
         };
         let _ = write!(
             s,
-            "<g data-node=\"{}\" data-shape=\"container\" aria-label=\"{}\"><rect data-silhouette=\"true\" x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"12\" fill=\"var(--sd-container,#f0f4f9)\" stroke=\"var(--sd-muted,#73869b)\"{dash}/>",
+            "{} data-node=\"{}\" data-shape=\"container\" aria-label=\"{}\"><rect data-silhouette=\"true\" x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"12\" fill=\"var(--sd-container,#f0f4f9)\" stroke=\"var(--sd-muted,#73869b)\"{dash}/>",
+            group(n),
             escape(&n.id),
             escape(&n.label),
             r.left(),
@@ -815,7 +900,7 @@ pub(crate) fn svg_themed_with_bounds(
         .flows
         .iter()
         .flat_map(|f| f.edges.iter().map(String::as_str))
-        .collect();
+        .collect_tree();
     for e in &scene.edges {
         let r = &l.routes[&e.id];
         let (extra_class, dash) = if !e.attrs.contains_key("phantom") {
@@ -891,7 +976,8 @@ pub(crate) fn svg_themed_with_bounds(
         }
         let _ = write!(
             s,
-            "<g data-node=\"{}\" data-shape=\"{}\" aria-label=\"{}\"><title>{}</title>",
+            "{} data-node=\"{}\" data-shape=\"{}\" aria-label=\"{}\"><title>{}</title>",
+            group(n),
             escape(&n.id),
             escape(&n.shape),
             escape(&n.label),
@@ -899,7 +985,7 @@ pub(crate) fn svg_themed_with_bounds(
         );
         match n.shape.as_str() {
             "initial" => {
-                let rad = (r.w.min(r.h) / 2.).max(6.);
+                let rad = crate::shapes::corner_radius(&n.shape, r);
                 let _ = write!(
                     s,
                     "<circle data-silhouette=\"true\" cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\" fill=\"var(--sd-ink,#1c2a3a)\" stroke=\"var(--sd-ink,#1c2a3a)\"/>",
@@ -907,8 +993,8 @@ pub(crate) fn svg_themed_with_bounds(
                 );
             }
             "final" => {
-                let outer_r = (r.w.min(r.h) / 2.).max(8.);
-                let inner_r = (outer_r * 0.56).max(4.);
+                let outer_r = crate::shapes::corner_radius(&n.shape, r);
+                let inner_r = outer_r * 0.56;
                 let _ = write!(
                     s,
                     "<circle data-silhouette=\"true\" cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\" fill=\"var(--sd-surface,#ffffff)\" stroke=\"var(--sd-ink,#1c2a3a)\" stroke-width=\"2\"/><circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\" fill=\"var(--sd-ink,#1c2a3a)\"/>",
@@ -916,7 +1002,7 @@ pub(crate) fn svg_themed_with_bounds(
                 );
             }
             "history" | "deep_history" => {
-                let rad = (r.w.min(r.h) / 2.).max(8.);
+                let rad = crate::shapes::corner_radius(&n.shape, r);
                 let _ = write!(
                     s,
                     "<circle data-silhouette=\"true\" cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\" fill=\"var(--sd-cache,#fff1d6)\" stroke=\"var(--sd-cache-border,#95723b)\" stroke-width=\"1.5\"/>",
@@ -1106,7 +1192,8 @@ pub(crate) fn svg_themed_with_bounds(
                     Some((p, y))
                 })
                 .collect();
-            fixed_ports.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.id.cmp(&b.0.id)));
+            fixed_ports
+                .stable_sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.id.cmp(&b.0.id)));
             for (pidx, &(p, y)) in fixed_ports.iter().enumerate() {
                 if pidx > 0 {
                     let ry = (fixed_ports[pidx - 1].1 + y) / 2.;
@@ -1241,17 +1328,7 @@ pub(crate) fn svg_themed_with_bounds(
         } else if matches!(n.shape.as_str(), "initial" | "final") {
             // Initial and final pseudostate markers render only geometry and accessible labels.
         } else {
-            let raw_title = crate::labels::node_title(n);
-            let default_label = n.label.is_empty()
-                || n.label == n.id
-                || n.id.rsplit('.').next().is_some_and(|tail| tail == n.label);
-            let title_text: &str = if n.shape == "history" && default_label {
-                "H"
-            } else if n.shape == "deep_history" && default_label {
-                "H*"
-            } else {
-                &raw_title
-            };
+            let title_text = crate::labels::node_title(n);
             let _ = write!(
                 s,
                 "<text class=\"node-title\" text-anchor=\"middle\" dominant-baseline=\"central\" x=\"{:.2}\" y=\"{:.2}\">{}</text>",
@@ -1267,7 +1344,7 @@ pub(crate) fn svg_themed_with_bounds(
                     0.
                 },
                 text_content(
-                    title_text,
+                    &title_text,
                     r.x + crate::shapes::title_gutter(&n.shape) / 2.,
                     20.
                 )
@@ -1399,9 +1476,11 @@ pub(crate) fn svg_themed_with_bounds(
         if let Some(href) = &edge_link {
             write_link_open(&mut s, href);
         }
+        // These coordinates are the next gesture's grab origin. Keep
+        // fractional pointer motion even when the painted SVG rounds it.
         let _ = write!(
             s,
-            "<g data-label=\"{}\" data-draggable-label=\"{}\" data-label-x=\"{}\" data-label-y=\"{}\" data-knockout=\"{}\">",
+            "<g data-label=\"{}\" data-draggable-label=\"{}\" data-label-x=\"{:.6}\" data-label-y=\"{:.6}\" data-knockout=\"{}\">",
             escape(&label.feature),
             scene.edge(&label.feature).is_some(),
             label.bounds.x,
@@ -1416,6 +1495,9 @@ pub(crate) fn svg_themed_with_bounds(
         };
         let flow = scene.flows.iter().any(|f| f.edges.contains(&label.feature));
         if flow || label.knockout && !label.callout {
+            // The mask cuts the label's own edge. The opaque backing must
+            // stay inside the clearance reserved against adjacent strokes.
+            let padding = if flow { 4. } else { 2. };
             let inside_container = !flow
                 && scene.nodes.iter().any(|n| {
                     n.container
@@ -1425,10 +1507,10 @@ pub(crate) fn svg_themed_with_bounds(
             let _ = write!(
                 s,
                 "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"5\" fill=\"{}\"/>",
-                r.left() - 4.,
-                r.top() - 4.,
-                r.w + 8.,
-                r.h + 8.,
+                r.left() - padding,
+                r.top() - padding,
+                r.w + 2. * padding,
+                r.h + 2. * padding,
                 if flow {
                     "var(--sd-flow,#356bd9)"
                 } else if inside_container {
@@ -1467,11 +1549,11 @@ pub(crate) fn svg_themed_with_bounds(
         );
         let _ = write!(
             s,
-            "<text data-zone-label=\"{}\" x=\"{}\" y=\"{}\" style=\"font-weight:600;fill:var(--sd-zone-text,#29493f);paint-order:stroke;stroke:var(--sd-bg,#ffffff);stroke-width:3;stroke-linejoin:round\">{}</text>",
+            "<text data-zone-label=\"{}\" text-anchor=\"middle\" x=\"{}\" y=\"{}\" style=\"font-weight:600;fill:var(--sd-zone-text,#29493f);paint-order:stroke;stroke:var(--sd-bg,#ffffff);stroke-width:3;stroke-linejoin:round\">{}</text>",
             escape(&z.id),
-            r.left() + 8.,
+            r.x,
             r.y + 4.,
-            text_content(&z.label, r.left() + 8., 18.)
+            text_content(&z.label, r.x, 18.)
         );
     }
     s.push_str("</svg>\n");
@@ -1594,21 +1676,26 @@ pub fn at_arc(points: &[Point], t: f64) -> Point {
 
 /// Hover/focus projection using causal cones; topology and coordinates stay unchanged.
 pub fn focused_svg(scene: &SceneGraph, l: &Layout, focus: &str, hops: usize) -> String {
-    let mut svg = svg(scene, l);
-    for (id, tone) in crate::views::attention(scene, Some(focus), hops) {
-        if tone.opacity >= 1. {
-            continue;
-        }
-        svg = svg.replace(
-            &format!("<g data-node=\"{}\"", escape(&id)),
-            &format!(
-                "<g class=\"context-node\" data-focus-opacity=\"{}\" data-node=\"{}\"",
-                tone.opacity,
-                escape(&id)
-            ),
-        );
-    }
-    svg
+    focused_svg_with_theme(scene, l, focus, hops, None)
+}
+
+/// Dim nodes outside the focus radius using the selected diagram palette.
+pub fn focused_svg_with_theme(
+    scene: &SceneGraph,
+    l: &Layout,
+    focus: &str,
+    hops: usize,
+    theme: Option<&crate::themes::ThemePalette>,
+) -> String {
+    svg_themed_with_bounds(
+        scene,
+        l,
+        None,
+        theme,
+        Some((focus, hops)),
+        &|_| true,
+        &|_, _| String::new(),
+    )
 }
 
 /// Resolve OKLCH into deterministic sRGB plus alpha for SVG, PDF and PNG backends.
@@ -1667,6 +1754,17 @@ pub fn flow_frame_svg(
     id: &str,
     step: usize,
 ) -> Result<String, crate::Error> {
+    flow_frame_svg_with_theme(scene, l, id, step, None)
+}
+
+/// Render a single flow frame with an optional export palette.
+pub fn flow_frame_svg_with_theme(
+    scene: &SceneGraph,
+    l: &Layout,
+    id: &str,
+    step: usize,
+    theme: Option<&crate::themes::ThemePalette>,
+) -> Result<String, crate::Error> {
     let flow = scene
         .flows
         .iter()
@@ -1689,12 +1787,93 @@ pub fn flow_frame_svg(
             },
         );
     }
-    Ok(svg(&graph, l))
+    // Keep canonical geometry and the common frame, but use only the
+    // step numbers in this prefix. A future unlabeled arrow has no badge.
+    let mut frame = l.clone();
+    frame.labels.retain_mut(|label| {
+        if scene.flows.iter().any(|f| f.edges.contains(&label.feature))
+            && let Some(e) = graph.edge(&label.feature)
+        {
+            let text = flow_caption(&graph, e).unwrap_or_else(|| e.caption().to_owned());
+            if text.is_empty() {
+                return false;
+            }
+            label.text = crate::labels::wrap_text(&text, (label.bounds.w - 16. + 1e-6).max(1.));
+        }
+        true
+    });
+    Ok(svg_themed_with_bounds(
+        &graph,
+        &frame,
+        Some(bounds(scene, l)),
+        theme,
+        None,
+        &|_| true,
+        &|_, _| String::new(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_zone_groups_its_remote_member_and_carries_its_title_inside() {
+        let d = crate::compile(include_str!("../examples/architecture.diagram")).unwrap();
+        let nodes = &d.layout.nodes;
+        assert!((nodes["client"].x - nodes["kms"].x).abs() < 1e-6);
+        assert!((nodes["prod.auth"].y - nodes["kms"].y).abs() < 1e-6);
+        let https = d
+            .layout
+            .labels
+            .iter()
+            .find(|l| l.feature == "client->prod.gateway")
+            .unwrap();
+        assert!(https.horizontal && !https.callout);
+        assert!(https.bounds.bottom() <= https.anchor.y - 10. + 1e-6);
+        let ellipses = all_zone_ellipses(&d.scene, &d.layout);
+        let titles = zone_titles_from_ellipses(&d.scene, &d.layout, &ellipses);
+        assert_eq!(titles.len(), 1);
+        let title = titles[0].1;
+        for x in [title.left(), title.right()] {
+            for y in [title.top(), title.bottom()] {
+                assert!(ellipses[0].unwrap().contains(Point::new(x, y)));
+            }
+        }
+        assert!(!title.intersects(https.bounds));
+    }
+
+    #[test]
+    fn multiple_local_svg_references_keep_their_targets() {
+        let svg = namespace_svg(
+            r#"<svg id="a"><path id="ab" style="fill:url(#a);stroke:url(#ab);mask:url(#other)"/><text>url(#a)</text></svg>"#.into()
+        );
+        let id = svg
+            .split("id=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(id.starts_with("sd-"));
+        assert!(svg.contains(&format!(
+            "fill:url(#{id});stroke:url(#{id}b);mask:url(#other)"
+        )));
+        assert!(svg.contains("<text>url(#a)</text>"));
+    }
+
+    #[test]
+    fn diagonal_vias_receive_gaps_only_at_interior_intersections() {
+        let p = Point::new;
+        let (a, b) = (p(-20., -10.), p(20., 10.));
+        assert_eq!(
+            ink_crossing(a, b, p(-20., 10.), p(20., -10.)),
+            Some(p(0., 0.))
+        );
+        assert_eq!(ink_crossing(a, b, p(20., 0.), p(20., 15.)), None);
+        assert_eq!(ink_crossing(a, b, p(10., 5.), p(10., -10.)), None);
+        assert_eq!(ink_crossing(a, b, a, b), None);
+    }
 
     #[test]
     fn crossing_gaps_include_collinear_stub_vertices_but_not_junctions() {
@@ -1726,12 +1905,37 @@ mod tests {
             ),
         );
         assert_eq!(
-            crossing_gaps(&l, |_| true)["vertical"],
-            vec![Point::new(0., 0.)]
+            crossing_gaps(&l, |_| true)["vertical"].crossings,
+            vec![(Point::new(0., 0.), 4.)]
         );
         assert!(crossing_gaps(&l, |id| id != "horizontal").is_empty());
+        l.routes.insert(
+            "second".into(),
+            route("second", vec![Point::new(-40., 10.), Point::new(40., 10.)]),
+        );
+        let pair = crossing_gaps(&l, |_| true);
+        let cuts = &pair["vertical"].crossings;
+        assert_eq!(cuts.len(), 2);
+        assert!(cuts[0].1 + cuts[1].1 > 10.);
+        l.routes.remove("second");
+        l.routes.get_mut("vertical").unwrap().points[0].y = -8.;
+        let near = crossing_gaps(&l, |_| true);
+        assert_eq!(near["horizontal"].crossings, vec![(Point::new(0., 0.), 7.)]);
+        assert!(!near.contains_key("vertical"));
         l.routes.get_mut("vertical").unwrap().points.remove(0);
         assert!(crossing_gaps(&l, |_| true).is_empty());
+        // Removing part of a short leg here would leave a floating elbow.
+        l.routes.get_mut("vertical").unwrap().points = vec![
+            Point::new(-30., -8.),
+            Point::new(0., -8.),
+            Point::new(0., 40.),
+        ];
+        let elbow = crossing_gaps(&l, |_| true);
+        assert_eq!(
+            elbow["horizontal"].crossings,
+            vec![(Point::new(0., 0.), 4.)]
+        );
+        assert!(!elbow.contains_key("vertical"));
     }
 
     #[test]

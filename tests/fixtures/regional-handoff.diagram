@@ -1,0 +1,13 @@
+client: "Mobile app"
+broker: "Distributor" [shape: queue]
+node0: Americas { entry: Gateway; run: Worker; entry -> run: run task }
+node1: Europe { entry: Gateway; run: Image processor; entry -> run: run task }
+node2: Asia Pacific { entry: Gateway; run: Image processor; entry -> run: run task; log: Log [shape: database]; run -> log: append }
+target: Object storage [shape: database]
+client -> broker: "new request"
+broker -> node0.entry: "route"
+node0.run -> target: "collect results"
+broker -> node1.entry: "execute"
+node1.run -> target: "collect results"
+broker -> node2.entry: "serve"
+node2.run -> target: "collect results"
