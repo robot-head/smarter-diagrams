@@ -1296,7 +1296,7 @@ fn place_inner(
     }
     let mut neighbors = vec![BTreeSet::new(); features.len()];
     for (i, c) in all.iter().enumerate() {
-        for hit in index.locate_in_envelope_intersecting(&envelope(footprint(&c.label))) {
+        for hit in index.locate_in_envelope_intersecting(envelope(footprint(&c.label))) {
             if owner[i] != owner[hit.id] && conflict(&c.label, &all[hit.id].label) {
                 conflicts[i].insert(hit.id);
                 neighbors[owner[i]].insert(owner[hit.id]);
@@ -2394,7 +2394,7 @@ fn retry_component(
         for &fi in component {
             for &id in &by_feature[fi] {
                 let fp = footprint(&all[id].label);
-                for hit in comp_index.locate_in_envelope_intersecting(&envelope(fp)) {
+                for hit in comp_index.locate_in_envelope_intersecting(envelope(fp)) {
                     if owner.get(&hit.id) != Some(&fi)
                         && conflict(&all[id].label, &all[hit.id].label)
                     {
@@ -2450,7 +2450,7 @@ fn valid_with_port_box(
             .iter()
             .any(|&(p, q)| segment_hits(p, q, rect))
     };
-    for hit in index.locate_in_envelope_intersecting(&envelope(footprint(label))) {
+    for hit in index.locate_in_envelope_intersecting(envelope(footprint(label))) {
         let n = &scene.nodes[hit.id];
         if f.ignore.contains(&n.id) {
             if n.id != f.id

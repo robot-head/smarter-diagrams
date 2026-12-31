@@ -98,6 +98,53 @@ fn native_svg(svg: &str) -> String {
 fn tree(svg: &str) -> Result<resvg::usvg::Tree, Error> {
     use resvg::usvg::{Options, fontdb};
     let mut options = Options::default();
+    let mut fonts = fontdb::Database::new();
+    fonts.load_system_fonts();
+    // fontdb's default generic family can name an absent font (for example
+    // Arial on Linux). Loading faces alone then silently drops every glyph.
+    let family = [
+        "Inter",
+        "DejaVu Sans",
+        "Liberation Sans",
+        "Noto Sans",
+        "Arial",
+        "Helvetica",
+    ]
+    .into_iter()
+    .find(|name| {
+        fonts
+            .query(&fontdb::Query {
+                families: &[fontdb::Family::Name(name)],
+                ..Default::default()
+            })
+            .is_some()
+    })
+    .map(str::to_owned)
+    .or_else(|| {
+        fonts
+            .faces()
+            .find_map(|face| face.families.first().map(|f| f.0.clone()))
+    })
+    .ok_or_else(|| {
+        Error::Layout("native text export requires an installed TrueType/OpenType font".into())
+    })?;
+    fonts.set_sans_serif_family(family.clone());
+    options.font_family = family;
+    // Native exporters do not implement browser custom properties. Resolve our
+    // explicit light fallbacks while preserving arbitrary user colors.
+    let native = native_svg(svg);
+    let resolver = resvg::usvg::FontdbResolver::new(move || fonts);
+    let resolvers = resvg::usvg::Resolvers {
+        font: &resolver,
+        ..Default::default()
+    };
+    resvg::usvg::Tree::from_str(&native, &options, &resolvers)
+        .map_err(|e| Error::Layout(e.to_string()))
+}
+
+fn pdf_tree(svg: &str) -> Result<svg2pdf::usvg::Tree, Error> {
+    use svg2pdf::usvg::{Options, fontdb};
+    let mut options = Options::default();
     let fonts = options.fontdb_mut();
     fonts.load_system_fonts();
     // fontdb's default generic family can name an absent font (for example
@@ -133,7 +180,7 @@ fn tree(svg: &str) -> Result<resvg::usvg::Tree, Error> {
     // Native exporters do not implement browser custom properties. Resolve our
     // explicit light fallbacks while preserving arbitrary user colors.
     let native = native_svg(svg);
-    resvg::usvg::Tree::from_str(&native, &options).map_err(|e| Error::Layout(e.to_string()))
+    svg2pdf::usvg::Tree::from_str(&native, &options).map_err(|e| Error::Layout(e.to_string()))
 }
 
 pub fn png(svg: &str, scale: f32) -> Result<Vec<u8>, Error> {
@@ -159,7 +206,7 @@ pub fn png(svg: &str, scale: f32) -> Result<Vec<u8>, Error> {
         .map_err(|e| Error::Layout(e.to_string()))
 }
 pub fn pdf(svg: &str) -> Result<Vec<u8>, Error> {
-    let tree = tree(svg)?;
+    let tree = pdf_tree(svg)?;
     svg2pdf::to_pdf(
         &tree,
         svg2pdf::ConversionOptions::default(),
