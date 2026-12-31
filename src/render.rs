@@ -1,5 +1,6 @@
 //! Accessible, deterministic vector output. User strings are always XML escaped.
 use crate::collections::{CollectTree, StableSort};
+use crate::trig::{cos, sin};
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -315,14 +316,14 @@ fn ellipse_y_range_on_span(e: crate::zones::ZoneEllipse, x0: f64, x1: f64) -> (f
     if lo > hi {
         return (eb.top(), eb.bottom());
     }
-    let (c, s) = (e.theta.cos(), e.theta.sin());
+    let (c, s) = (cos(e.theta), sin(e.theta));
     let (ax, bx) = (e.rx * c, -e.ry * s);
     let (ay, by) = (e.rx * s, e.ry * c);
     let rx_eff = ax.hypot(bx).max(1e-9);
     let ry_eff = ay.hypot(by);
     let phi_x = bx.atan2(ax);
     let t_top = (-by).atan2(-ay);
-    let x_top = e.cx + ax * t_top.cos() + bx * t_top.sin();
+    let x_top = e.cx + ax * cos(t_top) + bx * sin(t_top);
     let x_bot = 2. * e.cx - x_top;
 
     let mut min_y = f64::INFINITY;
@@ -338,7 +339,7 @@ fn ellipse_y_range_on_span(e: crate::zones::ZoneEllipse, x0: f64, x1: f64) -> (f
     for x in [lo, hi] {
         let delta = ((x - e.cx) / rx_eff).clamp(-1., 1.).acos();
         for t in [phi_x + delta, phi_x - delta] {
-            let y = e.cy + ay * t.cos() + by * t.sin();
+            let y = e.cy + ay * cos(t) + by * sin(t);
             min_y = min_y.min(y);
             max_y = max_y.max(y);
         }
@@ -360,8 +361,8 @@ fn zone_title_at(
     let eb = e.bounds();
     let w = crate::labels::text_width(&zone.label) + 16.;
     let h = crate::labels::text_height(&zone.label) + 4.;
-    let t_top = (-e.ry * e.theta.cos()).atan2(-e.rx * e.theta.sin());
-    let x_top = e.cx + e.rx * e.theta.cos() * t_top.cos() - e.ry * e.theta.sin() * t_top.sin();
+    let t_top = (-e.ry * cos(e.theta)).atan2(-e.rx * sin(e.theta));
+    let x_top = e.cx + e.rx * cos(e.theta) * cos(t_top) - e.ry * sin(e.theta) * sin(t_top);
     let x_bot = 2. * e.cx - x_top;
     let members: std::collections::BTreeSet<&str> = scene
         .nodes
@@ -1643,7 +1644,7 @@ pub fn path(points: &[Point]) -> String {
     s
 }
 fn ellipse_svg_path(e: crate::zones::ZoneEllipse) -> String {
-    let (c, s) = (e.theta.cos(), e.theta.sin());
+    let (c, s) = (cos(e.theta), sin(e.theta));
     let p0 = Point::new(e.cx + e.rx * c, e.cy + e.rx * s);
     let p1 = Point::new(e.cx - e.ry * s, e.cy + e.ry * c);
     let p2 = Point::new(e.cx - e.rx * c, e.cy - e.rx * s);
@@ -1746,8 +1747,8 @@ pub fn paint(color: &str) -> (String, f64) {
     if !l.is_finite() || !c.is_finite() || !h.is_finite() {
         return ("#dce8f4".into(), alpha);
     }
-    let a = c * h.to_radians().cos();
-    let b = c * h.to_radians().sin();
+    let a = c * cos(h.to_radians());
+    let b = c * sin(h.to_radians());
     let ll = (l + 0.3963377774 * a + 0.2158037573 * b).powi(3);
     let m = (l - 0.1055613458 * a - 0.0638541728 * b).powi(3);
     let ss = (l - 0.0894841775 * a - 1.2914855480 * b).powi(3);

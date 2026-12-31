@@ -1,5 +1,6 @@
 //! Independent stratum planes and stable union layouts for branch comparison.
 use crate::collections::{CollectTree, StableSort};
+use crate::trig::sin;
 use crate::{Error, layout::*, model::*, views};
 use rstar::{AABB, RTree, RTreeObject};
 use serde::{Deserialize, Serialize};
@@ -518,7 +519,7 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
             previous + gaps[idx - 1] - frame.top()
         };
         previous = frame.bottom() + dy;
-        let dx = offsets[idx] + (frame.y + dy - first) * theta.sin();
+        let dx = offsets[idx] + (frame.y + dy - first) * sin(theta);
         translate(&mut plane.layout, |_| Point::new(dx, dy));
     }
     rows::order_fan_ports(&mut planes, &cross);
@@ -582,7 +583,7 @@ pub(crate) fn presentation(scene: &SceneGraph, stack: &Stack) -> Result<serde_js
             && let Some(last) = surfaces.last()
         {
             frame.y = last.frame.bottom() + EMPTY_GUTTER + frame.h * 0.5;
-            frame.x = (frame.y - surfaces[0].frame.y) * stack.theta.sin();
+            frame.x = (frame.y - surfaces[0].frame.y) * sin(stack.theta);
         }
         // The heading uses 12px type, while text_width measures at 15px.
         // Reserve a clear approach to the leftmost west-facing port.

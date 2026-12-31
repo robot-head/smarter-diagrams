@@ -38,6 +38,7 @@ pub mod statecharts;
 pub mod syntax;
 pub mod themes;
 pub mod topology;
+mod trig;
 pub mod views;
 #[cfg(feature = "wasm")]
 mod wasm;

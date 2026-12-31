@@ -3,6 +3,7 @@
 //! Membership never implies ownership: members across containers share one
 //! contiguous elliptical blob rather than snaking rectangularly or carving cutouts.
 use crate::collections::CollectTree;
+use crate::trig::{cos, sin};
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,7 +24,7 @@ pub(crate) struct ZoneEllipse {
 impl ZoneEllipse {
     /// Tight world-space axis-aligned bounding box of this ellipse.
     pub(crate) fn bounds(self) -> Rect {
-        let (c, s) = (self.theta.cos(), self.theta.sin());
+        let (c, s) = (cos(self.theta), sin(self.theta));
         let half_w = (self.rx * c).hypot(self.ry * s);
         let half_h = (self.rx * s).hypot(self.ry * c);
         Rect::new(self.cx, self.cy, 2. * half_w, 2. * half_h)
@@ -32,7 +33,7 @@ impl ZoneEllipse {
     /// True if `p` lies inside or on the boundary of this ellipse.
     pub(crate) fn contains(self, p: Point) -> bool {
         let (dx, dy) = (p.x - self.cx, p.y - self.cy);
-        let (c, s) = (self.theta.cos(), self.theta.sin());
+        let (c, s) = (cos(self.theta), sin(self.theta));
         let u = dx * c + dy * s;
         let v = -dx * s + dy * c;
         (u / self.rx).powi(2) + (v / self.ry).powi(2) <= 1. + 1e-9
@@ -41,11 +42,11 @@ impl ZoneEllipse {
     /// Sample `steps` vertices in clockwise screen order (positive shoelace area).
     pub(crate) fn sample_polygon(self, steps: usize) -> Vec<Point> {
         let steps = steps.max(12);
-        let (ct, st) = (self.theta.cos(), self.theta.sin());
+        let (ct, st) = (cos(self.theta), sin(self.theta));
         (0..steps)
             .map(|i| {
                 let t = TAU * (i as f64) / (steps as f64);
-                let (ux, uy) = (self.rx * t.cos(), self.ry * t.sin());
+                let (ux, uy) = (self.rx * cos(t), self.ry * sin(t));
                 Point::new(self.cx + ux * ct - uy * st, self.cy + ux * st + uy * ct)
             })
             .collect()
@@ -161,7 +162,7 @@ fn sample_rounded_silhouette(r: Rect, min_clear: f64, rx_base: f64, out: &mut Ve
     const SEGMENTS_PER_QUADRANT: usize = 6;
     // Scale circular arc radius by sec(half-step) so the inscribed polygon covers the exact arcs.
     let rc = if cr > 0. {
-        cr / (PI / (4. * SEGMENTS_PER_QUADRANT as f64)).cos()
+        cr / cos(PI / (4. * SEGMENTS_PER_QUADRANT as f64))
     } else {
         0.
     };
@@ -175,8 +176,8 @@ fn sample_rounded_silhouette(r: Rect, min_clear: f64, rx_base: f64, out: &mut Ve
         for j in 0..=SEGMENTS_PER_QUADRANT {
             let a = a0 + FRAC_PI_2 * (j as f64) / (SEGMENTS_PER_QUADRANT as f64);
             out.push(Point::new(
-                r.x + sx * ix + rc * a.cos(),
-                r.y + sy * iy + rc * a.sin(),
+                r.x + sx * ix + rc * cos(a),
+                r.y + sy * iy + rc * sin(a),
             ));
         }
     }
@@ -233,7 +234,7 @@ fn eval_candidate(
     du_shift: f64,
     dv_shift: f64,
 ) -> FitCandidate {
-    let (cos_t, sin_t) = (theta.cos(), theta.sin());
+    let (cos_t, sin_t) = (cos(theta), sin(theta));
     let (mut u_min, mut u_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut v_min, mut v_max) = (f64::INFINITY, f64::NEG_INFINITY);
     for &p in pts {

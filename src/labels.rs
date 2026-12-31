@@ -1,6 +1,7 @@
 //! Spatially indexed label candidates, bounded exact conflict selection and safe SDF polish.
 use crate::collections::StableSort;
 use crate::spatial::{Indexed, envelope};
+use crate::trig::{cos, sin};
 use crate::{
     Error,
     layout::*,
@@ -2088,8 +2089,8 @@ fn generate(
         for radius in [36., 56., 80., 104., 128., 156.] {
             for k in 0..12 {
                 let angle = (k as f64) * std::f64::consts::TAU / 12.;
-                let dx = angle.cos();
-                let dy = angle.sin();
+                let dx = cos(angle);
+                let dy = sin(angle);
                 let bounds = Rect::new(anchor.x + dx * radius, anchor.y + dy * radius, w, h);
                 let dist = bounds.center().distance(anchor);
                 if dist > 160. {
@@ -2632,8 +2633,8 @@ fn dense_callout_ring(f: &Feature, scene: &SceneGraph, radii: &[f64]) -> Vec<Can
         for &radius in radii {
             for k in 0..12 {
                 let angle = (k as f64) * std::f64::consts::TAU / 12.;
-                let dx = angle.cos();
-                let dy = angle.sin();
+                let dx = cos(angle);
+                let dy = sin(angle);
                 let bounds = Rect::new(anchor.x + dx * radius, anchor.y + dy * radius, w, h);
                 let dist = bounds.center().distance(anchor);
                 if dist > 160. {
