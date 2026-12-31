@@ -314,7 +314,13 @@ impl<'a> CaptionIndex<'a> {
                 .enumerate()
                 .map(|(id, p)| Indexed {
                     id,
-                    bounds: Rect::new(p.point.x, p.point.y, 0., 0.),
+                    // A reservation for a link to another layer has no local
+                    // route yet. Keep its approach free as far as the stub.
+                    bounds: if p.key.contains("#@") {
+                        crate::spatial::span(p.point, p.stub)
+                    } else {
+                        Rect::new(p.point.x, p.point.y, 0., 0.)
+                    },
                 })
                 .collect(),
         );

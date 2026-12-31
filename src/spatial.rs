@@ -235,12 +235,7 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
         cross.push((e, a, b));
         for (source, index, ep) in [(true, u, &e.source), (false, v, &e.target)] {
             let key = port_key(e, source);
-            if ep.port.is_none()
-                && !matches!(
-                    ep.constraint,
-                    PortConstraint::Free | PortConstraint::FixedSide { .. }
-                )
-            {
+            if ep.port.is_none() && !matches!(ep.constraint, PortConstraint::Free) {
                 reserves[membership[index]].push((ep, key.clone()));
             }
             let flags = departures.entry(key).or_default();
@@ -305,7 +300,37 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
         // edges. Removing the other endpoint from this plane must not
         // release the slot. Keep a label-free reservation until the
         // per-plane transformations finish.
-        for (ep, key) in &reserves[i] {
+        // Sharing a short wall with a local edge, or sending multiple
+        // links from a common hub, also needs a joint assignment. A lone
+        // side choice can follow its caption after projection instead.
+        let mut demand = BTreeMap::new();
+        for (ep, _) in &reserves[i] {
+            *demand
+                .entry((ep.node.as_str(), ep.constraint.side()))
+                .or_insert(0usize) += 1;
+        }
+        for e in &graph.edges {
+            for ep in [&e.source, &e.target] {
+                if matches!(ep.constraint.side(), Some(Side::E | Side::W))
+                    || (graph.nodes.len() <= 3
+                        && reserves[i].iter().all(|(p, _)| {
+                            p.node == ep.node && p.constraint.side() == ep.constraint.side()
+                        }))
+                {
+                    *demand
+                        .entry((ep.node.as_str(), ep.constraint.side()))
+                        .or_insert(0usize) += 1;
+                }
+            }
+        }
+        let demand: Vec<_> = reserves[i]
+            .iter()
+            .map(|(ep, _)| demand[&(ep.node.as_str(), ep.constraint.side())])
+            .collect();
+        for ((ep, key), count) in reserves[i].iter().zip(demand) {
+            if matches!(ep.constraint, PortConstraint::FixedSide { .. }) && count < 2 {
+                continue;
+            }
             let index = graph.index(&ep.node).unwrap();
             let n = &mut graph.nodes[index];
             let mut id = format!("@{key}");
@@ -340,6 +365,7 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
             layout
         } else {
             let mut layout = layout_plane(&graph, &plane_options, &sizes)?;
+            rows::open_fan(&graph, &mut layout, options, &reserves[i], &departures);
             let variant = if cross.is_empty() {
                 None
             } else {
@@ -464,6 +490,22 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
             *gap = gap.max(h + 72.);
         }
     }
+    // A long row needs clearance for fan-out before reaching the
+    // caption band. Count incident links in each neighboring gap.
+    let mut fans = BTreeMap::new();
+    for &(edge, a, b) in &cross {
+        if a.abs_diff(b) != 1 {
+            continue;
+        }
+        for node in [&edge.source.node, &edge.target.node] {
+            let gap = a.min(b);
+            let degree = fans.entry((node, gap)).or_insert(0usize);
+            *degree += 1;
+            if *degree >= 5 {
+                gaps[gap] = gaps[gap].max(32. * (*degree).min(16) as f64 + 16.);
+            }
+        }
+    }
     let mut previous = 0.;
     let mut first = 0.;
     for (idx, plane) in planes.iter_mut().enumerate() {
@@ -479,6 +521,7 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
         let dx = offsets[idx] + (frame.y + dy - first) * theta.sin();
         translate(&mut plane.layout, |_| Point::new(dx, dy));
     }
+    rows::order_fan_ports(&mut planes, &cross);
     let mut vias = Vec::with_capacity(cross.len());
     for (e, a, b) in cross {
         for (ep, i) in [(&e.source, a), (&e.target, b)] {
@@ -1311,6 +1354,61 @@ mod tests {
         let two_remote = "strata [clients, data]\na [stratum: clients]\nb [stratum: data]\nc [stratum: data]\na.S(pos: 2) -> b\na.S(pos: 2) -> c";
         let scene = crate::model::lower(&crate::syntax::parse(two_remote));
         assert!(strata(&scene, &LayoutOptions::default(), 0.).is_err());
+    }
+
+    #[test]
+    fn fixed_side_fans_reserve_space_for_local_connections_and_order_peers() {
+        let opts = LayoutOptions::default();
+        for (face, side) in [
+            ("N", Side::N),
+            ("E", Side::E),
+            ("S", Side::S),
+            ("W", Side::W),
+        ] {
+            for count in [2, 6, 12] {
+                let mut text = format!(
+                    "strata [dispatch, workers]\nhub [stratum: dispatch]\nhub.{face}@0.5 -> log: record\n"
+                );
+                for i in 0..count {
+                    text.push_str(&format!("s{i} [stratum: workers]\n"));
+                    if i % 3 == 0 {
+                        text.push_str(&format!("s{i} -> hub.{face}: reply\n"));
+                    } else {
+                        text.push_str(&format!("hub.{face} -> s{i}: run\n"));
+                    }
+                }
+                let scene = crate::model::lower(&crate::syntax::parse(&text));
+                let stack = strata(&scene, &opts, 0.4).unwrap();
+                let plane = &stack.planes[0].layout;
+                let local = &plane.ports["hub->log:source"];
+                let along = |p: Point| {
+                    if matches!(side, Side::W | Side::E) {
+                        p.y
+                    } else {
+                        p.x
+                    }
+                };
+                assert!((along(local.point) - along(plane.nodes["hub"].center())).abs() < 1e-5);
+                let mut occupied = vec![along(local.point)];
+                for edge in scene.edges.iter().skip(1) {
+                    let p = &plane.ports[&port_key(edge, edge.source.node == "hub")];
+                    assert_eq!(p.side, side);
+                    let at = along(p.point);
+                    assert!(
+                        occupied
+                            .iter()
+                            .all(|x| (x - at).abs() >= opts.port_spacing - 1e-5)
+                    );
+                    occupied.push(at);
+                }
+                if side == Side::S {
+                    assert!(occupied[1..].windows(2).all(|w| w[0] < w[1]));
+                }
+                assert_eq!(stack.vias.len(), count);
+                #[cfg(feature = "wasm-runtime")]
+                presentation(&scene, &stack).unwrap();
+            }
+        }
     }
 
     #[test]

@@ -2,6 +2,220 @@
 //! right reading direction for each unconstrained plane.
 use super::*;
 
+// Interchangeable reservations on the same face can be assigned in
+// peer order after translating the planes. On vertical sides use the
+// outward normal as the zero angle to distinguish incoming fans.
+pub(super) fn order_fan_ports(planes: &mut [Stratum], cross: &[(&Edge, usize, usize)]) {
+    let mut groups = BTreeMap::new();
+    for &(e, a, b) in cross {
+        for (source, i, j, end, other) in [
+            (true, a, b, &e.source, &e.target),
+            (false, b, a, &e.target, &e.source),
+        ] {
+            let PortConstraint::FixedSide { side } = end.constraint else {
+                continue;
+            };
+            if end.port.is_some() {
+                continue;
+            }
+            let here = planes[i].layout.nodes[&end.node];
+            let peer = planes[j].layout.nodes[&other.node];
+            let rank = if matches!(side, Side::N | Side::S) {
+                peer.x
+            } else {
+                (peer.y - here.y).atan2((peer.x - here.x) * side.normal().0)
+            };
+            groups
+                .entry((i, &end.node, side, i < j))
+                .or_insert_with(Vec::new)
+                .push((rank, port_key(e, source)));
+        }
+    }
+    for ((i, _, side, below), mut ends) in groups {
+        if ends.len() < 2 {
+            continue;
+        }
+        let ports = &mut planes[i].layout.ports;
+        let Some(mut positions) = ends
+            .iter()
+            .map(|(_, k)| ports.get(k).cloned())
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let at = |p: &PortPlacement| {
+            if matches!(side, Side::N | Side::S) {
+                p.stub.x
+            } else {
+                p.stub.y
+            }
+        };
+        positions.stable_sort_by(|p, q| at(p).total_cmp(&at(q)));
+        ends.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
+        if matches!((below, side), (true, Side::N) | (false, Side::S)) {
+            let half = ends.len() / 2;
+            ends[..half].reverse();
+            ends[half..].reverse();
+        }
+        for ((_, key), mut placement) in ends.into_iter().zip(positions) {
+            placement.key = key.clone();
+            ports.insert(key, placement);
+        }
+    }
+}
+
+// Let the outside connections approach a hub from the empty half of
+// its local plane. A short chain can put its peers beside the hub, or
+// in a row behind it for side-facing exits. Project the local edges
+// again and accept only a fully valid composition.
+pub(super) fn open_fan(
+    graph: &SceneGraph,
+    layout: &mut Layout,
+    options: &LayoutOptions,
+    ends: &[(&Endpoint, String)],
+    departures: &BTreeMap<String, (bool, bool)>,
+) {
+    if !options.explore_candidates
+        || options.shape_budget == 0
+        || !(2..=3).contains(&graph.nodes.len())
+        || graph.edges.len() + 1 != graph.nodes.len()
+        || ends.is_empty()
+        || !graph.zones.is_empty()
+        || !graph.layout_rules.is_empty()
+        || !graph.relations.is_empty()
+        || graph
+            .nodes
+            .iter()
+            .any(|n| n.container || !n.annotations.is_empty())
+        || graph.edges.iter().any(|e| !e.annotations.is_empty())
+    {
+        return;
+    }
+    let (first, key) = &ends[0];
+    let PortConstraint::FixedSide { side } = first.constraint else {
+        return;
+    };
+    let direction = departures[key];
+    if direction.0 == direction.1
+        || ends.iter().any(|(p, k)| {
+            p.node != first.node || p.constraint != first.constraint || departures[k] != direction
+        })
+        || graph.nodes.iter().filter(|n| n.id != first.node).any(|n| {
+            !graph.edges.iter().any(|e| {
+                (e.source.node == first.node && e.target.node == n.id)
+                    || (e.target.node == first.node && e.source.node == n.id)
+            })
+        })
+    {
+        return;
+    }
+    if ends.len() == 1
+        && !graph.edges.iter().any(|e| {
+            let p = if e.source.node == first.node {
+                &e.source
+            } else {
+                &e.target
+            };
+            p.constraint.side() == Some(side)
+        })
+    {
+        return;
+    }
+    let mut seed = Layout {
+        nodes: layout.nodes.clone(),
+        ..Layout::default()
+    };
+    let hub = seed.nodes.get_mut(&first.node).unwrap();
+    hub.x = 0.;
+    hub.y = 0.;
+    // A fixed local connector can cut an otherwise clean group in two.
+    // When a short expansion is enough, put the group in the open span
+    // between that connector and the far corner.
+    let mut slots = Vec::new();
+    if graph.edges.len() == 1 {
+        let e = &graph.edges[0];
+        let stem = if e.source.node == first.node {
+            &e.source
+        } else {
+            &e.target
+        };
+        let node = graph.node(&first.node).unwrap();
+        if let PortConstraint::FixedRatio {
+            side: locked,
+            ratio,
+        } = stem.constraint
+            && side == locked
+            && node.ports.len() == ends.len()
+        {
+            let along_x = matches!(side, Side::N | Side::S);
+            let forward = along_x || direction.0;
+            let len = if along_x { &mut hub.w } else { &mut hub.h };
+            let fraction = if forward { 1. - ratio } else { ratio };
+            let needed = (options.corner + ends.len() as f64 * options.port_spacing) / fraction;
+            if needed <= *len * 2. {
+                *len = len.max(needed);
+                let anchor = ratio * *len;
+                let step = if forward {
+                    options.port_spacing
+                } else {
+                    -options.port_spacing
+                };
+                for (idx, id) in node.ports.keys().enumerate() {
+                    let key = format!("{}#{id}", node.id);
+                    slots.push(PortPlacement::at(
+                        node,
+                        *hub,
+                        side,
+                        anchor + step * (idx + 1) as f64,
+                        &key,
+                        options,
+                    ));
+                }
+            }
+        }
+    }
+    let hub = *hub;
+    let peers: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.id != first.node)
+        .map(|n| &n.id)
+        .collect();
+    let span = graph
+        .edges
+        .iter()
+        .map(|e| crate::labels::text_width(&crate::labels::wrap_text(&e.label, 180.)))
+        .fold(0., f64::max);
+    let gap = span + 5. * options.grid;
+    let h = peers.iter().map(|id| seed.nodes[*id].h).fold(0., f64::max);
+    for (i, &id) in peers.iter().enumerate() {
+        let p = seed.nodes.get_mut(id).unwrap();
+        let toward = if i == 0 { -1. } else { 1. };
+        if matches!(side, Side::N | Side::S) {
+            p.x = toward * ((hub.w + p.w) * 0.5 + gap);
+            p.y = 0.;
+        } else {
+            p.x = if peers.len() > 1 {
+                toward * (hub.w * 0.5 + gap)
+            } else {
+                0.
+            };
+            p.y = if direction.0 { -1. } else { 1. } * ((hub.h + h) * 0.5 + gap);
+        }
+    }
+    if let Ok(mut candidate) = project_geometry(graph, &seed, options) {
+        for p in slots {
+            candidate.ports.insert(p.key.clone(), p);
+        }
+        if validate(graph, &candidate, options).is_err() {
+            return;
+        }
+        candidate.solved_nodes = graph.nodes.len();
+        candidate.shape_search_states = layout.shape_search_states;
+        *layout = candidate;
+    }
+}
+
 pub(super) fn variants(
     graph: &SceneGraph,
     layout: &mut Layout,
@@ -61,7 +275,7 @@ pub(super) fn variants(
     // Independent singletons often belong to the ranks directly above
     // and below. A square grid hides some terminals behind other nodes.
     if graph.edges.is_empty()
-        && graph.nodes.len() <= 8
+        && graph.nodes.len() <= 16
         && layout.labels.is_empty()
         && layout.ports.is_empty()
     {

@@ -19,7 +19,21 @@ for (const [i, layer] of ['app', 'services', 'hardware'].entries()) {
 }
 reversed.push('p00 -> p23: audit');
 
+function crowdedFace(side) {
+  const source = ['strata [dispatch, services]', 'hub [stratum: dispatch]',
+    `events -> hub.${side}: accept`, `hub.${side} -> queue: send`];
+  for (let i = 0; i < 6; i++) {
+    source.push(`s${i}: "Service ${i+1}" [stratum: services]`);
+    source.push(i % 3 ? `hub.${side} -> s${i}: read` : `s${i} -> hub.${side}: refresh`);
+  }
+  return source.join('\n');
+}
+
 const cases = {
+  north: crowdedFace('N'),
+  south: crowdedFace('S'),
+  west: crowdedFace('W'),
+  east: crowdedFace('E'),
   bypass: fixture('bypass'),
   ports: fixture('ports'),
   regions: fixture('regions'),

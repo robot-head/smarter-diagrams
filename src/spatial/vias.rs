@@ -131,7 +131,23 @@ fn caption_rows(
             };
             let faces_out = (*i == 0 && top.constraint.side() == Some(Side::N))
                 || (*i + 2 == surfaces.len() && bottom.constraint.side() == Some(Side::S));
-            let score = 2 * usize::from(faces_out)
+            // A group can round both corners in parallel. Do not single
+            // out one member solely because it faces away from the gap.
+            let alone = |end: &Endpoint| {
+                !candidates.iter().any(|(_, _, _, other)| {
+                    if l.feature == other.feature {
+                        return false;
+                    }
+                    let edge = drawing.edge(&other.feature).unwrap();
+                    [&edge.source, &edge.target]
+                        .iter()
+                        .any(|p| p.node == end.node && p.constraint == end.constraint)
+                })
+            };
+            let fan = faces_out
+                && ((top.constraint.side() == Some(Side::N) && !alone(top))
+                    || (bottom.constraint.side() == Some(Side::S) && !alone(bottom)));
+            let score = 2 * usize::from(faces_out && !fan)
                 + candidates
                     .iter()
                     .filter(|(j, x, y, _)| i == j && (x - a) * (y - b) < -1.)
@@ -171,7 +187,7 @@ fn terminals(
     labels: &[LabelPlacement],
     outside: &BTreeMap<String, bool>,
     surfaces: &[Surface],
-) -> BTreeMap<String, PortPlacement> {
+) -> Result<BTreeMap<String, PortPlacement>, Error> {
     let mut groups = BTreeMap::new();
     for l in labels {
         let e = drawing.edge(&l.feature).unwrap();
@@ -179,6 +195,16 @@ fn terminals(
             let key = port_key(e, s);
             if layout.ports.contains_key(&key) {
                 continue;
+            }
+            // Named, ordered and exact ports have already been solved with
+            // the local edges. Only anonymous flexible ends remain.
+            if ep.port.is_some()
+                || !matches!(
+                    ep.constraint,
+                    PortConstraint::Free | PortConstraint::FixedSide { .. }
+                )
+            {
+                return Err(Error::Layout(format!("missing reserved port {key}")));
             }
             let r = layout.nodes[&ep.node];
             let side = ep.constraint.side().unwrap_or_else(|| {
@@ -247,124 +273,100 @@ fn terminals(
             .filter(|p| r.inflate(2.).contains(p.point))
             .collect();
         let count = ends.len() as f64;
-        // FixedOrder counts clockwise. Unspecified terminals retain the
-        // order of their captions in the gap.
-        let mut ordered: Vec<_> = ends
-            .iter()
-            .filter_map(|e| match e.2.constraint {
-                PortConstraint::FixedOrder { order, .. } => Some((order, e.clone())),
-                _ => None,
-            })
-            .collect();
-        ordered.stable_sort_by_key(|e| e.0);
-        if matches!(side, Side::S | Side::W) {
-            ordered.reverse();
-        }
-        let mut ordered = ordered.into_iter();
-        for e in &mut ends {
-            if matches!(e.2.constraint, PortConstraint::FixedOrder { .. }) {
-                *e = ordered.next().unwrap().1;
-            }
-        }
+        let pitch = (length / count).min(26.);
         for (i, (key, _, ep, anchor)) in ends.into_iter().enumerate() {
-            let offset = via_offset(ep, n, r, &options);
-            let pitch = (length / count).min(26.);
-            let at = offset.map_or(
-                length * 0.5 + (i as f64 - (count - 1.) * 0.5) * pitch,
-                |p| p.0,
-            );
-            let fixed =
-                offset.is_some() || matches!(ep.constraint, PortConstraint::FixedOrder { .. });
-            let mut p = PortPlacement::at(n, r, side, at, &key, &options);
-            if !fixed {
-                let mut best = f64::INFINITY;
-                for face in [side, Side::E, Side::W, Side::S, Side::N] {
-                    if face != side && ep.constraint != PortConstraint::Free {
+            let at = length * 0.5 + (i as f64 - (count - 1.) * 0.5) * pitch;
+            let mut selected = None;
+            let mut best = f64::INFINITY;
+            for face in [side, Side::E, Side::W, Side::S, Side::N] {
+                if face != side && ep.constraint != PortConstraint::Free {
+                    continue;
+                }
+                let len = if matches!(face, Side::N | Side::S) {
+                    r.w
+                } else {
+                    r.h
+                };
+                let target = if face == side { at } else { len * 0.5 };
+                let corner = options.corner.min(len / 2.);
+                // Test the planned center first, then walk away from it
+                // to avoid any caption or terminal already on this wall.
+                'trial: for step in 0..=16 {
+                    let toward = if matches!(face, Side::N | Side::S) {
+                        anchor.x - r.x
+                    } else {
+                        anchor.y - r.y
+                    };
+                    let delta = -toward.signum()
+                        * ((step + 1) / 2) as f64
+                        * 8.
+                        * if step % 2 == 0 { 1. } else { -1. };
+                    let t = (target + delta).clamp(corner, len - corner);
+                    let mut cost = if face == side { 0. } else { 80. } + (t - target).abs();
+                    if cost >= best {
                         continue;
                     }
-                    let len = if matches!(face, Side::N | Side::S) {
-                        r.w
-                    } else {
-                        r.h
-                    };
-                    let target = if face == side { at } else { len * 0.5 };
-                    let corner = options.corner.min(len / 2.);
-                    // Test the planned center first, then walk away from it
-                    // to avoid any caption or terminal already on this wall.
-                    for step in 0..=16 {
-                        let toward = if matches!(face, Side::N | Side::S) {
-                            anchor.x - r.x
-                        } else {
-                            anchor.y - r.y
-                        };
-                        let delta = -toward.signum()
-                            * ((step + 1) / 2) as f64
-                            * 8.
-                            * if step % 2 == 0 { 1. } else { -1. };
-                        let t = (target + delta).clamp(corner, len - corner);
-                        let mut cost = if face == side { 0. } else { 80. } + (t - target).abs();
-                        if cost >= best {
-                            continue;
-                        }
-                        let q = PortPlacement::at(n, r, face, t, &key, &options);
-                        if layout
-                            .labels
+                    let q = PortPlacement::at(n, r, face, t, &key, &options);
+                    if layout
+                        .labels
+                        .iter()
+                        .any(|l| labels::segment_hits(q.point, q.stub, l.bounds.inflate(4.)))
+                        || drawing.nodes.iter().any(|other| {
+                            other.id != *id
+                                && !other.container
+                                && labels::segment_hits(
+                                    q.point,
+                                    q.stub,
+                                    layout.nodes[&other.id].inflate(7.),
+                                )
+                        })
+                        || surfaces
                             .iter()
-                            .any(|l| labels::segment_hits(q.point, q.stub, l.bounds.inflate(4.)))
-                            || drawing.nodes.iter().any(|other| {
-                                other.id != *id
-                                    && !other.container
-                                    && labels::segment_hits(
-                                        q.point,
-                                        q.stub,
-                                        layout.nodes[&other.id].inflate(7.),
-                                    )
-                            })
-                            || surfaces.iter().any(|s| {
-                                labels::segment_hits(q.point, q.stub, s.heading.inflate(9.))
-                            })
-                            || sql_table_title_rect(n, r).is_some_and(|h| {
-                                labels::segment_hits(q.point, q.stub, h.inflate(7.))
-                            })
+                            .any(|s| labels::segment_hits(q.point, q.stub, s.heading.inflate(9.)))
+                        || sql_table_title_rect(n, r)
+                            .is_some_and(|h| labels::segment_hits(q.point, q.stub, h.inflate(7.)))
+                    {
+                        continue;
+                    }
+                    if drawing.nodes.iter().filter(|p| p.container).any(|p| {
+                        container_header_rect_with_ports(p, layout.nodes[&p.id], &layout.ports)
+                            .is_some_and(|h| labels::segment_hits(q.stub, anchor, h.inflate(10.)))
+                    }) {
+                        cost += 112.;
+                    }
+                    if layout.routes.values().any(|r| {
+                        r.points
+                            .windows(2)
+                            .any(|seg| labels::segments_intersect(q.point, q.stub, seg[0], seg[1]))
+                    }) {
+                        cost += 200.;
+                    }
+                    for other in occupied.iter().copied().chain(result.values()) {
+                        if q.side == other.side
+                            && q.stub.distance(other.stub) < options.port_spacing - 1e-5
                         {
-                            continue;
+                            continue 'trial;
                         }
-                        if drawing.nodes.iter().filter(|p| p.container).any(|p| {
-                            container_header_rect_with_ports(p, layout.nodes[&p.id], &layout.ports)
-                                .is_some_and(|h| {
-                                    labels::segment_hits(q.stub, anchor, h.inflate(10.))
-                                })
-                        }) {
-                            cost += 112.;
-                        }
-                        if layout.routes.values().any(|r| {
-                            r.points.windows(2).any(|seg| {
-                                labels::segments_intersect(q.point, q.stub, seg[0], seg[1])
-                            })
-                        }) {
-                            cost += 200.;
-                        }
-                        for other in occupied.iter().copied().chain(result.values()) {
-                            let d = q.point.distance(other.point);
-                            cost += 12. * (14. - d).max(0.) + 90. * (9. - d).max(0.);
-                        }
-                        if cost < best {
-                            p = q;
-                            best = cost;
-                        }
-                        if best == 0. {
-                            break;
-                        }
+                        let d = q.point.distance(other.point);
+                        cost += 12. * (14. - d).max(0.) + 90. * (9. - d).max(0.);
+                    }
+                    if cost < best {
+                        selected = Some(q);
+                        best = cost;
                     }
                     if best == 0. {
                         break;
                     }
                 }
+                if best == 0. {
+                    break;
+                }
             }
+            let p = selected.ok_or_else(|| Error::Layout(format!("no clear slot for {key}")))?;
             result.insert(key, p);
         }
     }
-    result
+    Ok(result)
 }
 
 pub(super) fn connect(
@@ -422,6 +424,94 @@ pub(super) fn connect(
     Ok(())
 }
 
+// A group leaving the same fixed wall can turn as a nested set.
+// Carry them first to parallel tracks, then spread out across the
+// caption gap. A blocked track still uses the ordinary visibility search.
+fn fan_tracks(
+    drawing: &SceneGraph,
+    layout: &Layout,
+    surfaces: &[Surface],
+    labels: &[LabelPlacement],
+    outside: &BTreeMap<String, bool>,
+) -> BTreeMap<String, Vec<Point>> {
+    let mut groups = BTreeMap::new();
+    for l in labels {
+        if outside.contains_key(&l.feature) {
+            continue;
+        }
+        let e = drawing.edge(&l.feature).unwrap();
+        for (s, ep) in [(true, &e.source), (false, &e.target)] {
+            let PortConstraint::FixedSide { side } = ep.constraint else {
+                continue;
+            };
+            if ep.port.is_some() {
+                continue;
+            }
+            let port = &layout.ports[&port_key(e, s)];
+            let below = l.bounds.y > port.point.y;
+            if matches!((below, side), (true, Side::S) | (false, Side::N)) {
+                continue;
+            }
+            groups
+                .entry((&ep.node, side, below))
+                .or_insert_with(Vec::new)
+                .push((port, l));
+        }
+    }
+    let mut result = BTreeMap::new();
+    for ((node, side, below), mut ends) in groups {
+        let n = ends.len();
+        if n < 2 {
+            continue;
+        }
+        ends.stable_sort_by(|a, b| a.1.bounds.x.total_cmp(&b.1.bounds.x));
+        let r = layout.nodes[node];
+        let Some(s) = surfaces.iter().find(|s| s.frame.contains(r.center())) else {
+            continue;
+        };
+        let f = s.frame;
+        let sy = if below { 1. } else { -1. };
+        let launch = if below {
+            f.bottom() - 12.
+        } else {
+            f.top() + 12.
+        };
+        let half = n / 2;
+        for (j, (p, l)) in ends.into_iter().enumerate() {
+            let mut pts = vec![p.point, p.stub];
+            let lane = match side {
+                Side::E => p.stub.x + 12. * (j + 1) as f64,
+                Side::W => p.stub.x - 12. * (n - j) as f64,
+                _ => {
+                    let (lane, k) = if j < half {
+                        let k = (half - j) as f64;
+                        (f.left() - k * 12., k)
+                    } else {
+                        let k = (j - half + 1) as f64;
+                        (f.right() + k * 12., k)
+                    };
+                    let y = if below {
+                        f.top() - k * 12.
+                    } else {
+                        f.bottom() + k * 12.
+                    };
+                    pts.push(Point::new(p.stub.x, y));
+                    pts.push(Point::new(lane, y));
+                    lane
+                }
+            };
+            if matches!(side, Side::W | Side::E) {
+                pts.push(Point::new(lane, p.stub.y));
+            }
+            pts.push(Point::new(lane, launch));
+            pts.push(l.anchor.offset(0., -sy * (l.bounds.h / 2. + 12.)));
+            pts.push(l.anchor);
+            result.insert(p.key.clone(), pts);
+        }
+    }
+    result
+}
+
 fn route_vias(
     drawing: &SceneGraph,
     layout: &mut Layout,
@@ -433,7 +523,8 @@ fn route_vias(
 
     layout
         .ports
-        .extend(terminals(drawing, layout, &captions, outside, surfaces));
+        .extend(terminals(drawing, layout, &captions, outside, surfaces)?);
+    let fans = fan_tracks(drawing, layout, surfaces, &captions, outside);
     let mut obstacles: Vec<_> = surfaces.iter().map(|s| s.heading.inflate(9.)).collect();
     obstacles.extend(layout.labels.iter().map(|l| l.bounds.inflate(4.)));
     for n in &drawing.nodes {
@@ -482,6 +573,15 @@ fn route_vias(
         let own = obstacles.swap_remove(start + k);
         let mut leg = |source| {
             let port = &layout.ports[&port_key(e, source)];
+            if let Some(points) = fans.get(&port.key)
+                && points[1..].windows(2).all(|pair| {
+                    !obstacles
+                        .iter()
+                        .any(|r| labels::segment_hits(pair[0], pair[1], *r))
+                })
+            {
+                return Ok(points.clone());
+            }
             let mut gate = l.anchor;
             if outside.contains_key(&l.feature) {
                 if let Some(points) =
