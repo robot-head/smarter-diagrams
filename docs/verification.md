@@ -1,6 +1,6 @@
 # Delivery verification
 
-The original documents are preserved in [requirements](requirements/). RFC-001 is the authoritative blueprint. Its illustrative fragments include external references and partial declarations; the executable [architecture fixture](../examples/architecture.diagram) combines a complete scoped graph, explicit row ports, a shared zone, a flow, a view and a story.
+The original documents are preserved in [requirements](requirements/). RFC-001 is the design brief. Some fragments use external references or partial declarations. The executable [architecture fixture](../examples/architecture.diagram) combines a complete scoped graph, explicit row ports, a shared zone, a flow, a view and a story.
 
 ## Reproducible checks
 
@@ -16,18 +16,20 @@ scripts/build-wasm.sh runtime
 
 The native suite covers 2,100 generated malformed inputs, exact trivia retention, stale/invalid patches, geometry, cyclic cores, dependent active constraints, mental-map behavior, Unicode, finite-state counterexamples, fluid mass conservation, drift hydration, morphs and visible native-export glyphs. [GitHub CI](../.github/workflows/ci.yml) repeats formatting, Clippy, the all-feature suite, a raw Wasm build, the VS Code JavaScript syntax check and native benchmarks.
 
-Browser checks require Chromium and Playwright (`npm ci`). `CHROMIUM_PATH` overrides `/usr/bin/chromium`. Build both Wasm bundles, serve the repository on loopback port 8765, then run:
+Browser checks require Chromium and Playwright (`npm ci`). `CHROMIUM_PATH` overrides `/usr/bin/chromium`. Build both Wasm bundles and serve the repository on loopback port 8765 before running the browser checks.
 
 ```sh
 node scripts/browser-test.cjs
 node scripts/browser-benchmark.cjs
 ```
 
-The browser smoke check exercises actual Wasm rendering, pointer-to-source edits, undo/redo, Unicode source replacement, flow playback, simulation load/cuts, stratum tilt and branch morph endpoints. It records screenshots under ignored `artifacts/`. The available software WebGPU driver accepted shader compilation but rejected canvas submissions; the verified SVG fallback renders geometry and flat typography correctly. The WebGPU implementation probes submissions and falls back on driver failure. A physical GPU was not available for hardware execution validation.
+The browser suite exercises Wasm rendering, pointer and touch edits, undo and redo, Unicode source replacement, theme changes, flow playback, simulation load and cuts, error recovery, [stacked layers](../scripts/stack-regression-test.cjs) at three tilt angles and branch morph endpoints. It also tests both source editors after errors and forces a GPU configuration failure to check SVG recovery. It records screenshots under `artifacts/`. Chromium used the SVG fallback for stacked layers on the Linux test machine. Hardware WebGPU rendering still needs a test on a physical GPU.
 
-Neovim 0.12.6 was run headlessly against the real CLI and loopback preview server; its preview endpoint returned the compiled SVG. The VS Code adapter passed Node syntax validation; a VS Code extension host was not available. Native CLI checks compiled the architecture fixture, emitted SVG/PNG/PDF, and exercised MCP initialization and typed tool schemas.
+Neovim 0.13.0 ran headlessly against the real CLI. It received a PNG through its native image API and the language server initialized. The Hugo test checked static rendering, caching and a Wasm embed under a URL prefix. The Kroki test exercised SVG and PNG output, deflated requests, themes, story steps and diagnostics. The VS Code adapter passed syntax and configuration checks. Extension host behavior is unverified.
 
 ## Layout quality review
+
+See the [layout audit](audit.md) for the generated examples, the changes they prompted and the limits of these checks.
 
 Layout checks compare required captions with actual emitted labels, detect coincident connector shafts and remote automatic captions, and check painted text, node silhouettes, arrowheads, leaders and viewport bounds in Chromium. The Wasm corpus also checks graph crossing minima, preserved record rows, scope titles, and exact drag release/reopen behavior. Geometry checks and subjective visual ratings are separate evidence.
 
@@ -35,11 +37,12 @@ Layout checks compare required captions with actual emitted labels, detect coinc
 npm run test:layout-preflight
 npm run test:layout-audit -- --strict
 npm run test:layout-explore -- --strict
+npm run test:layout-samples -- --review-set --output artifacts/layout-samples-1000
 npm run test:layout-quality
-node scripts/check-layout-review.cjs
+npm run test:layout-review
 ```
 
-The last command checks manually recorded beauty and clarity ratings against the SVG hashes from all five completed rounds. It rejects missing ratings, stale engine fingerprints and any score below 5. After discovery, every distinct source is recompiled in five confirmation passes and must match its inspected SVG byte for byte. Identical SVG bytes share one visual review; each fresh image needs its own review. Diagnostic controls remain unscored. A successful bounded corpus is evidence for those examples, not a guarantee that every possible graph or every full-fit thumbnail will be ideal.
+The last command checks manually recorded beauty and clarity ratings against the SVG hashes from all five completed rounds. It rejects missing ratings, stale engine fingerprints and any score below 5. After discovery, every distinct source is recompiled in five confirmation passes and must match its inspected SVG byte for byte. Identical SVG bytes share one visual review. Each changed image needs its own review. Diagnostic controls remain unscored. The ratings apply to these examples at readable zoom. A whole-page thumbnail can still be too small to read.
 
 The historical [baseline audit](layout-audit.json), [mixed-feature exploration](layout-exploration.json), and [current image review](layout-quality-review.json) preserve the findings and reproduction commands. Generated SVGs, sources, contact sheets and measurements are saved under `artifacts/layout-quality/final/` by the five-round command.
 
@@ -71,7 +74,7 @@ Each issue retains its acceptance criteria and links to the corresponding implem
 | [#20](https://github.com/robot-head/smarter-diagrams/issues/20) Integrate fluid queueing simulation and counterfactual controls | [`src/simulation.rs`](../src/simulation.rs), [`web/simulation-worker.js`](../web/simulation-worker.js), [`web/index.html`](../web/index.html) | `fluid_mass_is_conserved`; `queue_overload_retry_and_sever`; `browser worker load and edge-cut controls` |
 | [#21](https://github.com/robot-head/smarter-diagrams/issues/21) Reconcile telemetry and code bindings as Phantom Drift | [`src/drift.rs`](../src/drift.rs) | `drift_differential_and_promotion`; `phantom_hydration_preserves_pins_and_marks_observed_edges`; `tree_sitter_symbols` |
 | [#22](https://github.com/robot-head/smarter-diagrams/issues/22) Verify bounded safety invariants and choreograph counterexamples | [`src/formal.rs`](../src/formal.rs), [`src/document.rs`](../src/document.rs), [`src/wasm.rs`](../src/wasm.rs) | `bounded_sat_finds_exact_trace`; `zone_invariants_use_only_zone_members`; `verification_reruns_on_source_edits_and_undo` |
-| [#23](https://github.com/robot-head/smarter-diagrams/issues/23) Project independently laid out strata into oblique 2.5D | [`src/spatial.rs`](../src/spatial.rs), [`web/stack-renderer.js`](../web/stack-renderer.js), [`web/advanced.html`](../web/advanced.html) | `stratigraphic_vias`; `browser tilt, flat labels and SVG driver fallback` |
+| [#23](https://github.com/robot-head/smarter-diagrams/issues/23) Project independently laid out strata into oblique 2.5D | [`src/spatial.rs`](../src/spatial.rs), [`web/stack-renderer.js`](../web/stack-renderer.js), [`web/advanced.html`](../web/advanced.html) | `stratigraphic_vias`, [stacked render tests](../scripts/stack-regression-test.cjs) and [SVG fallback](../scripts/visual-regression-test.cjs) |
 | [#24](https://github.com/robot-head/smarter-diagrams/issues/24) Implement bitemporal Spatial Git union layout and branch morph | [`src/spatial.rs`](../src/spatial.rs), [`web/advanced.html`](../web/advanced.html) | `spatial_union_locks_infrastructure`; `branch_morph_interpolates_changed_geometry`; `browser branch morph endpoints` |
 | [#25](https://github.com/robot-head/smarter-diagrams/issues/25) Meet Wasm size and hierarchical incremental scaling budgets | [`src/model.rs`](../src/model.rs), [`src/document.rs`](../src/document.rs), [`src/layout.rs`](../src/layout.rs), [`Cargo.toml`](../Cargo.toml), [`scripts/browser-benchmark.cjs`](../scripts/browser-benchmark.cjs), [`benches/pipeline.rs`](../benches/pipeline.rs), [`docs/performance.md`](../docs/performance.md) | `local_container_query_reuses_unrelated_geometry`; `cached_equal_size_labels_refresh_text`; `cache_is_sensitive_to_layout_options`; `550-node native and Wasm incremental benchmarks`; `Brotli core/runtime bundle measurements`; `incremental_leaf_lowering_matches_fresh_origins_and_structural_fallback` |
 

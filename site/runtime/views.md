@@ -2,11 +2,15 @@
 
 One canonical model backs every projection, progressive walkthrough, scenario slice and interactive lens.
 
-## Canonical `view` projections vs. `step` & `scenario`
+## Views, steps and scenarios
 
-- **`view <id>`**: selects a subset of nodes and edges (including `*` downstream closure) and re-runs layout for that slice. Use `--view <id>` when you want a compact standalone diagram of one subsystem.
-- **`step <id>` (cumulative progressive disclosure)**: accumulates every earlier `step` block up through `<id>`, keeps the full diagram's solved node coordinates and `viewBox`, and reveals new layers without shifting elements you already read. If an intermediate hop (such as a WAF) is hidden in an earlier step, connections cleanly contract between visible endpoints and expand in place when the intermediate node enters.
-- **`scenario <id>`**: non-cumulative overlay highlighting one self-contained scenario (such as failover or degraded mode) over the shared canonical graph.
+- **`view <id>`** selects a subsystem. Use `--view <id>` to lay out its members on their own.
+- **`step <id>`** includes every step up to and including the named step. Use `--step <id>` to keep the node positions from the complete drawing. The sequence shares a canvas that grows if a new route or caption would extend past the original frame.
+- **`scenario <id>`** selects an independent set of members, such as the failover path. Use `--view` to reflow that set or `--step` to retain the original positions.
+
+`include api -> *` follows every downstream path from `api`. Both `<->` and `--` allow travel in either direction. A standalone `include *` selects the whole graph. The focus lens uses the same direction rules.
+
+When intermediate nodes are hidden, a summary arrow connects each reachable pair of visible endpoints that lacks a direct connection. It represents one shortest path, with declaration order breaking ties. Its endpoints preserve the original port constraints. Revealing an intermediate node restores its part of the path.
 
 ### Progressive disclosure walkthrough
 
@@ -84,7 +88,7 @@ use smarter_diagrams::{compile, views};
 let src = std::fs::read_to_string("examples/progressive-architecture.diagram")?;
 let d = compile(&src)?;
 
-// Cumulative progressive step with canonical bounds preserved
+// Cumulative step in the shared frame
 let step2_svg = views::step_svg(&d, "edge", None)?;
 
 // Causal cone focus and semantic zoom
@@ -98,7 +102,9 @@ println!(
 );
 ```
 
-In JavaScript/Wasm, `WasmDocument.steps_json()` lists declared views, steps, and scenarios (`id`, `kind`, `label`), and `WasmDocument.step_svg(name, theme)` renders any step or scenario at the canonical canvas frame.
+For custom grids or named layouts, pass the original options to `views::step_svg_with_options`. Use `views::step_diagram` to inspect the projected scene and geometry, or `views::step_frames` to render the sequence in one pass.
+
+In JavaScript, `WasmDocument.steps_json()` lists declared views, steps and scenarios. `WasmDocument.step_svg(name, theme)` renders a selection using the document's layout options.
 
 ```rust,no_run
 use smarter_diagrams::{compile, LayoutOptions, layout::Point, views};

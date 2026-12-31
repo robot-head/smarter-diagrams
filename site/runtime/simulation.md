@@ -2,9 +2,9 @@
 
 ## 1. What executable diagrams are (and why use them)
 
-Static architecture boxes show *who talks to whom*, not *where queues back up when traffic spikes or an edge breaks*. An **executable diagram** keeps the exact same `.diagram` source as documentation, layout, and model:
+An **executable diagram** uses the same `.diagram` source to show service dependencies and simulate what happens when demand rises or a connection breaks.
 
-- **`@sim(...)` queue traits** turn any service, queue, or database into a 60 Hz fluid capacity model with bounded queues, drop counters, and exponential retry backpressure.
+- **`@sim(...)` queue traits** give services, queues and databases a 60 Hz fluid capacity model with bounded buffers, drop counters and delayed retries.
 - **Coupled Harel statecharts** observe queue telemetry (such as `workers.saturation >= 0.85`) and trigger state transitions that execute `sever(...)`, `restore(...)`, or `set_rate(...)` in real time.
 
 Try it right here without leaving the page—press **Play**, drag the **Ingress** slider past worker capacity (`36 req/s`), or **Shift-click** an edge to cut traffic:
@@ -92,13 +92,15 @@ When `worker.saturation` crosses `85%`, the statechart automatically fires into 
 
 ### Fluid queue model mechanics
 
-Simulation is a deterministic 60 Hz (`tick()` = 1/60 s) conservative fluid approximation—not a discrete-packet simulator:
+The engine tracks a continuous quantity of work at each service. One `tick()` advances 1/60 second. `advance(seconds)` divides the duration into equal intervals no longer than one tick.
 
-- `rate`: constant source arrival rate into a node, configurable live via `set_rate`.
-- `workers`, `service_rate` (or `lognormal(mu, sigma)`): per-step service capacity equals `workers × service_rate`.
-- `queue_cap`: finite buffer before excess arrivals increment cumulative `dropped`.
-- `retry: exp_backoff(delay, fraction)`: schedules delayed retry pulses from dropped/timed-out fraction.
-- `sever(edge)`: stops traffic propagation without editing source syntax or re-running layout.
+- `rate` adds requests per second to a node. Change it live with `set_rate`.
+- The service capacity per second is `workers × service_rate`. During an interval of length `dt`, the node processes up to `workers × service_rate × dt` requests from queued work and arrivals. Two workers at 30 requests per second can process one request per tick.
+- `service: lognormal(mu, sigma)` describes the logarithm of service time in seconds. The model uses the reciprocal of the mean duration, `exp(-mu - sigma²/2)`, as each worker's rate. Runs are deterministic.
+- The buffer holds up to `queue_cap` requests. Excess work increments the cumulative `dropped` counter. Saturation is the fraction of the buffer in use.
+- Served work reaches the next stage one tick later. The model splits it equally among live outgoing connections, counting parallel connections separately. `sever(edge, true)` cuts a connection and `sever(edge, false)` restores it.
+
+The retry model estimates wait time as the remaining queue divided by capacity. Above `timeout`, it treats a fraction `1 - exp(-wait / timeout)` of admitted arrivals as timed out. Dropped requests count separately. `retry: exp_backoff(delay, fraction)` retries the given fraction of those two amounts at the same node after the configured delay, in seconds. This fluid approximation uses a fixed delay per pulse and keeps no individual attempt counters. Retries create additional demand.
 
 ```rust,no_run
 use smarter_diagrams::{compile, simulation::Simulation};

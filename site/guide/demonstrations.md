@@ -61,7 +61,8 @@ view owned_resources {
   include kubectl -> apiserver.cr -> operator.informer -> operator.workqueue -> operator.reconciler -> apiserver.sts -> apiserver.etcd
 }
 flow converge "Converged reconciliation" {
-  kubectl -> apiserver.cr#spec -> operator.informer -> operator.workqueue -> operator.reconciler -> apiserver.sts -> apiserver.etcd
+  kubectl -> apiserver.cr#spec
+  apiserver.cr -> operator.informer -> operator.workqueue -> operator.reconciler -> apiserver.sts -> apiserver.etcd
 }
 ```
 

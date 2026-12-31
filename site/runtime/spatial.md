@@ -14,9 +14,13 @@ api -> host [relation: runs_on]
 worker -> host [relation: runs_on]
 ```
 
-`spatial::strata(scene, options, theta)` lays out each plane independently and creates cross-layer vias. Tilt is a finite angle in radians from 0 through `π/4`. At zero, typography stays flat. Plane projection changes presentation without changing the underlying source graph.
+Each node belongs to one layer. A child inherits its parent's layer unless it names another one. Unassigned roots go on the first layer. Declare each layer once, before or after the nodes. Unknown names and duplicate declarations produce errors. Empty layers keep their place in the stack.
 
-The browser example draws silhouette fills with WebGPU and uses the core SVG renderer for outlines, arrows, and undistorted text. It probes shader/queue support and falls back to SVG if the adapter or submissions fail. Both modes preserve edge direction, labels, plane names, and dashed cross-plane relationships. A usable GPU is optional; the fallback retains the interactive tilt control.
+`spatial::strata(scene, options, theta)` lays out each plane independently. It measures the ports for links that will leave the plane before choosing node sizes. Free rows may reverse their reading order to untangle links between layers. The arrows still point from the declared source to the declared target. Tilt ranges from zero to `π/4` radians. Changing it shifts the planes horizontally and leaves the shapes and type upright.
+
+The browser draws inter-plane links as dashed arrows. Read their captions in the gaps between layers. A link that skips a layer can go around the outside of the stack. Numbered flows continue across layers. The browser tries WebGPU for fills and keeps the outlines, arrows and type in SVG. If the adapter or submission fails, SVG also supplies the fills. The tilt control works in both modes.
+
+The two source editors update independently. If a source is invalid, the affected panel retains the last drawing it could render. The status above the panels identifies the failed operation.
 
 Ordinary `compile` renders the canonical 2D graph. Call `strata` explicitly when you want the independent-plane presentation.
 

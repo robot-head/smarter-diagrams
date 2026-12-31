@@ -69,6 +69,8 @@ Containers own their children. Zones, alignments, distributions and flows refere
 
 `view name { include gateway -> auth -> * }` projects a canonical model. `@layout(name)` selects an alternate layout through `LayoutOptions::variant`. See [the complete example](examples/architecture.diagram) and [architecture notes](docs/architecture.md).
 
+The [layout audit](docs/audit.md) explains the tradeoffs in the drawings and how to reproduce the 1,000 generated examples. Run `npm run test:layout-samples` for a smaller gallery with sources, SVGs and Chromium contact sheets.
+
 ## CLI and editors
 
 ```sh

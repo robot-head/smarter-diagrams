@@ -4,7 +4,9 @@ The engine chooses a fresh topology-aware layout, then enforces separation, owne
 
 ## Automatic presentation
 
-Unconstrained fans group the independent producers or consumers in one column, with captions beside their horizontal branches. Parallel connections keep a consistent lane order and reserve space for their captions. Long pipelines, including main chains with shortcuts or parallel sends, fold into rows sized from their actual occupants. Trees keep depth ranks, sibling order and centered subtrees. Complete many-to-many connections use distinct channels; the three-by-three case uses a perimeter arrangement with just one unavoidable crossing. Dispatch-and-collect regions align equivalent workers, repeated decision/merge regions fold as units, and peer ownership scopes keep reciprocal feedback in separate channels. Fixed record rows retain their offsets while multiple sources receive an ordered arrangement. Pins, explicit ports and alignment rules keep control when you specify them; dragging preserves the current arrangement. See the [compound examples](/examples#dispatch-and-collect).
+The planner recognizes chains, branching trees, rectangular grids and rings. It chooses row lengths from the measured boxes and captions. When a pipeline turns, it favors a single connection at the turn and keeps parallel sends together. A fan places its endpoints in one column or in two groups on opposite sides of the hub. Split and join stages keep equivalent workers together and leave room for their captions. See the [compound examples](/examples#dispatch-and-collect).
+
+For less regular graphs, a bounded search tries alternative orders and column counts. The final comparison considers routed bends, crossings, length, labels and fit at the requested aspect ratio. The default `LayoutOptions::shape_budget` is 4,096. Set it to zero to disable shape exploration. Small budgets can leave avoidable crossings. Repeated renders of the same source with the same options and no previous layout are deterministic.
 
 Long node titles and connection captions wrap at measured word boundaries. Explicit newlines remain hard breaks, and the source labels and accessible descriptions retain their original text. Unconstrained fresh layouts can reserve additional whitespace when captions need room; hard constraints stay in force.
 
@@ -76,7 +78,7 @@ normalize -> store: cached result
 
 ### A branching hierarchy
 
-Depth runs down the page, with each subtree kept together. Explicit ports and pins can choose a different arrangement.
+A tree keeps sibling order and centers each fork between the outer branches. The planner compares horizontal and vertical orientations. A long run before the first fork can turn so the remaining levels fill the drawing area.
 
 ```diagram guides
 root: Request
@@ -124,7 +126,7 @@ cache: Cache @pin(grid: 15, 0)
 api.E -> cache.W
 ```
 
-`grid` coordinates are integer grid units. Pins locate centroids; at the default grid the cache is centered at `(240 px, 0 px)`. Absolute pins keep unrelated infrastructure in its world coordinate frame during a drag.
+`grid` coordinates are integer grid units. Pins locate centroids. At the default grid the cache is centered at `(240 px, 0 px)`. Absolute pins keep unrelated infrastructure in its world coordinate frame during a drag.
 
 Use `@pin(x: 15g)` or `@pin(y: 6g)` for an axis-only coordinate constraint. `PinExpr::AxisLock` exposes the corresponding typed edit, where `Axis::Row` locks y and `Axis::Col` locks x.
 
@@ -149,7 +151,7 @@ api -> cache
 
 Relative expressions use scoped IDs, cardinal edges or center axes, and a grid offset. They remain equalities during compaction. See `PinExpr::Relative` in the Rust API for typed source editing.
 
-An optional size lock uses `lock: [w: 12g, h: 5g]` on the pin. `PinNode::size_lock` takes positive integer grid dimensions. If children, ports or text require more room than an explicit lock permits, compilation fails instead of silently expanding it.
+A pin may lock just the width, just the height or both. For example, `lock: [w: 12g]` lets the height adapt to a new port. `PinNode::size_lock` takes a pair of positive integer grid dimensions. If children, ports or text need more room than a lock allows, compilation fails.
 
 ### Locked dimensions
 
@@ -194,7 +196,7 @@ api -> db
 }
 ```
 
-The unnamed block applies by default. Select a named variant with `LayoutOptions { variant: Some("compact".into()), ..Default::default() }`. Effective source layout rules override inline annotations of the same kind. Keep one canonical graph while retaining several presentation arrangements.
+Inline annotations apply first. The unnamed layout block can override them, and the selected named block can override those defaults. This precedence is independent of the order of the blocks. Select the named variant with `LayoutOptions { variant: Some("compact".into()), ..Default::default() }`.
 
 The comparison tabs above use the same source: one with default options, and one with `variant: Some("compact")`. They share a frame and keep the zoom level when switching. Use **Show grid** to inspect coordinates and dimensions.
 
@@ -202,7 +204,9 @@ The comparison tabs above use the same source: one with default options, and one
 
 The `NudgeRouteChannel` edit stores the segment index and lane coordinate in a route annotation. A locked lane must remain clear of obstacles. The `SlideLabel` edit stores an above/below/inline slot and a normalized arc value between 0 and 1.
 
-Prefer those typed operations over composing edge IDs and annotation text manually. The label optimizer uses candidate boxes, knockout pills and nearby callouts when a direct slot is unavailable. Postchecks preserve hard geometry after continuous polish.
+Prefer those typed operations over composing edge IDs and annotation text manually. The label optimizer uses candidate boxes, knockout pills and nearby callouts when a direct slot is unavailable. After lane adjustments the compiler recomputes the attachment point and normalized arc fraction on the final route.
+
+For a manual label, `@label(x: 12g, y: 8g)` sets its center in grid units. A number without the `g` suffix is in canvas pixels, so `@label(x: 12g, y: -32)` keeps the same vertical coordinate when you change the grid. A leader can connect the label to a more distant segment.
 
 ### A connector channel
 

@@ -54,7 +54,7 @@ The plain leaf-label incremental path verifies declaration identity and shifts s
 
 ## Canvas gestures
 
-`edit::synthesize_drag` consumes `Drag { node, position }` values in **pixel coordinates**. It prefers peer snaps within 6 px, container-relative anchors within 6 grid units, then a rounded 16 px grid pin. A 24 px breakaway removes conflicting alignment membership in the same transaction. Apply the resulting operation list with `Document::edit`.
+`edit::synthesize_drag` takes `Drag { node, position }` values in **pixel coordinates**. It prefers peer snaps within 6 px, then nearby relative anchors, then a rounded grid pin. The default grid is 16 px. For a custom grid or named layout, call `edit::synthesize_drag_with_options(scene, layout, drags, document.options())`. Apply the resulting operation list with `Document::edit`. Editing a named layout writes the new coordinates into that variant and leaves the default pins intact.
 
 For a continuous canvas gesture, use `Document::begin_drag()`, update its `DragSession` with precise pixel coordinates, and display `session.snapshot()`. `Document::commit_drag(&session)` saves that exact validated snapshot in one undo step. A stale session or invalid placement cannot commit. Returning to the starting position is a no-op.
 
