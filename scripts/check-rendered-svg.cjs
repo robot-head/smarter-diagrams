@@ -62,6 +62,27 @@ module.exports = function checkRenderedSvg(markup) {
     for(const head of heads){if(!attached(head.tip))failures.push(`arrow tip detached: ${head.id}`);if(!shafts.some(shaft=>shaft.id===head.id&&shaft.color===head.color&&shaft.endpoints.some(p=>close(p,head.base))))failures.push(`arrow/shaft join or color: ${head.id}`);}
     for(const shaft of shafts)for(const point of shaft.endpoints)if(!attached(point)&&!heads.some(head=>head.id===shaft.id&&close(point,head.base)))failures.push(`detached shaft: ${shaft.id}`);
     const labels=[...svg.querySelectorAll('[data-label]')];
+    // A short attachment mark must actually touch the labelled shaft, even
+    // at a rounded bend. Check the painted curve, including dashed intervals.
+    for(const stem of svg.querySelectorAll('.label-stem')){
+      const label=stem.closest('[data-label]'),id=label.dataset.label;
+      const dot=label.querySelector('.label-anchor');
+      const a=stem.getPointAtLength(0),b=stem.getPointAtLength(stem.getTotalLength());
+      if(!dot || !close(a,{x:dot.cx.baseVal.value,y:dot.cy.baseVal.value}) || label.dataset.knockout==='true'){
+        failures.push('invalid attachment mark: '+id);
+        continue;
+      }
+      const box=rect(dot.getBBox());
+      if(!shafts.some(s=>s.id===id && crosses(s.path,box,1)))failures.push('mark misses shaft: '+id);
+      const mark={left:Math.min(a.x,b.x,box.left)-1,right:Math.max(a.x,b.x,box.right)+1,
+                  top:Math.min(a.y,b.y,box.top)-1,bottom:Math.max(a.y,b.y,box.bottom)+1};
+      if(shafts.some(s=>s.id!==id && crosses(s.path,mark,1)))failures.push('mark meets other shaft: '+id);
+      for(const head of svg.querySelectorAll('[data-arrowhead]'))if(crosses(head,mark,1))failures.push('mark meets arrow: '+id);
+      for(const other of labels){
+        const text=other.querySelector('text');
+        if(text && hits(a,b,rect(text.getBBox())))failures.push('mark enters text: '+id);
+      }
+    }
     const planes = [...svg.querySelectorAll('[data-plane-background]')].map(p => rect(p.getBBox()));
     for (let i = 1; i < planes.length; i++) {
       if (planes[i].top <= planes[i-1].bottom) failures.push('stack planes out of order or overlapping');

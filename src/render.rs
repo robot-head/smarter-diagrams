@@ -586,6 +586,16 @@ struct EdgeMask {
     knockouts: Vec<Rect>,
 }
 
+fn edge_color(edge: &Edge, flow: bool) -> &'static str {
+    if flow || edge.attrs.contains_key("active") {
+        "var(--sd-flow,#356bd9)"
+    } else if edge.attrs.contains_key("phantom") {
+        "#c345ac"
+    } else {
+        "var(--sd-edge,#53657a)"
+    }
+}
+
 fn edge_masks(
     scene: &SceneGraph,
     l: &Layout,
@@ -914,13 +924,7 @@ pub(crate) fn svg_themed_with_bounds(
             ""
         };
         let active = e.attrs.contains_key("active");
-        let color = if active {
-            "var(--sd-flow,#356bd9)"
-        } else if e.attrs.contains_key("phantom") {
-            "#c345ac"
-        } else {
-            "var(--sd-edge,#53657a)"
-        };
+        let color = edge_color(e, false);
         let width = if active {
             4.2
         } else if e.kind == EdgeKind::Bold {
@@ -1472,7 +1476,8 @@ pub(crate) fn svg_themed_with_bounds(
         }
     }
     for label in &l.labels {
-        let edge_link = scene.edge(&label.feature).and_then(|e| e.link());
+        let edge = scene.edge(&label.feature);
+        let edge_link = edge.and_then(|e| e.link());
         if let Some(href) = &edge_link {
             write_link_open(&mut s, href);
         }
@@ -1482,18 +1487,31 @@ pub(crate) fn svg_themed_with_bounds(
             s,
             "<g data-label=\"{}\" data-draggable-label=\"{}\" data-label-x=\"{:.6}\" data-label-y=\"{:.6}\" data-knockout=\"{}\">",
             escape(&label.feature),
-            scene.edge(&label.feature).is_some(),
+            edge.is_some(),
             label.bounds.x,
             label.bounds.y,
             label.knockout && !label.callout
         );
         let r = label.bounds;
+        let flow = in_flow.contains(label.feature.as_str());
+        if !label.knockout
+            && !label.callout
+            && let Some(edge) = edge
+        {
+            let color = edge_color(edge, flow);
+            let a = label.anchor;
+            let b = crate::labels::toward_caption(label);
+            let _ = write!(
+                s,
+                r#"<path class="label-stem" d="M {:.2} {:.2} L {:.2} {:.2}" stroke="{color}" stroke-width="1.4" stroke-linecap="round"/><circle class="label-anchor" cx="{:.2}" cy="{:.2}" r="2.7" fill="{color}"/>"#,
+                a.x, a.y, b.x, b.y, a.x, a.y
+            );
+        }
         let class = if scene.node(&label.feature).is_some() {
             "node-title"
         } else {
             "connection-label"
         };
-        let flow = scene.flows.iter().any(|f| f.edges.contains(&label.feature));
         if flow || label.knockout && !label.callout {
             // The mask cuts the label's own edge. The opaque backing must
             // stay inside the clearance reserved against adjacent strokes.

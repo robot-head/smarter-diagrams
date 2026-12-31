@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="./diagram-viewport.css">
 <script type="module" src="./embed-size.js"></script>
 <h1>Smarter Diagrams</h1><div class="demo-links"><button id="theme-toggle" aria-label="Toggle dark theme" aria-pressed="false">Theme</button><select id="theme-preset" aria-label="Color theme"><option value="auto">Theme: Auto (Site)</option></select><label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding:6px 10px;border:1px solid var(--sd-border,#d4d4d8);border-radius:8px;background:var(--sd-bg,#ffffff)">Import Base16<input id="theme-file" type="file" accept=".yaml,.yml,.json" hidden></label><a href="https://robot-head.github.io/smarter-diagrams/">Documentation</a><a href="./advanced.html">Strata and Spatial Git</a></div>
-<p>Drag nodes and labels. Double-click labels to reset. Shift-click connections to cut them during simulation. Escape cancels a drag.</p>
+<p>Hover over a label or line to follow the connection. Drag nodes and labels. Double-click labels to reset. Shift-click connections to cut them during simulation. Escape cancels a drag.</p>
 <nav aria-label="Diagram actions"><span class="toolbar-group"><button id="render">Render</button><button id="undo">Undo</button><button id="redo">Redo</button></span><span class="toolbar-group"><button id="simulate" aria-pressed="false">Run simulation</button><select id="trace" aria-label="Protocol trace"></select><button id="next">Next step</button></span><span class="toolbar-group"><label>Ingress <input id="load" type="range" min="0" max="300" value="80"></label><a id="download" download="diagram.svg">Download SVG</a><button id="record-webm" type="button">Record WebM</button></span></nav>
 <main><section><details id="source-panel" class="source-panel"><summary>Diagram source</summary><label class="sr-only" for="source">Diagram source</label><p id="editor-help" class="editor-help">Tab / Shift+Tab: indent. Escape then Tab: leave editor.</p><textarea aria-describedby="editor-help" id="source" spellcheck="false">client: Client @sim(rate: 80, service_rate: 200)
 gateway: API gateway @sim(service_rate: 100, queue_cap: 200)
@@ -64,7 +64,7 @@ function applyState(){
   const svg=canvas.querySelector('svg');if(!svg)return;
   canvas.style.background=activeTheme==='auto'?'':'var(--sd-bg)';
   if(activeTheme!=='auto'&&svg.style.background)canvas.style.background=svg.style.background;
-  for(const id of cuts)for(const ink of svg.querySelectorAll('[data-edge]'))if(ink.dataset.edge===id){if(ink.dataset.arrowhead)ink.style.fill='var(--sd-cut,#b33336)';else{ink.style.stroke='var(--sd-cut,#b33336)';ink.style.strokeDasharray='4 4';}}
+  for(const id of cuts)for(const ink of svg.querySelectorAll('[data-edge]'))if(ink.dataset.edge===id){ink.style.setProperty('--sd-highlight','var(--sd-cut,#b33336)');if(ink.dataset.arrowhead)ink.style.fill='var(--sd-cut,#b33336)';else{ink.style.stroke='var(--sd-cut,#b33336)';ink.style.strokeDasharray='4 4';}}
   paintQueueState(svg,latestState);
 }
 function show(svg,bounds){const left=canvas.scrollLeft,top=canvas.scrollTop;const target=patchSvg(canvas,svg);view.attach(target,bounds);if(!view.fitted)canvas.scrollTo(left,top);applyState();snapping.draw();}
@@ -137,7 +137,15 @@ document.querySelector('#next').onclick=()=>{
 source.addEventListener('input',()=>{dragController?.cancel();clearTimeout(timer);timer=setTimeout(render,200);});
 document.querySelector('#undo').onclick=()=>{dragController?.cancel();clearTimeout(timer);if(doc.undo())paint();};document.querySelector('#redo').onclick=()=>{dragController?.cancel();clearTimeout(timer);if(doc.redo())paint();};
 canvas.addEventListener('click',e=>{const edge=e.target.closest('[data-edge]');if(!worker||!e.shiftKey||!edge)return;const id=edge.dataset.edge;if(cuts.has(id))cuts.delete(id);else cuts.add(id);worker.postMessage({type:'sever',edge:id,severed:cuts.has(id),generation});show(renderDocSvg());status.textContent=cuts.has(id)?`Cut: ${id}`:`Restored: ${id}`;});
-canvas.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;const group=e.target.closest('[data-node],[data-owner-node]');const node=group?.dataset.node||group?.dataset.ownerNode;if(!dragController.active&&node&&node!==focus){focus=node;show(renderDocSvg());}});
+canvas.addEventListener('pointerover',e=>{
+  if(e.pointerType!=='mouse'||dragController.active)return;
+  const group=e.target.closest('[data-node],[data-owner-node]');
+  const node=group?.dataset.node||group?.dataset.ownerNode;
+  if(node!==focus && (node||e.target.closest('[data-edge],[data-callout-for],[data-draggable-label="true"]'))){
+    focus=node;
+    show(renderDocSvg());
+  }
+}, {capture:true});
 canvas.addEventListener('pointerleave',()=>{if(!dragController.active&&focus){focus=undefined;show(renderDocSvg());}});
 dragController=new NodeDragController({canvas,view,status,getDocument:()=>doc,touchEnabled:()=>touchMove,
   beforeStart:()=>{if(!currentDocument())return false;traceStep=-1;focus=undefined;show(renderDocSvg());},

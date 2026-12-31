@@ -1,0 +1,29 @@
+/* Preserve the width and position of the words while following a route.
+   The renderer sets custom edge paints inline, including simulation cuts. */
+.diagram-viewport [data-highlighted] {
+  --sd-highlight: var(--sd-flow, #356bd9);
+}
+/* A selected flow may already have the accent color. Leave text at
+   full contrast and de-emphasize the unselected strokes only. */
+.diagram-viewport svg:has([data-highlighted]) :is([data-edge], [data-callout-for]):not([data-highlighted]) {
+  opacity: .5;
+}
+.diagram-viewport [data-highlighted][data-edge]:not([data-arrowhead]) {
+  stroke: var(--sd-highlight) !important;
+  stroke-width: 4.2 !important;
+}
+.diagram-viewport [data-highlighted][data-arrowhead],
+.diagram-viewport [data-highlighted] .label-anchor {
+  fill: var(--sd-highlight) !important;
+}
+.diagram-viewport [data-highlighted][data-callout-for],
+.diagram-viewport [data-highlighted] .label-stem {
+  stroke: var(--sd-highlight);
+  stroke-width: 2;
+}
+.diagram-viewport [data-highlighted] .connection-label {
+  fill: var(--sd-highlight);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
+}

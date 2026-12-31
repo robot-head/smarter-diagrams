@@ -112,17 +112,21 @@ fn node_title_rect(node: &Node, r: Rect) -> Rect {
         text_height(&title).min(r.h),
     )
 }
-fn straight_leader(label: &LabelPlacement) -> Option<(Point, Point)> {
-    if !label.callout {
-        return None;
+pub(crate) fn toward_caption(label: &LabelPlacement) -> Point {
+    // The visible words are inset in the clearance box. Stop short of
+    // their ink, including when the attachment moves during a drag.
+    let mut r = label.bounds;
+    if label.callout {
+        r = r.inflate(2.);
+    } else if !label.horizontal {
+        r.w -= 2. * (CAPTION_PADDING - 3.);
     }
-    let r = label.bounds.inflate(2.);
     let dx = label.anchor.x - r.x;
     let dy = label.anchor.y - r.y;
     let t = (r.w / 2. / dx.abs().max(1e-9))
         .min(r.h / 2. / dy.abs().max(1e-9))
         .min(1.);
-    Some((label.anchor, Point::new(r.x + dx * t, r.y + dy * t)))
+    Point::new(r.x + dx * t, r.y + dy * t)
 }
 /// The leader's endpoint span. Use [`leader_path`] for its rendered segments.
 pub fn leader(label: &LabelPlacement) -> Option<(Point, Point)> {
@@ -131,9 +135,10 @@ pub fn leader(label: &LabelPlacement) -> Option<(Point, Point)> {
 }
 /// Actual leader vertices; collision checks and SVG emission share this path.
 pub fn leader_path(label: &LabelPlacement) -> Vec<Point> {
-    let Some((a, b)) = straight_leader(label) else {
+    if !label.callout {
         return Vec::new();
-    };
+    }
+    let (a, b) = (label.anchor, toward_caption(label));
     if !label.orthogonal_leader {
         return vec![a, b];
     }
@@ -909,7 +914,48 @@ fn place_inner(
     let mut fallback_y = bottom;
     let span = core_x_span(l);
     for f in &features {
-        let mut candidates = generate(f, o, l, scene, span);
+        // Two parallel captions can use the outer bands. With an
+        // interior lane, prefer a column of gaps on the actual shafts.
+        let owner = scene.edge(&f.id);
+        let parallel = owner.map_or(0, |edge| {
+            scene
+                .edges
+                .iter()
+                .filter(|other| {
+                    other.id != edge.id
+                        && ((other.source.node == edge.source.node
+                            && other.target.node == edge.target.node)
+                            || (other.source.node == edge.target.node
+                                && other.target.node == edge.source.node))
+                })
+                .take(2)
+                .count()
+        });
+        let shares_corridor = parallel > 0
+            || owner.is_some_and(|_| {
+                l.routes.iter().any(|(oid, oroute)| {
+                    oid != &f.id
+                        && f.route.windows(2).any(|a| {
+                            let a_horiz = (a[0].y - a[1].y).abs() < 1e-6;
+                            oroute.points.windows(2).any(|b| {
+                                let b_horiz = (b[0].y - b[1].y).abs() < 1e-6;
+                                if a_horiz && b_horiz {
+                                    (a[0].y - b[0].y).abs() <= 28.
+                                        && a[0].x.min(a[1].x) < b[0].x.max(b[1].x) - 16.
+                                        && b[0].x.min(b[1].x) < a[0].x.max(a[1].x) - 16.
+                                } else if !a_horiz && !b_horiz {
+                                    (a[0].x - b[0].x).abs() <= 28.
+                                        && a[0].y.min(a[1].y) < b[0].y.max(b[1].y) - 16.
+                                        && b[0].y.min(b[1].y) < a[0].y.max(a[1].y) - 16.
+                                } else {
+                                    false
+                                }
+                            })
+                        })
+                })
+            });
+        let prefer_inset = parallel == 2 && f.route.len() == 2;
+        let mut candidates = generate(f, o, l, scene, span, prefer_inset);
         if prior.is_none()
             && f.position.is_none()
             && f.slot.is_none()
@@ -1194,34 +1240,6 @@ fn place_inner(
                 valid_cands.push(c);
             }
         }
-        let shares_corridor = scene.edge(&f.id).is_some_and(|edge| {
-            scene.edges.iter().any(|other| {
-                other.id != edge.id
-                    && ((other.source.node == edge.source.node
-                        && other.target.node == edge.target.node)
-                        || (other.source.node == edge.target.node
-                            && other.target.node == edge.source.node))
-            }) || l.routes.iter().any(|(oid, oroute)| {
-                oid != &f.id
-                    && f.route.windows(2).any(|a| {
-                        let a_horiz = (a[0].y - a[1].y).abs() < 1e-6;
-                        oroute.points.windows(2).any(|b| {
-                            let b_horiz = (b[0].y - b[1].y).abs() < 1e-6;
-                            if a_horiz && b_horiz {
-                                (a[0].y - b[0].y).abs() <= 28.
-                                    && a[0].x.min(a[1].x) < b[0].x.max(b[1].x) - 16.
-                                    && b[0].x.min(b[1].x) < a[0].x.max(a[1].x) - 16.
-                            } else if !a_horiz && !b_horiz {
-                                (a[0].x - b[0].x).abs() <= 28.
-                                    && a[0].y.min(a[1].y) < b[0].y.max(b[1].y) - 16.
-                                    && b[0].y.min(b[1].y) < a[0].y.max(a[1].y) - 16.
-                            } else {
-                                false
-                            }
-                        })
-                    })
-            })
-        });
         let is_port = f.id.contains('#') && scene.edge(&f.id).is_none();
         let core_left = extent.left();
         let core_right = extent.right();
@@ -1724,12 +1742,14 @@ fn generate(
     l: &Layout,
     scene: &SceneGraph,
     (core_left, core_right): (f64, f64),
+    prefer_inset: bool,
 ) -> Vec<Candidate> {
     let w = feature_width(f, scene);
     let h = text_height(&f.text);
     let is_port = f.id.contains('#') && scene.edge(&f.id).is_none();
     let lengths: Vec<_> = f.route.windows(2).map(|p| p[0].distance(p[1])).collect();
     let total = lengths.iter().sum::<f64>().max(1.);
+    let longest = lengths.iter().copied().fold(0., f64::max);
     let mut arc = 0.;
     let mut out = Vec::new();
     let edge = scene.edge(&f.id);
@@ -1742,11 +1762,22 @@ fn generate(
             let len = lengths[i];
             let horizontal = (a.y - b.y).abs() < 1e-6;
             let along = if horizontal { w } else { h };
+            // A long vertical run can carry its own caption. Preserve
+            // horizontal return labels and keep text off short turns.
+            let vertical =
+                !horizontal && seg_count > 1 && len >= 2. * (h + 2. * o.stub) && len >= longest;
             if len < 1e-6 {
                 arc += len;
                 continue;
             }
-            let low = ((along / 2. + 4.) / len).min(0.5);
+            // A requested inline slide can land at a port or under the
+            // arrowhead. Clamp to a safe position on this run first.
+            let margin = if f.slot.as_deref() == Some("inline") {
+                16.
+            } else {
+                4.
+            };
+            let low = ((along / 2. + margin) / len).min(0.5);
             let high = 1. - low;
             let clamped_samples = if let Some(t) = f.slide {
                 vec![((t * total - arc) / len).clamp(low, high)]
@@ -1899,9 +1930,23 @@ fn generate(
                         .slide
                         .map(|target| 1000. * ((arc + len * t) / total - target).abs());
                     let cost = if side == 0. {
-                        // Tier 2 (w_pill = 60..110): inline knockout pill outranks flagpoles.
+                        // On a long run between bends, the gap itself can
+                        // identify the connection. Keep enough shaft visible
+                        // on both sides of the words to read the direction.
+                        let along_route = (prefer_inset || vertical)
+                            && !badge
+                            && edge.is_some()
+                            && f.slot.is_none()
+                            && f.slide.is_none()
+                            && f.position.is_none()
+                            && len >= along * 1.65
+                            && t.min(1. - t) * len >= along / 2. + 28.;
                         slide_cost.unwrap_or(0.)
-                            + o.weights.pill
+                            + if along_route {
+                                o.weights.pill / 40.
+                            } else {
+                                o.weights.pill
+                            }
                             + o.weights.centeredness * centered
                             + if tight_pill { 10. } else { 0. }
                     } else {
@@ -2227,9 +2272,9 @@ fn nearby_callouts(f: &Feature, scene: &SceneGraph) -> Vec<Candidate> {
                     continue;
                 }
                 let edge_gap = box_to_point_dist(bounds, anchor);
-                // Preserve the attachment sampled at `arc` when the box slides.
-                // The run under it determines the sliding axis. A diagonal
-                // search offset alone cannot distinguish the two axes.
+                // A diagonal sample can leave the anchor at a crossing far
+                // from the words. When this becomes an adjacent caption,
+                // attach it directly under its center on the same run.
                 if edge_gap <= 14.
                     && let Some(horizontal) = f.route.windows(2).find_map(|seg| {
                         let (a, b) = (seg[0], seg[1]);
@@ -2264,6 +2309,11 @@ fn nearby_callouts(f: &Feature, scene: &SceneGraph) -> Vec<Candidate> {
                             .then_some(horizontal)
                     })
                 {
+                    let anchor = if horizontal {
+                        Point::new(bounds.x, anchor.y)
+                    } else {
+                        Point::new(anchor.x, bounds.y)
+                    };
                     out.push(Candidate {
                         label: LabelPlacement {
                             feature: f.id.clone(),

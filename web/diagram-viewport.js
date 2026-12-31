@@ -1,8 +1,40 @@
 // Start fitted. Manual zoom persists, and ordinary wheel gestures retain
 // normal page scrolling and scroll chaining.
 import {touchGestures} from './touch-gestures.js';
+
+// The shaft, arrowheads, callout and caption occupy different paint layers.
+// Match their original IDs within one SVG, even when the words are identical.
+function connectCaptions(viewport) {
+  const parts = '[data-edge], [data-callout-for], [data-draggable-label="true"]';
+  const key = el => el.dataset.edge ?? el.dataset.calloutFor ?? el.dataset.label;
+  let active = [];
+  function clear() {
+    for (const el of active) el.removeAttribute('data-highlighted');
+    active = [];
+  }
+  function highlight(event) {
+    const target = event.target;
+    const part = target.closest(parts) || target.closest('a')?.querySelector(parts);
+    if (!part || event.buttons) return clear();
+    if (part.hasAttribute('data-highlighted')) return;
+    clear();
+    const id = key(part);
+    for (const el of part.ownerSVGElement.querySelectorAll(parts)) {
+      if (key(el) !== id) continue;
+      el.setAttribute('data-highlighted', '');
+      active.push(el);
+    }
+  }
+  viewport.addEventListener('pointerover', highlight);
+  viewport.addEventListener('pointerleave', clear);
+  viewport.addEventListener('focusin', highlight);
+  viewport.addEventListener('focusout', clear);
+  return clear;
+}
+
 export class DiagramViewport {
   constructor(viewport, controls, label) {
+    this.clearHighlight = connectCaptions(viewport);
     this.viewport=viewport;this.zoom=1;this.fitted=true;this.readable=true;
     viewport.classList.add('diagram-viewport');viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label',`${label}. Ctrl or Command plus scroll to zoom. Use arrow keys or swipe to pan.`);
     controls.classList.add('diagram-controls');controls.setAttribute('role','group');controls.setAttribute('aria-label',`${label} viewing controls`);
@@ -19,6 +51,7 @@ export class DiagramViewport {
   updateHint(moving=false){this.hint.textContent=moving?'Drag nodes or connection labels':matchMedia('(pointer: coarse)').matches?'Pinch to zoom · drag to pan':'Ctrl/⌘ + scroll to zoom · swipe to pan'}
   lockFrame(bounds){this.frame=[...bounds];this.fitted=false;}
   attach(target,bounds) {
+    this.clearHighlight();
     this.target=target;const native=target.dataset.nativeViewBox||target.getAttribute('viewBox');this.naturalBounds=native?native.split(/\s+/).map(Number):bounds;
     this.bounds=this.frame||bounds||this.naturalBounds;
     if(native){target.dataset.nativeViewBox=this.naturalBounds.join(' ');target.setAttribute('viewBox',this.bounds.join(' '))}

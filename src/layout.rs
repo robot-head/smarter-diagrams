@@ -4614,6 +4614,25 @@ fn choose_attachment_pair(
     let src_side = effective_ep_side(scene, &e.source, ai);
     let dst_side = effective_ep_side(scene, &e.target, bi);
     if ai == bi {
+        if src_side.is_none() && dst_side.is_none() {
+            // Nested returns leave no clear way to reach an inner
+            // caption. Spread repeated free loops around the perimeter,
+            // starting above and below, then favoring the outside face.
+            let loops = scene.edges.iter().filter(|edge| {
+                edge.source.node == e.source.node && edge.target.node == e.source.node
+            });
+            if loops.clone().nth(1).is_some() {
+                let rank = loops.take_while(|other| other.id != e.id).count();
+                let right = rects.iter().all(|r| r.x <= rects[ai].x);
+                let side = match rank % 4 {
+                    0 => Side::N,
+                    1 => Side::S,
+                    n if (n == 2) == right => Side::E,
+                    _ => Side::W,
+                };
+                return (side, side);
+            }
+        }
         return (src_side.unwrap_or(Side::E), dst_side.unwrap_or(Side::N));
     }
     let resolve_c = |ep: &Endpoint, idx: usize| match ep.constraint {
@@ -5312,7 +5331,16 @@ impl Bundle {
             } else {
                 (self.size.x * 0.65).max(o.port_spacing + 24.)
             };
-            self.count as f64 * gap + 2. * o.corner
+            let span = self.count as f64 * gap + 2. * o.corner;
+            if self.count < 3 {
+                return span;
+            }
+            // Inner captions lie on their own vertical stroke. Keep the
+            // adjacent stroke beyond the text, its padding and the mask.
+            span.max(
+                (self.count + 1) as f64
+                    * (self.size.x / 2. + crate::labels::CAPTION_PADDING + o.margin),
+            )
         } else {
             // Extra space between tracks keeps each internal caption
             // closer to its own line than to its neighbor.

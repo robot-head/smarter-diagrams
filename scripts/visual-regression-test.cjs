@@ -42,6 +42,47 @@ module.exports=async function visualRegressions(browser,page,base){
     return failures;
   });assert.deepEqual(occupancy,[],'occupancy must stay inside silhouettes and clear of labels');
 
+  // Repeated words are common on a fan. Match the edge ID in both
+  // directions, including transitions from node focus and keyboard links.
+  await page.locator('#source').fill('hub -> one: event [link: "/one"]\nhub -> two: event\nhub -> three: event\n');
+  await page.locator('#canvas [data-label="hub->two"]').waitFor();
+  const highlighted = () => page.locator('#canvas [data-highlighted]').evaluateAll(parts =>
+    parts.map(part => part.dataset.edge ?? part.dataset.calloutFor ?? part.dataset.label));
+  const middle = page.locator('#canvas [data-label="hub->two"]');
+  const hub = page.locator('#canvas [data-node="hub"]');
+  await hub.hover();
+  await middle.locator('text').hover();
+  assert.deepEqual(await highlighted(), Array(3).fill('hub->two'));
+  const state = await page.locator('#canvas > svg').evaluate(async svg => {
+    const {standaloneSvg} = await import(new URL('./svg-download.js',location.href));
+    const style = selector => getComputedStyle(svg.querySelector(selector));
+    return {
+      stroke:style('.edge[data-highlighted]').stroke,
+      plain:style('.edge:not([data-highlighted])').stroke,
+      opacity:style('.edge:not([data-highlighted])').opacity,
+      textOpacity:style('[data-label]:not([data-highlighted]) text').opacity,
+      arrow:style('[data-arrowhead][data-highlighted]').fill,
+      caption:style('[data-highlighted] text').fill,
+      decoration:style('[data-highlighted] text').textDecorationLine,
+      exported:standaloneSvg(svg).includes('data-highlighted'),
+    };
+  });
+  assert.notEqual(state.stroke,state.plain);
+  assert.ok(+state.opacity < 1);
+  assert.equal(state.textOpacity,'1');
+  assert.equal(state.arrow,state.stroke);
+  assert.equal(state.caption,state.stroke);
+  assert.match(state.decoration,/underline/);
+  assert.equal(state.exported,false);
+  await page.locator('#canvas [data-edge="hub->three"][data-arrowhead]').hover();
+  assert.deepEqual(await highlighted(), Array(3).fill('hub->three'));
+  await page.locator('#status').hover();
+  assert.deepEqual(await highlighted(), []);
+  await page.locator('#canvas a:has([data-label="hub->one"])').focus();
+  assert.deepEqual(await highlighted(), Array(3).fill('hub->one'));
+  await page.locator('#source').focus();
+  assert.deepEqual(await highlighted(), []);
+
   await page.goto(url('advanced.html'));await page.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('ready'));
   const checkSvg=require('./check-rendered-svg.cjs');
   const original = await page.locator('#strata').inputValue();
