@@ -80,6 +80,8 @@ pub struct Stack {
 }
 const GUTTER: f64 = 112.;
 const EMPTY_GUTTER: f64 = 44.;
+const TRACK: f64 = 12.;
+const STAGGER: f64 = 9.;
 
 fn plane_frame(graph: &SceneGraph, layout: &Layout) -> Rect {
     if layout.nodes.is_empty() {
@@ -483,24 +485,37 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
             }
         })
         .collect();
+    let mut tallest = vec![0_f64; gaps.len()];
     for &(e, a, b) in &cross {
         if a.abs_diff(b) == 1 {
             let text = crate::render::flow_caption(scene, e).unwrap_or_else(|| via_caption(e));
             let h = crate::labels::text_height(&crate::labels::wrap_text(&text, 180.));
-            let gap = &mut gaps[a.min(b)];
-            *gap = gap.max(h + 72.);
+            let i = a.min(b);
+            tallest[i] = tallest[i].max(h);
+            gaps[i] = gaps[i].max(h + 72.);
         }
     }
     // A long row needs clearance for fan-out before reaching the
     // caption band. Count incident links in each neighboring gap.
     let mut fans = BTreeMap::new();
+    let mut walls = BTreeMap::new();
     for &(edge, a, b) in &cross {
         if a.abs_diff(b) != 1 {
             continue;
         }
-        for node in [&edge.source.node, &edge.target.node] {
+        for ep in [&edge.source, &edge.target] {
             let gap = a.min(b);
-            let degree = fans.entry((node, gap)).or_insert(0usize);
+            // A fan rounding the same wall needs one staggered turn per
+            // path. Keep the whole turn band clear of the tallest caption.
+            if let PortConstraint::FixedSide { side } = ep.constraint
+                && ep.port.is_none()
+            {
+                let n = walls.entry((&ep.node, side, gap)).or_insert(0usize);
+                let band = 2. * TRACK + *n as f64 * STAGGER + 2.;
+                gaps[gap] = gaps[gap].max(tallest[gap] + 2. * band);
+                *n += 1;
+            }
+            let degree = fans.entry((&ep.node, gap)).or_insert(0usize);
             *degree += 1;
             if *degree >= 5 {
                 gaps[gap] = gaps[gap].max(32. * (*degree).min(16) as f64 + 16.);

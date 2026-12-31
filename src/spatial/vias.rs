@@ -3,7 +3,6 @@
 use super::*;
 use crate::labels::{self, LabelPlacement};
 
-const TRACK: f64 = 12.;
 const CROSSING: f64 = 680.;
 
 // Least-squares projection onto ordered centers with fixed separations.
@@ -511,6 +510,17 @@ fn split_fan(
     left
 }
 
+fn point_to_segment(p: Point, a: Point, b: Point) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let square = dx * dx + dy * dy;
+    if square < 1e-12 {
+        return p.distance(a);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / square).clamp(0., 1.);
+    p.distance(a.offset(t * dx, t * dy))
+}
+
 // A group leaving the same fixed wall can turn as a nested set.
 // Carry them first to parallel tracks, then spread out across the
 // caption gap. A blocked track still uses the ordinary visibility search.
@@ -536,9 +546,6 @@ fn fan_tracks(
             }
             let port = &layout.ports[&port_key(e, s)];
             let below = l.bounds.y > port.point.y;
-            if matches!((below, side), (true, Side::S) | (false, Side::N)) {
-                continue;
-            }
             groups
                 .entry((&ep.node, side, below))
                 .or_insert_with(Vec::new)
@@ -563,13 +570,26 @@ fn fan_tracks(
         // so the tracks of shorter neighbors clear its text.
         let launch = if below {
             f.bottom() - TRACK
-        } else if side == Side::E {
-            f.top() + TRACK
         } else {
             f.top() - TRACK
         };
         let h = ends.iter().map(|(_, l)| l.bounds.h).fold(0., f64::max);
-        let left = if matches!(side, Side::N | Side::S) {
+        let facing = matches!((below, side), (true, Side::S) | (false, Side::N));
+        // Keep the direct, shorter fan if the departures are easy to
+        // tell apart and none has to bend around the frame heading.
+        if facing
+            && ends
+                .iter()
+                .all(|(p, l)| !labels::segment_hits(p.stub, l.anchor, s.heading.inflate(9.)))
+            && ends.windows(2).all(|pair| {
+                let (a, b) = (pair[0].0.stub, pair[1].0.stub);
+                point_to_segment(a, b, pair[1].1.anchor) >= STAGGER
+                    && point_to_segment(b, a, pair[0].1.anchor) >= STAGGER
+            })
+        {
+            continue;
+        }
+        let left = if !facing && matches!(side, Side::N | Side::S) {
             split_fan(layout, &mut ends, f)
         } else {
             0
@@ -579,6 +599,7 @@ fn fan_tracks(
             let lane = match side {
                 Side::E => p.stub.x + TRACK * (j + 1) as f64,
                 Side::W => p.stub.x - TRACK * (n - j) as f64,
+                _ if facing => p.stub.x,
                 _ => {
                     let (lane, k) = if j < left {
                         let k = (left - j) as f64;
@@ -600,8 +621,17 @@ fn fan_tracks(
             if matches!(side, Side::W | Side::E) {
                 pts.push(Point::new(lane, p.stub.y));
             }
-            pts.push(Point::new(lane, launch));
-            pts.push(l.anchor.offset(0., -sy * (h / 2. + TRACK)));
+            // Along a shallow diagonal even a full track of horizontal
+            // spacing can project to less than a pixel. Stagger both
+            // bends, with the first lane on the inside of each turn.
+            let k = if l.anchor.x < lane { j } else { n - j - 1 };
+            let gate = l.anchor.y - sy * (h / 2. + TRACK);
+            let step = STAGGER.min((gate - launch).abs() / (n - 1) as f64);
+            pts.push(Point::new(lane, launch + sy * step * k as f64));
+            pts.push(Point::new(
+                l.anchor.x,
+                gate - sy * step * (n - k - 1) as f64,
+            ));
             pts.push(l.anchor);
             result.insert(p.key.clone(), pts);
         }
@@ -1038,13 +1068,15 @@ mod tests {
     }
 
     #[test]
-    fn opposite_fans_leave_the_heading_and_tallest_caption_clear() {
+    fn fixed_fans_leave_the_heading_and_tallest_caption_clear() {
         // The first group used to braid around the heading. In the
         // second the last caption wraps to a second line next to a short
         // caption. A premature bend crossed the solid write path.
         for src in [
             include_str!("../../tests/fixtures/stack-arrivals.diagram"),
             include_str!("../../tests/fixtures/stack-corners.diagram"),
+            include_str!("../../tests/fixtures/stack-heading.diagram"),
+            include_str!("../../tests/fixtures/stack-facing.diagram"),
         ] {
             let scene = crate::model::lower(&crate::syntax::parse(src));
             for theta in [0., 0.4, std::f64::consts::FRAC_PI_4] {
@@ -1067,6 +1099,42 @@ mod tests {
                         )));
                     }
                     tracks.extend(r.points.windows(2).map(|s| (s[0], s[1])));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neighboring_fan_paths_stay_visibly_separate_even_on_shallow_approaches() {
+        // The reindex and retry paths never crossed but shared almost
+        // the same ink at the corner. The facing fan had a similar
+        // pinch at the wall below the close and publish captions.
+        for src in [
+            include_str!("../../tests/fixtures/stack-corners.diagram"),
+            include_str!("../../tests/fixtures/stack-facing.diagram"),
+            include_str!("../../tests/fixtures/stack-heading.diagram"),
+        ] {
+            let scene = crate::model::lower(&crate::syntax::parse(src));
+            for theta in [0., 0.4, std::f64::consts::FRAC_PI_4] {
+                let stack = strata(&scene, &LayoutOptions::default(), theta).unwrap();
+                let (_, layout, _) = compose(&scene, &stack).unwrap();
+                for a in &stack.vias {
+                    for b in &stack.vias {
+                        if a.edge == b.edge {
+                            continue;
+                        }
+                        for &p in &layout.routes[&a.edge].points {
+                            for seg in layout.routes[&b.edge].points.windows(2) {
+                                let gap = point_to_segment(p, seg[0], seg[1]);
+                                assert!(
+                                    gap >= 8.,
+                                    "{} and {} only {gap} px apart at {theta}",
+                                    a.edge,
+                                    b.edge
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

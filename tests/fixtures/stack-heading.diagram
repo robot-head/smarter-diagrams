@@ -1,0 +1,20 @@
+strata [services, dispatch]
+hub: "Subscription" [stratum: dispatch, shape: state]
+watcher: "Monitor" [stratum: dispatch]
+hub.E@0.5 -> watcher: report status
+s0: "Agent 1" [stratum: services, shape: rect]
+s1: "Agent 2" [stratum: services, shape: queue]
+s2: "Server 3" [stratum: services, shape: cache]
+s3: "Server 4" [stratum: services, shape: database]
+s4: "Consumer 5" [stratum: services, shape: ellipse]
+s5: "Server 6" [stratum: services, shape: database]
+s6: "Server 7" [stratum: services, shape: ellipse]
+s7: "Worker 8" [stratum: services, shape: state]
+hub.E -> s0: "close"
+hub.E -> s1: "status report"
+s2 -> hub.E: "requested changes"
+hub.E <-> s3: "send"
+hub.E -> s4: "read"
+hub.E -> s5: "create invoice"
+hub.E -> s6: "retry if the request times out"
+hub.E <-> s7: "publish changes"

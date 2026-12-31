@@ -36,6 +36,8 @@ const cases = {
   east: crowdedFace('E'),
   arrivals: fixture('arrivals'),
   corners: fixture('corners'),
+  facing: fixture('facing'),
+  heading: fixture('heading'),
   nested: fixture('nested'),
   // The dispatch row extends to the left. All three links can turn
   // around the short right side if the hub exchanges anonymous slots.
@@ -86,12 +88,32 @@ worker -> queue: next task`,
 module.exports = async function stackRegressions(page) {
   for (const [name, source] of Object.entries(cases)) {
     for (const angle of [0, .4, Math.PI/4]) {
-      const result = await page.evaluate(async ({source, angle}) => {
+      const fan = ['north', 'south', 'east', 'west', 'arrivals', 'corners', 'heading', 'facing', 'uneven'].includes(name);
+      const result = await page.evaluate(async ({source, angle, fan}) => {
         const {stack_json} = await import('./pkg-runtime/smarter_diagrams.js');
         const {svg, vias, planes} = JSON.parse(stack_json(source, angle));
         const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
         const captions = [...doc.querySelectorAll('[data-label]')].map(el => el.dataset.label);
         const missing = vias.filter(v => !captions.includes(v.edge));
+        // Check the rounded SVG as well as the original polylines tested
+        // in Rust. Nearly parallel dashed paths can look like a single
+        // line for hundreds of pixels without ever crossing.
+        if (fan) {
+          const earlier = [];
+          for (const path of doc.querySelectorAll('path.edge')) {
+            const id = path.dataset.edge;
+            if (!vias.some(v => v.edge === id)) continue;
+            const length = path.getTotalLength();
+            const points = [];
+            for (let d = 0; d < length; d += 4) {
+              const {x, y} = path.getPointAtLength(d);
+              const close = earlier.find(p => (x - p.x) ** 2 + (y - p.y) ** 2 < 8 ** 2);
+              if (close) throw Error(`${id} within 8 px of ${close.id} at ${angle} radians`);
+              points.push({x, y, id});
+            }
+            earlier.push(...points);
+          }
+        }
         const ports = new Map(planes.flatMap(p => Object.entries(p.layout.ports)));
         const misplaced = [];
         let reserved = 0;
@@ -107,7 +129,7 @@ module.exports = async function stackRegressions(page) {
         }
         const order = planes.map(p => Object.entries(p.layout.nodes).sort(([,a],[,b]) => a.x-b.x).map(([id]) => id));
         return {svg, missing, misplaced, reserved, order, count: doc.querySelectorAll('[data-plane-label]').length};
-      }, {source, angle});
+      }, {source, angle, fan});
       const context = `${name} stack at ${angle} radians`;
       assert.deepEqual(result.missing, [], context);
       assert.deepEqual(result.misplaced, [], context);
