@@ -137,7 +137,9 @@ document.querySelector('#next').onclick=()=>{
 source.addEventListener('input',()=>{dragController?.cancel();clearTimeout(timer);timer=setTimeout(render,200);});
 document.querySelector('#undo').onclick=()=>{dragController?.cancel();clearTimeout(timer);if(doc.undo())paint();};document.querySelector('#redo').onclick=()=>{dragController?.cancel();clearTimeout(timer);if(doc.redo())paint();};
 canvas.addEventListener('click',e=>{const edge=e.target.closest('[data-edge]');if(!worker||!e.shiftKey||!edge)return;const id=edge.dataset.edge;if(cuts.has(id))cuts.delete(id);else cuts.add(id);worker.postMessage({type:'sever',edge:id,severed:cuts.has(id),generation});show(renderDocSvg());status.textContent=cuts.has(id)?`Cut: ${id}`:`Restored: ${id}`;});
-canvas.addEventListener('pointerover',e=>{
+// Releasing pointer capture can send pointerover without any motion.
+// Keep the committed frame intact until the user moves the mouse.
+canvas.addEventListener('pointermove',e=>{
   if(e.pointerType!=='mouse'||dragController.active)return;
   const group=e.target.closest('[data-node],[data-owner-node]');
   const node=group?.dataset.node||group?.dataset.ownerNode;
