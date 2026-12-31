@@ -34,6 +34,21 @@ const cases = {
   south: crowdedFace('S'),
   west: crowdedFace('W'),
   east: crowdedFace('E'),
+  arrivals: fixture('arrivals'),
+  corners: fixture('corners'),
+  nested: fixture('nested'),
+  // The dispatch row extends to the left. All three links can turn
+  // around the short right side if the hub exchanges anonymous slots.
+  uneven: `strata [services, dispatch]
+hub: "Operations" [stratum: dispatch]
+approval: "Approval" [stratum: dispatch]
+approval -> hub.S: release
+a: "Delivery service" [stratum: services, shape: queue]
+b: "Client" [stratum: services]
+c: "Server" [stratum: services, shape: cache]
+hub.S -> a: "create invoice"
+b -> hub.S: close
+c -> hub.S: "status report"`,
   bypass: fixture('bypass'),
   ports: fixture('ports'),
   regions: fixture('regions'),
@@ -77,11 +92,26 @@ module.exports = async function stackRegressions(page) {
         const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
         const captions = [...doc.querySelectorAll('[data-label]')].map(el => el.dataset.label);
         const missing = vias.filter(v => !captions.includes(v.edge));
+        const ports = new Map(planes.flatMap(p => Object.entries(p.layout.ports)));
+        const misplaced = [];
+        let reserved = 0;
+        for (const head of doc.querySelectorAll('[data-arrowhead]')) {
+          const {edge, arrowhead} = head.dataset;
+          if (!vias.some(v => v.edge === edge)) continue;
+          const key = edge + (arrowhead === 'end' ? ':target' : ':source');
+          const slot = ports.get(key);
+          if (!slot) continue;
+          reserved++;
+          const tip = head.getPointAtLength(0);
+          if (Math.hypot(tip.x - slot.point.x, tip.y - slot.point.y) > .02) misplaced.push(key);
+        }
         const order = planes.map(p => Object.entries(p.layout.nodes).sort(([,a],[,b]) => a.x-b.x).map(([id]) => id));
-        return {svg, missing, order, count: doc.querySelectorAll('[data-plane-label]').length};
+        return {svg, missing, misplaced, reserved, order, count: doc.querySelectorAll('[data-plane-label]').length};
       }, {source, angle});
       const context = `${name} stack at ${angle} radians`;
       assert.deepEqual(result.missing, [], context);
+      assert.deepEqual(result.misplaced, [], context);
+      if (name === 'uneven') assert.equal(result.reserved, 2, context);
       assert.equal(result.count, result.order.length, context);
       assert.deepEqual(await page.evaluate(checkSvg, result.svg), [], context);
       if (name === 'regions') {

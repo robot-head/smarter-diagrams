@@ -1,0 +1,12 @@
+strata [services, dispatch]
+hub: "Fleet dispatcher" [stratum: dispatch, shape: ellipse]
+feed: "Event stream" [stratum: dispatch]
+log: "Worker log" [stratum: dispatch]
+feed -> hub.S: import
+hub.S -> log: write event
+s0: "Client 1" [stratum: services, shape: queue]
+s1: "Consumer 2" [stratum: services, shape: queue]
+s2: "Server 3" [stratum: services, shape: ellipse]
+s0 -> hub.S: "publish changes"
+s1 -> hub.S: "reindex"
+hub.S -> s2: "retry if the request times out"

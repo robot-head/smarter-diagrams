@@ -563,10 +563,8 @@ struct Surface {
     heading: Rect,
 }
 
-/// Presentation keeps the core renderer's silhouettes, directions, and labels
-/// in both the SVG fallback and the WebGPU fill/text composition.
 #[cfg(feature = "wasm-runtime")]
-pub(crate) fn presentation(scene: &SceneGraph, stack: &Stack) -> Result<serde_json::Value, Error> {
+fn compose(scene: &SceneGraph, stack: &Stack) -> Result<(SceneGraph, Layout, Vec<Surface>), Error> {
     let mut layout = Layout::default();
     let mut drawing = scene.clone();
     let mut surfaces: Vec<Surface> = Vec::new();
@@ -607,7 +605,18 @@ pub(crate) fn presentation(scene: &SceneGraph, stack: &Stack) -> Result<serde_js
             heading,
         });
     }
-    vias::connect(&mut drawing, &mut layout, &surfaces, stack)?;
+    vias::connect(&mut drawing, &mut layout, &mut surfaces, stack)?;
+    Ok((drawing, layout, surfaces))
+}
+
+/// Presentation keeps the core renderer's silhouettes, directions, and labels
+/// in both the SVG fallback and the WebGPU fill/text composition.
+#[cfg(feature = "wasm-runtime")]
+pub(crate) fn presentation(
+    scene: &SceneGraph,
+    mut stack: Stack,
+) -> Result<serde_json::Value, Error> {
+    let (drawing, mut layout, surfaces) = compose(scene, &stack)?;
     let mut svg = crate::render::svg(&drawing, &layout);
     let mut backdrops = String::new();
     let mut bounds = crate::render::bounds(&drawing, &layout);
@@ -652,6 +661,15 @@ pub(crate) fn presentation(scene: &SceneGraph, stack: &Stack) -> Result<serde_js
         bounds.w,
         bounds.h
     );
+    // The final corner choices can permute anonymous slots on the
+    // same wall. Report the same reservations as the painted drawing.
+    for plane in &mut stack.planes {
+        for (key, slot) in &mut plane.layout.ports {
+            if let Some(port) = layout.ports.remove(key) {
+                *slot = port;
+            }
+        }
+    }
     let mut result = serde_json::to_value(stack).map_err(|e| Error::Layout(e.to_string()))?;
     result["svg"] = serde_json::json!(svg);
     result["description"] = serde_json::json!(crate::render::description(&drawing));
@@ -1407,7 +1425,7 @@ mod tests {
                 }
                 assert_eq!(stack.vias.len(), count);
                 #[cfg(feature = "wasm-runtime")]
-                presentation(&scene, &stack).unwrap();
+                presentation(&scene, stack).unwrap();
             }
         }
     }
@@ -1546,7 +1564,7 @@ mod presentation_tests {
     fn stack_presentation_preserves_directions_labels_and_plane_names() {
         let d=crate::compile("strata [app, hardware]\napi [stratum: app]\nworker [stratum: app]\nhost [stratum: hardware]\napi -> worker: RPC\napi -> host [relation: runs_on]\nworker -> host [relation: runs_on]\n").unwrap();
         let stack = super::strata(&d.scene, &Default::default(), 0.4).unwrap();
-        let result = super::presentation(&d.scene, &stack).unwrap();
+        let result = super::presentation(&d.scene, stack).unwrap();
         let svg = result["svg"].as_str().unwrap();
         assert_eq!(svg.matches("data-arrowhead=\"end\"").count(), 3);
         assert!(svg.contains("RPC") && svg.contains("runs on"));

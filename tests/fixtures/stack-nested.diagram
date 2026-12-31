@@ -1,0 +1,23 @@
+strata [application, jobs, storage, hardware]
+m00: "Invoices API" [stratum: application, shape: database]
+m01: "Orders API" [stratum: application, shape: rect]
+m02: "Admin panel" [stratum: application, shape: diamond]
+m10: "Event queue" [stratum: jobs, shape: diamond]
+m11: "Reports runner" [stratum: jobs, shape: rect]
+m12: "Scheduled jobs" [stratum: jobs, shape: rect]
+m20: "Invoice table" [stratum: storage, shape: cache]
+m30: "Host A" [stratum: hardware, shape: ellipse]
+m00 -> m01: "on failure"
+m01 -> m02: "third attempt"
+m00 -> m10: "on failure"
+m12 -> m01: "start"
+m01 <-> m30: "runs on"
+m02 -> m11: "read status"
+m10 -> m11: "list orders"
+m11 -> m12: "RPC"
+m10 -> m20: "ID"
+m10 -> m30: "start"
+m20 -> m11: "ID"
+m12 -> m20: "read-only access"
+m20 -> m30: "RPC"
+m00 -> m30: "send result"

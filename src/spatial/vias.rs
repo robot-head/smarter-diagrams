@@ -3,6 +3,9 @@
 use super::*;
 use crate::labels::{self, LabelPlacement};
 
+const TRACK: f64 = 12.;
+const CROSSING: f64 = 680.;
+
 // Least-squares projection onto ordered centers with fixed separations.
 // Subtract the cumulative widths to reduce to isotonic regression.
 fn pack(row: &mut [LabelPlacement]) {
@@ -372,12 +375,13 @@ fn terminals(
 pub(super) fn connect(
     drawing: &mut SceneGraph,
     layout: &mut Layout,
-    surfaces: &[Surface],
+    surfaces: &mut [Surface],
     stack: &Stack,
 ) -> Result<(), Error> {
     if stack.vias.is_empty() {
         return Ok(());
     }
+    let mut west = BTreeMap::new();
     for via in &stack.vias {
         let e = drawing
             .edges
@@ -392,36 +396,119 @@ pub(super) fn connect(
             },
         );
         e.label = via_caption(e);
+        // The leftmost track of a fan must clear the title before
+        // the other planes and their exterior labels are routed.
+        let source = via.source.y > via.target.y;
+        let ep = if source { &e.source } else { &e.target };
+        if ep.port.is_none()
+            && matches!(ep.constraint, PortConstraint::FixedSide { side: Side::W })
+            && let Some(port) = layout.ports.get(&port_key(e, source))
+        {
+            let (count, x) = west.entry(ep.node.clone()).or_insert((0usize, port.stub.x));
+            *count += 1;
+            *x = x.min(port.stub.x);
+        }
+    }
+    for (node, (count, x)) in west {
+        if count > 1
+            && let Some(s) = surfaces
+                .iter_mut()
+                .find(|s| s.frame.contains(layout.nodes[&node].center()))
+        {
+            let shift = (s.heading.right() + TRACK * (count + 1) as f64 - x).max(0.);
+            s.heading.x -= shift;
+            s.frame.x -= shift * 0.5;
+            s.frame.w += shift;
+        }
     }
     let rows = caption_rows(drawing, layout, surfaces, stack, true);
-    // Side choices affect which terminals and bends are available. Score
-    // the completed routes, with at most sixteen trials for small stacks.
+    // Hold exterior choices fixed when testing the opposite routing
+    // order. Only revisit the winning assignment on a small stack.
     let n = rows.outer.len();
-    if n == 0 || n > 4 || stack.vias.len() > 36 || drawing.nodes.len() > 64 {
+    if n > 4 || stack.vias.len() > 36 || drawing.nodes.len() > 64 {
         let (captions, outside) = rows.place(None);
-        return route_vias(drawing, layout, surfaces, captions, &outside).map(|_| ());
+        return route_vias(drawing, layout, surfaces, captions, &outside, false).map(|_| ());
     }
-    let mut best = f64::INFINITY;
-    let mut chosen = Err(Error::Layout("no feasible exterior via placement".into()));
     let trials = 1usize << n;
-    for mask in 0..trials + usize::from(rows.optional) {
+    let solve = |mask: usize, reverse: bool| {
         let mut next = layout.clone();
         let (captions, outside) = if mask == trials {
             caption_rows(drawing, layout, surfaces, stack, false).place(None)
         } else {
             rows.place(Some(mask))
         };
-        match route_vias(drawing, &mut next, surfaces, captions, &outside) {
-            Ok(score) if score < best => {
-                chosen = Ok(next);
-                best = score;
+        let cost = route_vias(drawing, &mut next, surfaces, captions, &outside, reverse)?;
+        Ok((next, cost, mask))
+    };
+    let mut best = f64::INFINITY;
+    let mut chosen = Err(Error::Layout("no feasible exterior via placement".into()));
+    for mask in 0..trials + usize::from(rows.optional) {
+        match solve(mask, false) {
+            Ok((next, cost, index)) if cost.work < best => {
+                best = cost.work;
+                chosen = Ok((next, cost, index));
             }
             Err(e) if chosen.is_err() => chosen = Err(e),
             _ => {}
         }
     }
-    *layout = chosen?;
+    let (mut next, cost, mask) = chosen?;
+    if cost.intersections > 0
+        && stack.vias.len() > 1
+        && let Ok((alt, price, _)) = solve(mask, true)
+        && price.intersections < cost.intersections
+        && price.work < cost.work
+        && !price.sharp
+    {
+        next = alt;
+    }
+    *layout = next;
     Ok(())
+}
+
+// Given independently sorted wall slots and caption centers, estimate
+// horizontal travel by clamping the projected anchors to the frame.
+// In addition to that travel, moving out one lane
+// adds two horizontal and two vertical runs of one pitch each.
+//
+// The difference in total length between k+1 left tracks and k left
+// tracks is twice the expression below. It increases with k since both
+// lists are sorted. Stop at the first nonnegative marginal cost.
+fn left_tracks(frame: Rect, pairs: impl ExactSizeIterator<Item = (f64, f64)>) -> usize {
+    let n = pairs.len();
+    for (k, (stub, anchor)) in pairs.enumerate() {
+        let x = anchor.clamp(frame.left(), frame.right());
+        let balance = (2 * k + 1) as f64 - n as f64;
+        if stub + x - 2. * frame.x + 2. * TRACK * balance >= 0. {
+            return k;
+        }
+    }
+    n
+}
+
+// Only anonymous reservations on a wall facing away from the caption
+// can exchange slots here. Each reservation stays on its original face.
+fn split_fan(
+    layout: &mut Layout,
+    ends: &mut [(PortPlacement, &LabelPlacement)],
+    frame: Rect,
+) -> usize {
+    let mut slots: Vec<_> = ends.iter().map(|(p, _)| (p.point, p.stub)).collect();
+    slots.stable_sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    let pairs = slots
+        .iter()
+        .zip(ends.iter())
+        .map(|((_, stub), (_, caption))| (stub.x, caption.anchor.x));
+    let left = left_tracks(frame, pairs);
+    // On each side the edge nearer the corner uses the inner track.
+    slots[..left].reverse();
+    slots[left..].reverse();
+    for ((port, _), (point, stub)) in ends.iter_mut().zip(slots) {
+        port.point = point;
+        port.stub = stub;
+        layout.ports.insert(port.key.clone(), port.clone());
+    }
+    left
 }
 
 // A group leaving the same fixed wall can turn as a nested set.
@@ -429,7 +516,7 @@ pub(super) fn connect(
 // caption gap. A blocked track still uses the ordinary visibility search.
 fn fan_tracks(
     drawing: &SceneGraph,
-    layout: &Layout,
+    layout: &mut Layout,
     surfaces: &[Surface],
     labels: &[LabelPlacement],
     outside: &BTreeMap<String, bool>,
@@ -455,7 +542,7 @@ fn fan_tracks(
             groups
                 .entry((&ep.node, side, below))
                 .or_insert_with(Vec::new)
-                .push((port, l));
+                .push((port.clone(), l));
         }
     }
     let mut result = BTreeMap::new();
@@ -471,29 +558,39 @@ fn fan_tracks(
         };
         let f = s.frame;
         let sy = if below { 1. } else { -1. };
+        // Turn outside the frame when a diagonal could clip the heading.
+        // Leave straight runs beside the tallest caption in this group
+        // so the tracks of shorter neighbors clear its text.
         let launch = if below {
-            f.bottom() - 12.
+            f.bottom() - TRACK
+        } else if side == Side::E {
+            f.top() + TRACK
         } else {
-            f.top() + 12.
+            f.top() - TRACK
         };
-        let half = n / 2;
+        let h = ends.iter().map(|(_, l)| l.bounds.h).fold(0., f64::max);
+        let left = if matches!(side, Side::N | Side::S) {
+            split_fan(layout, &mut ends, f)
+        } else {
+            0
+        };
         for (j, (p, l)) in ends.into_iter().enumerate() {
             let mut pts = vec![p.point, p.stub];
             let lane = match side {
-                Side::E => p.stub.x + 12. * (j + 1) as f64,
-                Side::W => p.stub.x - 12. * (n - j) as f64,
+                Side::E => p.stub.x + TRACK * (j + 1) as f64,
+                Side::W => p.stub.x - TRACK * (n - j) as f64,
                 _ => {
-                    let (lane, k) = if j < half {
-                        let k = (half - j) as f64;
-                        (f.left() - k * 12., k)
+                    let (lane, k) = if j < left {
+                        let k = (left - j) as f64;
+                        (f.left() - k * TRACK, k)
                     } else {
-                        let k = (j - half + 1) as f64;
-                        (f.right() + k * 12., k)
+                        let k = (j - left + 1) as f64;
+                        (f.right() + k * TRACK, k)
                     };
                     let y = if below {
-                        f.top() - k * 12.
+                        f.top() - k * TRACK
                     } else {
-                        f.bottom() + k * 12.
+                        f.bottom() + k * TRACK
                     };
                     pts.push(Point::new(p.stub.x, y));
                     pts.push(Point::new(lane, y));
@@ -504,12 +601,40 @@ fn fan_tracks(
                 pts.push(Point::new(lane, p.stub.y));
             }
             pts.push(Point::new(lane, launch));
-            pts.push(l.anchor.offset(0., -sy * (l.bounds.h / 2. + 12.)));
+            pts.push(l.anchor.offset(0., -sy * (h / 2. + TRACK)));
             pts.push(l.anchor);
             result.insert(p.key.clone(), pts);
         }
     }
     result
+}
+
+#[derive(Default)]
+struct ViaCost {
+    work: f64,
+    intersections: usize,
+    sharp: bool,
+}
+
+impl ViaCost {
+    // Keep turns and intersections in the same units as line length.
+    // The charge per segment includes a constant per edge in every trial.
+    fn add(&mut self, path: &[Point], ink: &[(Point, Point)]) {
+        self.sharp |= path.windows(3).any(|p| {
+            let (a, b, c) = (p[0], p[1], p[2]);
+            let dot = (a.x - b.x) * (c.x - b.x) + (a.y - b.y) * (c.y - b.y);
+            dot > std::f64::consts::FRAC_1_SQRT_2 * a.distance(b) * b.distance(c)
+        });
+        for seg in path.windows(2) {
+            self.work += seg[0].distance(seg[1]) + 24.;
+            for &(u, v) in ink {
+                if labels::segments_intersect(seg[0], seg[1], u, v) {
+                    self.work += CROSSING;
+                    self.intersections += 1;
+                }
+            }
+        }
+    }
 }
 
 fn route_vias(
@@ -518,8 +643,9 @@ fn route_vias(
     surfaces: &[Surface],
     mut captions: Vec<LabelPlacement>,
     outside: &BTreeMap<String, bool>,
-) -> Result<f64, Error> {
-    let mut score = 0.;
+    reverse: bool,
+) -> Result<ViaCost, Error> {
+    let mut cost = ViaCost::default();
 
     layout
         .ports
@@ -567,7 +693,9 @@ fn route_vias(
     let mut lanes = BTreeMap::new();
     let start = obstacles.len();
     obstacles.extend(captions.iter().map(|c| c.bounds.inflate(10.)));
-    for (k, l) in captions.iter_mut().enumerate() {
+    for i in 0..captions.len() {
+        let k = if reverse { captions.len() - 1 - i } else { i };
+        let l = &mut captions[k];
         let e = drawing.edge(&l.feature).unwrap();
         // Each caption is an obstacle for every path except its own.
         let own = obstacles.swap_remove(start + k);
@@ -594,7 +722,7 @@ fn route_vias(
                 gate.y += (port.point.y - gate.y).signum() * (l.bounds.h * 0.5 + 28.);
             }
             let mut points = vec![port.point];
-            points.extend(clear_route(port, gate, &obstacles, &ink, solid)?);
+            points.extend(clear_route(port, gate, &obstacles, &ink, solid, reverse)?);
             if gate != l.anchor {
                 points.push(l.anchor);
             }
@@ -606,16 +734,7 @@ fn route_vias(
         let before = length(&points);
         l.slide = before / (before + length(&end));
         points.extend(end.into_iter().rev().skip(1));
-        // Express a turn as a short extra length and a crossing as
-        // several box widths. Both are preferences in the final scoring.
-        for seg in points.windows(2) {
-            score += seg[0].distance(seg[1]) + 24.;
-            for &(u, v) in &ink {
-                if labels::segments_intersect(seg[0], seg[1], u, v) {
-                    score += 680.;
-                }
-            }
-        }
+        cost.add(&points, &ink);
         ink.extend(points.windows(2).map(|p| (p[0], p[1])));
         layout.routes.insert(
             e.id.clone(),
@@ -629,7 +748,7 @@ fn route_vias(
         obstacles.swap(start + k, last);
     }
     layout.labels.extend(captions);
-    Ok(score)
+    Ok(cost)
 }
 
 // A horizontal lane belongs to one edge of one plane. Approaches from
@@ -754,6 +873,7 @@ fn clear_route(
     obstacles: &[Rect],
     ink: &[(Point, Point)],
     solid: usize,
+    retry: bool,
 ) -> Result<Vec<Point>, Error> {
     let a = port.stub;
     let (nx, ny) = port.side.normal();
@@ -776,9 +896,23 @@ fn clear_route(
         };
         for (i, &(u, v)) in ink.iter().enumerate() {
             if follows(a, b, u, v) {
-                cost += if i < solid { 380. } else { 275. };
+                cost += if retry {
+                    CROSSING + 275.
+                } else if i < solid {
+                    380.
+                } else {
+                    275.
+                };
             } else if crate::labels::segments_intersect(a, b, u, v) {
-                cost += if i < solid { 80. } else { 42. };
+                // Reversing priority is most useful when the new
+                // follower can spend a few more bends to avoid a hit.
+                cost += if retry {
+                    CROSSING * 0.25
+                } else if i < solid {
+                    80.
+                } else {
+                    42.
+                };
             }
         }
         cost
@@ -869,6 +1003,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn marginal_split_matches_every_corner_partition() {
+        let frame = Rect::new(60., 0., 480., 120.);
+        for n in 2..=14 {
+            for offset in [-300., -30., 120., 300.] {
+                let slots = (0..n).map(|i| 16. * i as f64 - 100.);
+                let anchors = (0..n).map(|i| 48. * i as f64 + offset);
+                let pairs = slots.zip(anchors);
+                let left = left_tracks(frame, pairs.clone());
+                // Directly measure every nested path in the rectilinear
+                // estimate, omitting the vertical distance common to all.
+                let length = |k: usize| {
+                    pairs
+                        .clone()
+                        .enumerate()
+                        .map(|(i, (slot, anchor))| {
+                            let (x, level) = if i < k {
+                                (frame.left(), k - i)
+                            } else {
+                                (frame.right(), i - k + 1)
+                            };
+                            let rise = level as f64 * TRACK;
+                            let lane = if i < k { x - rise } else { x + rise };
+                            let target = anchor.clamp(frame.left(), frame.right());
+                            (slot - lane).abs() + 2. * rise + (target - lane).abs()
+                        })
+                        .sum::<f64>()
+                };
+                for k in 0..=n {
+                    assert!(length(left) <= length(k) + 1e-8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_fans_leave_the_heading_and_tallest_caption_clear() {
+        // The first group used to braid around the heading. In the
+        // second the last caption wraps to a second line next to a short
+        // caption. A premature bend crossed the solid write path.
+        for src in [
+            include_str!("../../tests/fixtures/stack-arrivals.diagram"),
+            include_str!("../../tests/fixtures/stack-corners.diagram"),
+        ] {
+            let scene = crate::model::lower(&crate::syntax::parse(src));
+            for theta in [0., 0.4, std::f64::consts::FRAC_PI_4] {
+                let stack = strata(&scene, &LayoutOptions::default(), theta).unwrap();
+                let (_, layout, surfaces) = compose(&scene, &stack).unwrap();
+                let mut tracks: Vec<(Point, Point)> = Vec::new();
+                for r in layout.routes.values() {
+                    for s in r.points.windows(2) {
+                        assert!(
+                            !tracks
+                                .iter()
+                                .any(|&(u, v)| labels::segments_intersect(s[0], s[1], u, v)),
+                            "crossing at {} with tilt {theta}",
+                            r.edge
+                        );
+                        assert!(!surfaces.iter().any(|p| labels::segment_hits(
+                            s[0],
+                            s[1],
+                            p.heading.inflate(8.)
+                        )));
+                    }
+                    tracks.extend(r.points.windows(2).map(|s| (s[0], s[1])));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_routing_order_can_nest_two_long_bypasses() {
+        let src = include_str!("../../tests/fixtures/stack-nested.diagram");
+        let scene = crate::model::lower(&crate::syntax::parse(src));
+        let stack = strata(&scene, &LayoutOptions::default(), 0.).unwrap();
+        let (_, layout, _) = compose(&scene, &stack).unwrap();
+        // Two outside links from the application row share Host A.
+        // They should not cross one another or the two application edges.
+        for id in ["m01->m30", "m00->m30"] {
+            for (other, r) in &layout.routes {
+                if id != other {
+                    assert!(
+                        !layout.routes[id].points.windows(2).any(|s| r
+                            .points
+                            .windows(2)
+                            .any(|t| labels::segments_intersect(s[0], s[1], t[0], t[1]))),
+                        "{id} crossed {other}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn distinguish_closely_following_segments_from_crossings_and_clear_runs() {
         let a = Point::new(-35., 2.);
         let b = Point::new(34., 2.);
@@ -894,7 +1121,7 @@ mod tests {
             key: "target".into(),
         };
         let end = Point::new(0., -64.);
-        let path = clear_route(&port, end, &[], &[], 0).unwrap();
+        let path = clear_route(&port, end, &[], &[], 0, false).unwrap();
         assert_eq!(path.first(), Some(&port.stub));
         assert_eq!(path.last(), Some(&end));
         assert!(path.len() > 2);
