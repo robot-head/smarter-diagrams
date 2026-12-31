@@ -13,6 +13,24 @@ const checkSvg = require('./check-rendered-svg.cjs');
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('revision'));
   assert.equal(await page.locator('[data-node]').count(), 4);
   const original = await page.locator('#source').inputValue();
+  const energy = page.locator('#layout-energy');
+  const readEnergy = () => energy.evaluate(panel => {
+    const total = panel.querySelector('#energy-total');
+    const parts = [...panel.querySelectorAll('data[data-term]')];
+    return {
+      total: Number(total.value),
+      terms: Object.fromEntries(parts.map(p => [p.dataset.term, Number(p.value)])),
+    };
+  });
+  assert.equal(await energy.getAttribute('open'), null);
+  assert.equal(await energy.locator('#energy-total').textContent(), '');
+  await energy.locator('summary').click();
+  await energy.locator('#energy-total[value]').waitFor();
+  const initialScore = await readEnergy();
+  assert(initialScore.total > 0);
+  assert.deepEqual(Object.keys(initialScore.terms), ['wire', 'bends', 'detours', 'crossings', 'captions', 'frame', 'movement']);
+  const termTotal = Object.values(initialScore.terms).reduce((a, b) => a + b, 0);
+  assert(Math.abs(initialScore.total - termTotal) < 1e-6);
   const palette = () => page.locator('#canvas > svg').getAttribute('data-explicit-theme');
   await page.selectOption('#theme-preset', 'solarized-dark');
   assert.equal(await palette(), 'solarized-dark');
@@ -26,8 +44,13 @@ const checkSvg = require('./check-rendered-svg.cjs');
   await page.mouse.up();
   await page.waitForFunction(() => document.querySelector('#source').value.includes('@pin'));
   assert.equal(await palette(), 'solarized-dark', 'drag release');
+  const movedScore = await readEnergy();
+  assert.notEqual(movedScore.total, initialScore.total);
   await page.click('#undo'); assert.equal(await page.locator('#source').inputValue(), original);
+  assert.deepEqual(await readEnergy(), initialScore);
   await page.click('#redo'); assert.match(await page.locator('#source').inputValue(), /@pin/);
+  assert.deepEqual(await readEnergy(), movedScore);
+  await energy.locator('summary').click();
   await page.click('#next'); await page.waitForFunction(() => document.querySelector('#status').textContent.includes('step 1/'));
   await page.click('#next'); await page.waitForFunction(() => document.querySelector('#status').textContent.includes('step 2/'));
   assert.equal(await palette(), 'solarized-dark', 'flow playback');
@@ -76,6 +99,57 @@ const checkSvg = require('./check-rendered-svg.cjs');
   assert(api.svg.includes('data-arrowhead="end"'), 'Wasm arrowhead missing');
   for (const port of api.svg.split('<circle data-port=').slice(1)) assert(port.split('>')[0].includes('fill="transparent"'), 'Wasm port dot covers the arrow tip');
   assert.deepEqual(await page.evaluate(checkSvg,api.svg),[],'Wasm rendering geometry');
+  const flows = await page.evaluate(async () => {
+    const { render_svg } = await import(new URL('./pkg/smarter_diagrams.js', location.href).href);
+    return render_svg(`http: Client
+api: API
+queue: Jobs [shape: queue]
+worker: Worker
+db: Database
+http -> api: request
+api -> queue: enqueue
+queue -> worker: consume
+worker -> db: write
+worker -> api: ack
+db -> http: result
+flow purchase { http -> api -> queue -> worker -> db }
+flow status { worker -> api -> queue }`);
+  });
+  assert.deepEqual(await page.evaluate(checkSvg, flows), [], 'overlapping flow badges');
+  const gaps = await page.evaluate(markup => {
+    const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+    return [...doc.querySelectorAll('[data-label]:has(.label-anchor) rect')].map(rect => {
+      const dot = rect.parentElement.querySelector('.label-anchor');
+      const x = dot.cx.baseVal.value - rect.x.baseVal.value;
+      const y = dot.cy.baseVal.value - rect.y.baseVal.value;
+      return Math.hypot(Math.max(0, -x, x - rect.width.baseVal.value),
+                        Math.max(0, -y, y - rect.height.baseVal.value));
+    });
+  }, flows);
+  assert(gaps.length >= 2 && gaps.every(gap => gap >= 5.98),
+    'leave visible stem between each adjacent flow badge and its shaft: ' + gaps);
+  const reports = await page.evaluate(async () => {
+    const { WasmDocument } = await import(new URL('./pkg/smarter_diagrams.js', location.href).href);
+    const source = 'a @pin(grid: 0,0)\nb @pin(grid: 30,0)\na.E -> b.W: send\n';
+    const doc = WasmDocument.new_with_options(source, JSON.stringify({ weights: { length: 3 } }));
+    try {
+      const before = JSON.parse(doc.energy_json());
+      doc.replace_source(doc.revision(), source.replace('30,0', '34,0'));
+      const revision = doc.revision();
+      const after = JSON.parse(doc.energy_json());
+      const readOnly = revision === doc.revision() && doc.undo();
+      return { before, after, readOnly, restored: JSON.parse(doc.energy_json()) };
+    } finally {
+      doc.free();
+    }
+  });
+  assert(reports.readOnly);
+  assert.deepEqual(reports.before, reports.restored);
+  assert.equal(reports.before.components.movement, 0);
+  assert(reports.after.components.movement > 0);
+  assert.equal(reports.after.components.wire - reports.before.components.wire, 12);
+  const sum = Object.values(reports.after.components).reduce((x, y) => x + y, 0);
+  assert(Math.abs(reports.after.total - sum) < 1e-6);
   const themeCheck = await page.evaluate(async () => {
     const w = await import(new URL('./pkg/smarter_diagrams.js', location.href).href);
     const themes = JSON.parse(w.available_themes_json());

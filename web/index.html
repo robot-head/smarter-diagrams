@@ -25,7 +25,22 @@ gateway -> worker: jobs
 worker -> db: writes
 align row [client,gateway,worker,db]
 flow request { client -> gateway -> worker -> db }
-</textarea></details><p id="status" role="status">Loading Rust/Wasm…</p><pre id="metrics"></pre></section><section class="canvas-panel"><div id="canvas-controls"></div><section id="canvas" aria-label="Diagram canvas"></section><p id="simulation-legend" hidden>Queue labels and bars show occupancy. Orange outlines identify queues at or near capacity; dashed red connections are cut.</p></section></main>
+</textarea></details><p id="status" role="status">Loading Rust/Wasm…</p><pre id="metrics"></pre></section><section class="canvas-panel"><div id="canvas-controls"></div><section id="canvas" aria-label="Diagram canvas"></section><p id="simulation-legend" hidden>Queue labels and bars show occupancy. Orange outlines identify queues at or near capacity; dashed red connections are cut.</p>
+<details id="layout-energy">
+  <summary>Layout energy <data id="energy-total"></data></summary>
+  <p>Lower scores favor shorter, clearer paths and less movement. Compare layouts of the same diagram with the same settings and starting positions.</p>
+  <dl>
+    <dt>Connector length</dt><dd><data data-term="wire"></data></dd>
+    <dt>Bends</dt><dd><data data-term="bends"></data></dd>
+    <dt>Detours</dt><dd><data data-term="detours"></data></dd>
+    <dt>Crossings</dt><dd><data data-term="crossings"></data></dd>
+    <dt>Label placement</dt><dd><data data-term="captions"></data></dd>
+    <dt>Fit and readability</dt><dd><data data-term="frame"></data></dd>
+    <dt>Movement</dt><dd><data data-term="movement"></data></dd>
+  </dl>
+  <p class="energy-error" hidden></p>
+</details>
+</section></main>
 <script type="module">
 import {DiagramSnapping} from './diagram-snapping.js';
 import {patchSvg} from './svg-patch.js';
@@ -46,6 +61,40 @@ const snapping=new DiagramSnapping(canvas,document.querySelector('#canvas-contro
 let doc,worker,objectUrl,timer,dragController,focus,latestState,lastFrame=0,touchMove=false,generation=0,ingressOverride=false,activeTheme='auto',customBase16=null;let traceStep=-1;const cuts=new Set();
 const currentThemeSpec=()=>activeTheme==='custom'&&customBase16?customBase16:activeTheme;
 const trace=document.querySelector('#trace');
+const energyPanel = document.querySelector('#layout-energy');
+const energyFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const exponentFormat = new Intl.NumberFormat(undefined, { notation: 'scientific', maximumFractionDigits: 2 });
+function showEnergy(output, value) {
+  output.value = value;
+  const format = value >= 1e7 || (value > 0 && value < 0.05) ? exponentFormat : energyFormat;
+  output.textContent = format.format(value);
+}
+function refreshEnergy() {
+  if (!energyPanel.open || !doc) return;
+  const total = energyPanel.querySelector('#energy-total');
+  const values = energyPanel.querySelector('dl');
+  const error = energyPanel.querySelector('.energy-error');
+  try {
+    const report = JSON.parse(doc.energy_json());
+    showEnergy(total, report.total);
+    for (const output of values.querySelectorAll('data')) {
+      const value = report.components[output.dataset.term];
+      showEnergy(output, value);
+      const share = report.total ? value / report.total : 0;
+      output.parentElement.style.setProperty('--share', share);
+    }
+    error.hidden = true;
+    values.hidden = false;
+  } catch (e) {
+    // A measurement failure must never prevent a render or commit.
+    total.textContent = '';
+    total.removeAttribute('value');
+    values.hidden = true;
+    error.textContent = String(e);
+    error.hidden = false;
+  }
+}
+energyPanel.addEventListener('toggle', refreshEnergy);
 function renderDocSvg(){
   if(focus)return doc.focus_svg(focus,1);
   if(traceStep>=0)return doc.flow_frame_svg(trace.value,traceStep);
@@ -106,6 +155,7 @@ function paint(){
   document.querySelector('#next').disabled=trace.disabled;
   show(renderDocSvg());
   source.value=doc.source();
+  refreshEnergy();
   status.textContent=diagramStatus();
   syncSimulation();
 }
@@ -151,7 +201,7 @@ canvas.addEventListener('pointermove',e=>{
 canvas.addEventListener('pointerleave',()=>{if(!dragController.active&&focus){focus=undefined;show(renderDocSvg());}});
 dragController=new NodeDragController({canvas,view,status,getDocument:()=>doc,touchEnabled:()=>touchMove,
   beforeStart:()=>{if(!currentDocument())return false;traceStep=-1;focus=undefined;show(renderDocSvg());},
-  snapping,show,onCommit:()=>{show(renderDocSvg());source.value=doc.source();status.textContent=`${Number(doc.revision())} · source revision`;}});
+  snapping,show,onCommit:()=>{show(renderDocSvg());source.value=doc.source();refreshEnergy();status.textContent=`${Number(doc.revision())} · source revision`;}});
 const simulate = document.querySelector('#simulate');
 const legend = document.querySelector('#simulation-legend');
 const metrics = document.querySelector('#metrics');

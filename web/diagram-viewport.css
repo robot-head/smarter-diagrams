@@ -42,3 +42,15 @@ main:has(.canvas-panel){grid-template-columns:minmax(240px,264px) minmax(0,1fr)}
 @media(max-width:767px){#canvas{min-height:260px!important}.diagram-controls button{min-height:44px}}
 
 @media(pointer:coarse){.diagram-controls button{min-height:44px;min-width:44px}}
+
+#layout-energy{font-size:14px;margin-top:8px;padding:0 12px 6px}
+#layout-energy summary{cursor:pointer;font-weight:600;padding:10px 0}
+#layout-energy p{max-width:68ch;line-height:1.5;margin:0 0 12px}
+#layout-energy data{font-variant-numeric:tabular-nums}
+#layout-energy:not([open]) #energy-total{display:none}
+#energy-total{margin-inline-start:8px;color:var(--sd-status)}
+#layout-energy dl:not([hidden]){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:7px 16px;margin:0 0 12px;max-width:42rem}
+#layout-energy dd{display:flex;align-items:center;gap:12px;margin:0}
+#layout-energy dd::before{content:'';flex:1;height:5px;background:linear-gradient(to right,var(--sd-status) calc(100% * var(--share)),color-mix(in srgb,currentColor 12%,transparent) 0);border-radius:3px}
+#layout-energy dd data{min-width:9ch;text-align:right;overflow-wrap:anywhere}
+@media(max-width:480px){#layout-energy{padding-inline:6px}#layout-energy dd{gap:6px}#layout-energy dl:not([hidden]){gap:9px}}
