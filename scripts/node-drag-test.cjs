@@ -21,6 +21,19 @@ module.exports=async function nodeDragTests(browser,page,base){
   });
   assert(preview.unchanged&&preview.redo,'preview must preserve document revision, source and redo history');assert.match(preview.redone,/@pin/);
   assert.deepEqual(await page.evaluate(require('./check-rendered-svg.cjs'),preview.svg),[],'preview uses the routed compiler output');
+  const equivalent=await page.evaluate(async()=>{
+    const {WasmDocument}=await import(new URL('./pkg/smarter_diagrams.js',location.href));
+    const original='a -> b: read\n@layout(demo) { a @pin(grid: 0,0) }\n';
+    const doc=WasmDocument.new_with_options(original,JSON.stringify({variant:'demo',grid:12}));
+    try {
+      const positions=JSON.stringify([{node:'a',position:{x:7.5,y:93.25}}]);
+      const expected=doc.preview_drag(positions);
+      doc.drag(positions);
+      const exact=expected===doc.svg();
+      return exact && doc.undo() && doc.source()===original;
+    } finally { doc.free(); }
+  });
+  assert(equivalent,'one-shot drag matches the preview on a custom grid and named variant');
 
   const original=await source(page),initial=await begin(page),scale=await page.locator('#canvas-controls output').textContent();
   const route=await page.locator('path.edge').first().getAttribute('d');
@@ -53,7 +66,7 @@ module.exports=async function nodeDragTests(browser,page,base){
   await page.locator('#canvas').evaluate(el=>el.scrollLeft=160);
   const pan=await page.locator('#canvas').evaluate(el=>el.scrollLeft),zoomed=await begin(page);
   await page.mouse.move(zoomed.point.x+32*zoomed.scale,zoomed.point.y+64*zoomed.scale,{steps:5});await waitMoved(page,'gateway',64);
-  assert(Math.abs((await geometry(page)).center.x-272)<1,'scrolled/zoomed pointer coordinates preserve the grab offset');
+  assert(Math.abs((await geometry(page)).center.x-zoomed.center.x-32)<1,'scrolled/zoomed pointer coordinates preserve the grab offset');
   assert.equal(await page.locator('#canvas').evaluate(el=>el.scrollLeft),pan,'preview preserves horizontal pan');await page.mouse.up();await page.click('#undo');
   const outside=await begin(page),canvasBox=await page.locator('#canvas').boundingBox();
   await page.mouse.move(canvasBox.x-24,outside.point.y+96*outside.scale,{steps:5});await page.mouse.up();

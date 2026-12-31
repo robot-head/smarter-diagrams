@@ -24,6 +24,33 @@ module.exports = function checkRenderedSvg(markup) {
       const b=ink.getBBox();
       if(b.x<view.x-1||b.y<view.y-1||b.x+b.width>view.x+view.width+1||b.y+b.height>view.y+view.height+1)failures.push('painted feature outside viewBox');
     }
+    // A transition may meet the gap between two dashes on a parallel
+    // region. Test the full boundary, keeping the exact stroke width.
+    for (const outline of outlines) {
+      if (outline.closest('[data-shape="container"]')) outline.style.strokeDasharray='none';
+    }
+    // Each path is tested against many bodies and labels. Reject disjoint
+    // bounds first and reuse Chromium's actual path samples. Retain the
+    // original distance, step and endpoint conventions for every test.
+    const paths=new Map();
+    function crosses(path,box,step,body) {
+      if (!paths.has(path)) paths.set(path,{
+        box:rect(path.getBBox()),length:path.getTotalLength(),samples:[],
+      });
+      const {box:b,length,samples}=paths.get(path);
+      if (b.right<box.left-1 || b.left>box.right+1 || b.bottom<box.top-1 || b.top>box.bottom+1) return false;
+      for (let d=body?1:0; body?d<length-1:d<=length; d+=step) {
+        // Bound the cache for large pinned coordinates. Half-pixel
+        // samples are needed only for the small arrowhead outlines.
+        const point=d<32768?(samples[2*d]??=path.getPointAtLength(d)):path.getPointAtLength(d);
+        if (!body) {
+          if (inside(point,box)) return true;
+        } else if (point.x>=box.left-1 && point.x<=box.right+1
+                   && point.y>=box.top-1 && point.y<=box.bottom+1
+                   && body.isPointInFill(point)) return true;
+      }
+      return false;
+    }
     const attached=point=>outlines.some(outline=>outline.isPointInStroke(new DOMPoint(point.x,point.y)));
     const shafts=[...svg.querySelectorAll('path.edge,path.flow')].map(path=>({path,id:path.dataset.edge,color:getComputedStyle(path).stroke,endpoints:[path.getPointAtLength(0),path.getPointAtLength(path.getTotalLength())]}));
     const heads=[...svg.querySelectorAll('[data-arrowhead]')].map(head=>{const n=head.getAttribute('d').match(/-?\d+(?:\.\d+)?/g).map(Number);return{id:head.dataset.edge,tip:{x:n[0],y:n[1]},base:{x:(n[2]+n[4])/2,y:(n[3]+n[5])/2},color:getComputedStyle(head).fill};});
@@ -35,34 +62,82 @@ module.exports = function checkRenderedSvg(markup) {
     for(const head of heads){if(!attached(head.tip))failures.push(`arrow tip detached: ${head.id}`);if(!shafts.some(shaft=>shaft.id===head.id&&shaft.color===head.color&&shaft.endpoints.some(p=>close(p,head.base))))failures.push(`arrow/shaft join or color: ${head.id}`);}
     for(const shaft of shafts)for(const point of shaft.endpoints)if(!attached(point)&&!heads.some(head=>head.id===shaft.id&&close(point,head.base)))failures.push(`detached shaft: ${shaft.id}`);
     const labels=[...svg.querySelectorAll('[data-label]')];
+    const planes = [...svg.querySelectorAll('[data-plane-background]')].map(p => rect(p.getBBox()));
+    for (let i = 1; i < planes.length; i++) {
+      if (planes[i].top <= planes[i-1].bottom) failures.push('stack planes out of order or overlapping');
+    }
+    if (planes.length) {
+      // Follow the painted shaft through fillets. A path that comes back
+      // to the same point in 16 px makes an inline caption look like an
+      // endpoint. At a right angle these samples are over 11 px apart.
+      const tips = [...svg.querySelectorAll('[data-arrowhead]')];
+      for (const {path, id, endpoints} of shafts) {
+        if (path.hasAttribute('stroke-dasharray')) {
+          const length = path.getTotalLength();
+          const samples = [];
+          for (let d = 0; d <= length; d += 2) {
+            const p = path.getPointAtLength(d);
+            const previous = samples[(d / 2) % 8];
+            if (previous && Math.hypot(p.x - previous.x, p.y - previous.y) < 3) {
+              failures.push('stack connector doubles back: ' + id);
+              break;
+            }
+            samples[(d / 2) % 8] = p;
+          }
+        }
+        for (const [i, head] of heads.entries()) {
+          if (head.id === id) continue;
+          // Named ports can intentionally share the same short exit.
+          if (endpoints.some(p => close(p, head.tip)) ||
+              heads.some(h => h.id === id && close(h.tip, head.tip))) continue;
+          const shape = tips[i];
+          if (crosses(path, rect(shape.getBBox()), 1, shape)) {
+            failures.push('stack connector runs through another arrowhead: ' + id + ' / ' + head.id);
+          }
+        }
+      }
+      const captions = labels.map(l => rect(l.querySelector('text').getBBox()));
+      for (const [i, a] of captions.entries()) {
+        for (const b of captions.slice(i + 1)) {
+          if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) {
+            failures.push('overlapping captions on stack: ' + labels[i].dataset.label);
+          }
+        }
+      }
+    }
     for(const line of svg.querySelectorAll('[data-callout]')){
       const a=line.getPointAtLength(0),b=line.getPointAtLength(line.getTotalLength());
       for(const label of labels){const text=label.querySelector('text');if(text&&hits(a,b,rect(text.getBBox())))failures.push(`callout enters text: ${label.dataset.label}`);}
       for(const flow of svg.querySelectorAll('path.flow')){const badge=flow.parentElement.querySelector('text');if(badge&&hits(a,b,rect(badge.getBBox()))&&(badge.compareDocumentPosition(line)&Node.DOCUMENT_POSITION_FOLLOWING))failures.push('callout paints over flow step number');}
     }
     for(const label of labels){
-      if(label.dataset.knockout==='true')continue;
       const text=label.querySelector('text');if(!text)continue;const box=rect(text.getBBox());
       for(const plane of svg.querySelectorAll('[data-plane-background]')){
-        const length=plane.getTotalLength();for(let n=0;n<=length;n+=1)if(inside(plane.getPointAtLength(n),box)){failures.push(`plane border crosses label: ${label.dataset.label}`);break;}
+        if(crosses(plane,box,1))failures.push(`plane border crosses label: ${label.dataset.label}`);
       }
-      for(const shaft of shafts){const length=shaft.path.getTotalLength();for(let i=0;i<=length;i+=2)if(inside(shaft.path.getPointAtLength(i),box)){failures.push(`connector enters label: ${label.dataset.label}`);break;}}
+      for(const shaft of shafts){
+        if(label.dataset.knockout==='true' && shaft.id===label.dataset.label) continue;
+        if(crosses(shaft.path,box,2)) failures.push(`connector enters label: ${label.dataset.label}`);
+      }
     }
     for(const heading of svg.querySelectorAll('[data-plane-label]')){
       const box=rect(heading.getBBox());
-      for(const shaft of shafts){const length=shaft.path.getTotalLength();for(let n=0;n<=length;n+=1)if(inside(shaft.path.getPointAtLength(n),box)){failures.push(`connector crosses plane heading: ${heading.dataset.planeLabel}`);break;}}
-      for(const head of svg.querySelectorAll('[data-arrowhead]')){const length=head.getTotalLength();for(let n=0;n<=length;n+=.5)if(inside(head.getPointAtLength(n),box)){failures.push(`arrowhead crosses plane heading: ${heading.dataset.planeLabel}`);break;}}
+      for(const shaft of shafts)if(crosses(shaft.path,box,1))failures.push(`connector crosses plane heading: ${heading.dataset.planeLabel}`);
+      for(const head of svg.querySelectorAll('[data-arrowhead]'))if(crosses(head,box,.5))failures.push(`arrowhead crosses plane heading: ${heading.dataset.planeLabel}`);
     }
     for(const node of svg.querySelectorAll('[data-node]')){
       const body=node.querySelector('[data-silhouette]'),text=node.querySelector('text.node-title');if(!body)continue;
       if(text){const b=text.getBBox();if(![b.x,b.x+b.width].every(x=>[b.y,b.y+b.height].every(y=>body.isPointInFill(new DOMPoint(x,y)))))failures.push(`node title outside silhouette: ${node.dataset.node}`);}
-      if(node.dataset.shape!=='container')for(const shaft of shafts){
-        const length=shaft.path.getTotalLength();for(let n=1;n<length-1;n+=2)if(body.isPointInFill(shaft.path.getPointAtLength(n))){failures.push(`connector enters node silhouette: ${node.dataset.node}`);break;}
+      if(node.dataset.shape!=='container'){
+        const box=rect(body.getBBox());
+        for(const shaft of shafts)if(crosses(shaft.path,box,2,body))failures.push(`connector enters node silhouette: ${node.dataset.node}`);
       }
       if(node.dataset.shape==='queue'&&text){const box=body.getBBox();if(text.getBBox().x<box.x+36)failures.push(`queue title overlaps decoration: ${node.dataset.node}`);}
       const story=node.querySelector('[data-story-outline]');if(story){const length=story.getTotalLength();for(let i=0;i<=length;i+=Math.max(1,length/80))if(!body.isPointInStroke(story.getPointAtLength(i))){failures.push(`story silhouette differs: ${node.dataset.node}`);break;}}
       const style=getComputedStyle(body);
-      if(!node.classList.contains('context-node')&&contrast(rgb(style.stroke),rgb(style.fill))<2.99)failures.push(`node outline contrast below 3:1: ${node.dataset.node}`);
+      // Initial states are a solid disk of ink, with no contrasting interior.
+      const adjacent=node.dataset.shape==='initial'?background:rgb(style.fill);
+      if(!node.classList.contains('context-node')&&contrast(rgb(style.stroke),adjacent)<2.99)failures.push(`node outline contrast below 3:1: ${node.dataset.node}`);
       if(text&&contrast(rgb(getComputedStyle(text).fill),node.classList.contains('context-node')?background:rgb(style.fill))<4.5)failures.push(`node text contrast below 4.5:1: ${node.dataset.node}`);
     }
     if(!svg.querySelector('desc')?.textContent.includes('Connections:'))failures.push('structured SVG description missing');

@@ -21,9 +21,10 @@ for (const dir of ['demo', 'api', 'evidence', 'examples', 'generated']) fs.rmSyn
 copy(path.join(root, 'web'), path.join(publicDir, 'demo'));
 if (fs.existsSync(path.join(root, 'target/doc'))) copy(path.join(root, 'target/doc'), path.join(publicDir, 'api'));
 for (const file of ['benchmarks.csv', 'browser-benchmark.json', 'wasm-size.json', 'github-plan.json', 'layout-audit.json', 'layout-exploration.json', 'layout-quality-review.json']) copy(path.join(root, 'docs', file), path.join(publicDir, 'evidence', file));
+copy(path.join(root, 'docs/layout-comparison.png'), path.join(publicDir, 'evidence/layout-comparison.png'));
 copy(path.join(root, 'docs/requirements'), path.join(publicDir, 'evidence/requirements'));
 fs.mkdirSync(path.join(root, 'site/reference'), { recursive: true });
-for (const file of ['architecture', 'performance', 'verification', 'licensing']) {
+for (const file of ['architecture', 'audit', 'performance', 'verification', 'licensing']) {
   let text = fs.readFileSync(path.join(root, 'docs', `${file}.md`), 'utf8');
   // The originals remain canonical. Rewrite repository-relative evidence links
   // for the hosted guide without maintaining a second copy of their content.

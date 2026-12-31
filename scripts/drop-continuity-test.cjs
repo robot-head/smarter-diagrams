@@ -49,8 +49,10 @@ module.exports=async function dropContinuity(browser,base){
   const clientHeld=await read();await page.mouse.up();assert.deepEqual(await read(),clientHeld);await page.click('#undo');
 
   const history=await page.evaluate(async()=>{
-    const{WasmDocument}=await import(new URL('./pkg/smarter_diagrams.js',location.href));const d=new WasmDocument(document.querySelector('#source').value),preview=d.begin_drag(),initial=preview.svg();
-    for(const position of [{x:304,y:96},{x:100,y:200},{x:700,y:-100},{x:272,y:64},{x:240,y:0}])preview.update(JSON.stringify([{node:'gateway',position}]));
+    const{WasmDocument,layout_json}=await import(new URL('./pkg/smarter_diagrams.js',location.href));
+    const source=document.querySelector('#source').value,d=new WasmDocument(source),preview=d.begin_drag(),initial=preview.svg();
+    const {x,y}=JSON.parse(layout_json(source)).nodes.gateway;
+    for(const position of [{x:304,y:96},{x:100,y:200},{x:700,y:-100},{x:272,y:64},{x,y}])preview.update(JSON.stringify([{node:'gateway',position}]));
     const returned=preview.svg();preview.free();d.free();return initial===returned;
   });assert(history,'reversals and loops must not accumulate stretched routes');
 

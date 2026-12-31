@@ -1,6 +1,5 @@
-// Triage measurements, not a visual-quality score. Crossings are proper
-// intersections only; coincident ends and bends are deliberately excluded.
-module.exports = layout => {
+// Measure proper intersections, shared shafts and opposite elbows separately.
+module.exports = (layout, portKeys = {}) => {
  const routes=Object.values(layout.routes),epsilon=1e-6;
  const horizontal=(a,b)=>Math.abs(a.y-b.y)<epsilon,vertical=(a,b)=>Math.abs(a.x-b.x)<epsilon;
  const cross=(a,b,c,d)=>horizontal(a,b)&&vertical(c,d)?c.x>Math.min(a.x,b.x)+epsilon&&c.x<Math.max(a.x,b.x)-epsilon&&a.y>Math.min(c.y,d.y)+epsilon&&a.y<Math.max(c.y,d.y)-epsilon:vertical(a,b)&&horizontal(c,d)?cross(c,d,a,b):false;
@@ -31,6 +30,27 @@ module.exports = layout => {
   return crossNorm>epsilon||dotNorm<-1+epsilon;
  };
  const coalesced=routes.map(r=>coalesce(r.points));
+ // Two branches can have exactly one physical exit in common. Only their
+ // first coalesced runs at that specific port are allowed to share ink.
+ const sharedExit = (i, a, j, b) => {
+   if (coalesced[i].length === 2 && coalesced[j].length === 2) return false;
+   const keysAt = (r, k) => {
+     const names = portKeys[routes[r].edge];
+     const points = coalesced[r];
+     if (!names) return [];
+     const ends = [];
+     for (const t of [0, 1]) {
+       if (k !== (t ? points.length - 1 : 1)) continue;
+       const origin = layout.ports[names[t]]?.point;
+       const p = t ? points.at(-1) : points[0];
+       if (origin && Math.hypot(p.x - origin.x, p.y - origin.y) < epsilon) ends.push(names[t]);
+     }
+     return ends;
+   };
+   const left = keysAt(i, a), right = keysAt(j, b);
+   return left.filter(key => right.includes(key)).length === 1;
+ };
+ let sharedPortPairs=0,touchingElbowPairs=0;
  let properCrossings=0,overlappingRoutePairs=0,maxDetourRatio=0,microJogCount=0,maxBendCount=0;
  for(let i=0;i<coalesced.length;i++){
   const p=coalesced[i];
@@ -46,11 +66,52 @@ module.exports = layout => {
    }
   }
   for(let j=i+1;j<coalesced.length;j++){
-   const q=coalesced[j];let shared=false;
-   for(let a=1;a<p.length;a++)for(let b=1;b<q.length;b++){properCrossings+=Number(cross(p[a-1],p[a],q[b-1],q[b]));shared=shared||overlap(p[a-1],p[a],q[b-1],q[b]);}
+   const q=coalesced[j];let shared=false, port=false, touching=false;
+   for(let a=1;a<p.length;a++)for(let b=1;b<q.length;b++){
+     // At a false junction each of the four arms points in a different
+     // direction. A deliberate fork has at least one arm in common.
+     if(a+1<p.length&&b+1<q.length&&Math.abs(p[a].x-q[b].x)+Math.abs(p[a].y-q[b].y)<epsilon){
+       const arms=new Set([p[a-1],p[a+1],q[b-1],q[b+1]].map(point=>{
+         if(horizontal(p[a],point))return point.x>p[a].x?'E':'W';
+         if(vertical(p[a],point))return point.y>p[a].y?'S':'N';
+         return null;
+       }));
+       if(arms.size===4&&!arms.has(null))touching=true;
+     }
+     properCrossings+=Number(cross(p[a-1],p[a],q[b-1],q[b]));
+     if(overlap(p[a-1],p[a],q[b-1],q[b])){
+       if(sharedExit(i,a,j,b))port=true;
+       else shared=true;
+     }
+   }
+   sharedPortPairs+=Number(port);
+   touchingElbowPairs+=Number(touching);
    overlappingRoutePairs+=Number(shared);
   }
  }
  const callouts=layout.labels.filter(l=>l.callout).map(l=>({feature:l.feature,text:l.text,centerToAnchorPx:Math.hypot(l.bounds.x-l.anchor.x,l.bounds.y-l.anchor.y)})).sort((a,b)=>b.centerToAnchorPx-a.centerToAnchorPx);
- return {properCrossings,overlappingRoutePairs,maxDetourRatio,calloutCount:callouts.length,mostRemoteCallout:callouts[0]||null,microJogCount,maxBendCount};
+ // Visual review hints. A clear rectangle can still appear to label a
+ // different arrow or float past the end of a very short run.
+ const captionWarnings = [];
+ for (const {feature, bounds:r, anchor:a, horizontal:h, knockout, callout} of layout.labels) {
+   const owner = routes.findIndex(edge => edge.edge === feature);
+   if (owner < 0 || knockout || callout) continue;
+   const interrupts = coalesced.some((points, i) => i !== owner &&
+     points.some((p, k) => k && cross(a, r, points[k-1], p)));
+   if (interrupts) captionWarnings.push({feature, reason:'Intervening route'});
+   const axis = h ? 'x' : 'y', normal = h ? 'y' : 'x';
+   const span = h ? r.w : r.h;
+   if (Math.abs(a[normal] - r[normal]) - (h ? r.h : r.w) / 2 <= 10) continue;
+   const points = coalesced[owner];
+   const supported = points.some((p, k) => {
+     if (!k) return false;
+     const q = points[k-1];
+     if (Math.abs(p[normal]-a[normal]) + Math.abs(q[normal]-a[normal]) > epsilon) return false;
+     const lo = Math.max(r[axis] - span / 2, Math.min(p[axis], q[axis]));
+     const hi = Math.min(r[axis] + span / 2, Math.max(p[axis], q[axis]));
+     return hi - lo >= span / 2 - epsilon;
+   });
+   if (!supported) captionWarnings.push({feature, reason:'Distant label on short run'});
+ }
+ return {properCrossings,overlappingRoutePairs,sharedPortPairs,touchingElbowPairs,maxDetourRatio,calloutCount:callouts.length,mostRemoteCallout:callouts[0]||null,microJogCount,maxBendCount,captionWarnings};
 };

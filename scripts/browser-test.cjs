@@ -13,14 +13,28 @@ const checkSvg = require('./check-rendered-svg.cjs');
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('revision'));
   assert.equal(await page.locator('[data-node]').count(), 4);
   const original = await page.locator('#source').inputValue();
+  const palette = () => page.locator('#canvas > svg').getAttribute('data-explicit-theme');
+  await page.selectOption('#theme-preset', 'solarized-dark');
+  assert.equal(await palette(), 'solarized-dark');
   const box = await page.locator('[data-node="gateway"]').boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down(); await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 100); await page.mouse.up();
+  await page.locator('#canvas [data-node="db"].context-node').waitFor();
+  assert.equal(await palette(), 'solarized-dark', 'hover');
+  await page.mouse.down(); await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 100);
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await palette(), 'solarized-dark', 'drag preview');
+  await page.mouse.up();
   await page.waitForFunction(() => document.querySelector('#source').value.includes('@pin'));
+  assert.equal(await palette(), 'solarized-dark', 'drag release');
   await page.click('#undo'); assert.equal(await page.locator('#source').inputValue(), original);
   await page.click('#redo'); assert.match(await page.locator('#source').inputValue(), /@pin/);
   await page.click('#next'); await page.waitForFunction(() => document.querySelector('#status').textContent.includes('step 1/'));
   await page.click('#next'); await page.waitForFunction(() => document.querySelector('#status').textContent.includes('step 2/'));
+  assert.equal(await palette(), 'solarized-dark', 'flow playback');
+  await page.selectOption('#theme-preset', 'auto');
+  assert.equal(await palette(), null);
+  assert.equal(await page.locator('#canvas > svg').evaluate(svg => svg.style.getPropertyValue('--sd-overload')), '');
+  assert.equal(await page.locator('#canvas > svg').evaluate(svg => svg.style.background), '');
   await page.click('#simulate');
   await page.waitForFunction(() => document.querySelector('#metrics').textContent.includes('saturation'));
   await page.locator('#load').fill('180'); await page.locator('#load').dispatchEvent('input');
@@ -32,6 +46,23 @@ const checkSvg = require('./check-rendered-svg.cjs');
   assert.match(await page.locator('#status').textContent(), /Cut:/);
   assert(await page.locator('#canvas [data-edge]').evaluateAll((parts,id)=>parts.filter(p=>p.dataset.edge===id).every(p=>(p.dataset.arrowhead?getComputedStyle(p).fill:getComputedStyle(p).stroke)==='rgb(179, 51, 54)'),cut),'cut shafts and heads must share their state color');
   await page.click('#simulate');
+  assert.match(await page.locator('#status').textContent(), /step 2\/3/);
+  assert.equal(await page.locator('#metrics').textContent(), '');
+  assert.equal(await page.locator('#canvas [data-simulation-overlay]').count(), 0);
+  // Invalid simulation settings can still describe a valid diagram.
+  // Opening it must release the worker and permit a corrected restart.
+  const valid = await page.locator('#source').inputValue();
+  await page.locator('#source').fill('client @sim(service_rate: invalid)\nclient -> worker\n');
+  await page.click('#simulate');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('invalid @sim service_rate'));
+  assert.equal(await page.locator('#simulate').getAttribute('aria-pressed'), 'false');
+  assert(await page.locator('#simulation-legend').isHidden());
+  await page.click('#undo');
+  assert.equal(await page.locator('#source').inputValue(), valid);
+  await page.click('#simulate');
+  await page.waitForFunction(() => document.querySelector('#metrics').textContent.includes('saturation'));
+  await page.click('#simulate');
+  assert.match(await page.locator('#status').textContent(), /revision/);
   const api = await page.evaluate(async () => {
     const { WasmDocument, render_svg } = await import(new URL('./pkg/smarter_diagrams.js',location.href).href);
     const d = new WasmDocument('a\nb\n');
@@ -45,6 +76,28 @@ const checkSvg = require('./check-rendered-svg.cjs');
   assert(api.svg.includes('data-arrowhead="end"'), 'Wasm arrowhead missing');
   for (const port of api.svg.split('<circle data-port=').slice(1)) assert(port.split('>')[0].includes('fill="transparent"'), 'Wasm port dot covers the arrow tip');
   assert.deepEqual(await page.evaluate(checkSvg,api.svg),[],'Wasm rendering geometry');
+  const themeCheck = await page.evaluate(async () => {
+    const w = await import(new URL('./pkg/smarter_diagrams.js', location.href).href);
+    const themes = JSON.parse(w.available_themes_json());
+    const source = 'in: Events [shape: queue]\nin -> out: read';
+    const doc = new w.WasmDocument(source);
+    try {
+      const mismatches = ['', ' auto ', 'AUTO', ...themes.map(t => t.id)].filter(id =>
+        doc.svg_themed(id) !== w.render_svg_themed(source, id));
+      const before = doc.revision();
+      doc.set_theme('solarized-dark');
+      try { doc.set_theme('unknown preset'); return {invalid: 'accepted'}; } catch {}
+      if (doc.svg() !== doc.svg_themed('solarized-dark')) return {invalid: 'changed palette'};
+      doc.set_theme('auto');
+      if (doc.revision() !== before || doc.undo() || doc.svg() !== w.render_svg(source))
+        return {invalid: 'changed document'};
+      return { mismatches, auto: doc.svg_themed(' auto ') === w.render_svg(source),
+        menu: themes.length > 0 && themes.every(t => t.id && t.label && typeof t.dark === 'boolean') };
+    } finally {
+      doc.free();
+    }
+  });
+  assert.deepEqual(themeCheck, { mismatches: [], auto: true, menu: true });
   fs.mkdirSync('artifacts', { recursive: true }); await page.screenshot({ path: 'artifacts/wasm-demo.png', fullPage: true });
   await page.goto(new URL('advanced.html', process.env.DIAGRAM_TEST_URL || 'http://127.0.0.1:8765/web/').href);
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('ready'));

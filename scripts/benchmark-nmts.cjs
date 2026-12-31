@@ -8,18 +8,19 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const SCRATCH = process.env.NMTS_BENCH_SCRATCH
-  || 'C:\\Users\\Matt Stone\\.gemini\\antigravity\\brain\\72d066c0-c07d-4934-9ea6-8f3b1a1f941e\\scratch';
+const SCRATCH = process.env.NMTS_BENCH_SCRATCH || path.join(ROOT, 'artifacts');
+const executable = name => process.platform === 'win32' ? name + '.exe' : name;
 const TOOLS = path.join(SCRATCH, 'tools');
 const NMTS_REPO = path.join(SCRATCH, 'nmts');
 const WORK_DIR = path.join(SCRATCH, 'nmts_bench');
 
-const NMTSCLI = process.env.NMTSCLI_BIN || path.join(TOOLS, 'bin', 'nmtscli.exe');
-const TEMPLATE2TXTPB = process.env.TEMPLATE2TXTPB_BIN || path.join(TOOLS, 'bin', 'template2txtpb.exe');
-const DOT_BIN = process.env.DOT_BIN || path.join(TOOLS, 'graphviz', 'bin', 'dot.exe');
-const SD_BIN = process.env.SD_BIN || path.join(ROOT, 'target', 'release', 'smarter-diagrams.exe');
+const NMTSCLI = process.env.NMTSCLI_BIN || path.join(TOOLS, 'bin', executable('nmtscli'));
+const TEMPLATE2TXTPB = process.env.TEMPLATE2TXTPB_BIN || path.join(TOOLS, 'bin', executable('template2txtpb'));
+const DOT_BIN = process.env.DOT_BIN || path.join(TOOLS, 'graphviz', 'bin', executable('dot'));
+const SD_BIN = process.env.SD_BIN || path.resolve(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'), 'release', executable('smarter-diagrams'));
 
-const TIMEOUT_MS = Number(process.env.NMTS_BENCH_TIMEOUT_MS || 35000);
+const syntheticOnly = process.argv.includes('--synthetic-only');
+const TIMEOUT_MS = Number(process.env.NMTS_BENCH_TIMEOUT_MS || (syntheticOnly ? 180000 : 35000));
 const REPEATS_SMALL = 3;
 
 function stripCommentsAndFindBlocks(raw) {
@@ -128,14 +129,19 @@ function lowerNmtsToDiagram(files) {
   const t0 = performance.now();
   const { entities, relationships } = parseTxtpbFragments(files);
   const children = new Map();
-  const hasParent = new Set();
+  const parent = new Map();
   const links = [];
 
   for (const r of relationships) {
     if (!entities.has(r.a) || !entities.has(r.z)) continue;
     if (r.kind === 'RK_CONTAINS') {
-      if (hasParent.has(r.z) || r.a === r.z) continue;
-      hasParent.add(r.z);
+      if (parent.has(r.z)) continue;
+      // Reject the edge closing a cycle. A whole cyclic component would
+      // otherwise have no root, so declarations disappear during emission.
+      let ancestor = r.a;
+      while (ancestor !== r.z && parent.has(ancestor)) ancestor = parent.get(ancestor);
+      if (ancestor === r.z) continue;
+      parent.set(r.z, r.a);
       if (!children.has(r.a)) children.set(r.a, []);
       children.get(r.a).push(r.z);
     } else {
@@ -143,27 +149,22 @@ function lowerNmtsToDiagram(files) {
     }
   }
 
-  // Break any accidental contains cycles safely and assign unique scoped IDs.
+  // Assign unique scoped IDs in the resulting forest.
   const localIds = new Map();
   const qualifiedIds = new Map();
-  function assign(entityId, scopePrefix, scopeUsed, visiting) {
-    if (visiting.has(entityId) || qualifiedIds.has(entityId)) return;
-    visiting.add(entityId);
+  function assign(entityId, scopePrefix, scopeUsed) {
     const local = sanitizeId(entityId.replace(/^uuid8\(|\)$/g, ''), scopeUsed);
     const qid = scopePrefix ? `${scopePrefix}.${local}` : local;
     localIds.set(entityId, local);
     qualifiedIds.set(entityId, qid);
     const kids = (children.get(entityId) || []).slice().sort();
     const kidUsed = new Set();
-    for (const k of kids) assign(k, qid, kidUsed, visiting);
+    for (const k of kids) assign(k, qid, kidUsed);
   }
 
-  const rootIds = [...entities.keys()].filter(id => !hasParent.has(id)).sort();
+  const rootIds = [...entities.keys()].filter(id => !parent.has(id)).sort();
   const rootUsed = new Set();
-  for (const r of rootIds) assign(r, '', rootUsed, new Set());
-  for (const id of [...entities.keys()].sort()) {
-    if (!qualifiedIds.has(id)) assign(id, '', rootUsed, new Set());
-  }
+  for (const r of rootIds) assign(r, '', rootUsed);
 
   const lines = [];
   function shapeAttr(kind) {
@@ -298,6 +299,15 @@ function medianTime(fn, allowRepeats) {
   }
   times.sort((a, b) => a - b);
   return { ...latest, ms: times[Math.floor(times.length / 2)] };
+}
+
+function verifyDrawing(run, input) {
+  if (!run.ok) return;
+  const nodes = (run.stdout.match(/<g data-node="/g) || []).length;
+  const edges = (run.stdout.match(/<path [^>]*class="edge"/g) || []).length;
+  if (nodes !== input.entityCount || edges !== input.edgeCount || !parseSvgDims(run.stdout)) {
+    throw Error(`Incomplete drawing with ${nodes}/${input.entityCount} entities and ${edges}/${input.edgeCount} connections`);
+  }
 }
 
 function parseSvgDims(svgText) {
@@ -462,9 +472,8 @@ function main() {
 
   const ethDir = path.join(NMTS_REPO, 'v1', 'examples', 'ethernet');
   const intDir = path.join(NMTS_REPO, 'v1', 'examples', 'internal_fabric');
-  const satFiles = ensureSatelliteMefExpanded();
 
-  const cases = [
+  const cases = syntheticOnly ? [] : [
     {
       id: 'internal_fabric',
       label: 'nmts/v1/examples/internal_fabric',
@@ -481,7 +490,7 @@ function main() {
       id: 'satellite_mef',
       label: 'nmts/v1/examples/satellite_mef',
       synthetic: false,
-      files: satFiles,
+      files: ensureSatelliteMefExpanded(),
     },
   ];
 
@@ -495,7 +504,7 @@ function main() {
     });
   }
 
-  let nmtscliBroken = false;
+  let nmtscliBroken = syntheticOnly;
   let dotBroken = false;
   let sdDefaultBroken = false;
   let sdFastBroken = false;
@@ -543,12 +552,14 @@ function main() {
     // 2. smarter-diagrams (default)
     if (!sdDefaultBroken) {
       const sdRes = medianTime(() => runTimed(SD_BIN, [diagPath]), !c.synthetic || lower.entityCount <= 200);
+      verifyDrawing(sdRes, lower);
       if (!sdRes.ok) {
         row.sdDefaultMsFailed = sdRes.reason;
         sdDefaultBroken = true;
       } else {
         row.sdDefaultMs = Number(sdRes.ms.toFixed(2));
         row.sdDims = parseSvgDims(sdRes.stdout);
+        if (syntheticOnly) fs.writeFileSync(path.join(WORK_DIR, `${c.id}.svg`), sdRes.stdout);
         if (c.id === 'ethernet') {
           fs.writeFileSync(path.join(ROOT, 'site', 'public', 'figures', 'nmts-mid-smarter.svg'), sdRes.stdout);
         }
@@ -558,6 +569,7 @@ function main() {
     // 3. smarter-diagrams --no-explore-candidates
     if (!sdFastBroken) {
       const sdFastRes = medianTime(() => runTimed(SD_BIN, [diagPath, '--no-explore-candidates']), !c.synthetic || lower.entityCount <= 200);
+      verifyDrawing(sdFastRes, lower);
       if (!sdFastRes.ok) {
         row.sdFastMsFailed = sdFastRes.reason;
         sdFastBroken = true;
@@ -578,14 +590,22 @@ function main() {
       os: process.platform,
       arch: process.arch,
       node: process.version,
-      graphvizVersion: spawnSync(DOT_BIN, ['-V'], { encoding: 'utf8' }).stderr.trim(),
+      graphvizVersion: syntheticOnly ? undefined : spawnSync(DOT_BIN, ['-V'], { encoding: 'utf8' }).stderr?.trim(),
     },
     results,
   };
 
+  if (syntheticOnly) {
+    const file = path.join(WORK_DIR, 'nmts-synthetic.json');
+    fs.writeFileSync(file, JSON.stringify(report, null, 2) + '\n');
+    console.log('Synthetic results written to ' + file);
+    if (results.some(r => !r.sdDims || r.sdDefaultMs == null || r.sdFastMs == null)) process.exitCode = 1;
+    return;
+  }
   fs.writeFileSync(path.join(ROOT, 'docs', 'nmts-benchmark.json'), JSON.stringify(report, null, 2) + '\n');
   fs.writeFileSync(path.join(ROOT, 'site', 'public', 'figures', 'nmts-benchmark-chart.svg'), buildChartSvg(results));
   console.log('Wrote docs/nmts-benchmark.json and site/public/figures/nmts-benchmark-chart.svg');
 }
 
-main();
+if (require.main === module) main();
+module.exports = {lowerNmtsToDiagram, verifyDrawing};

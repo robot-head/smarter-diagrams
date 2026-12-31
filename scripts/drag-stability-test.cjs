@@ -32,7 +32,7 @@ module.exports=async function dragStability(browser,base){
   await page.clock.runFor(1000);assert.deepEqual(await read(),baseline,'cancellation restores a valid baseline without delayed routing');
   assert.equal(await page.locator('#source').inputValue(),original);
   const snap=await start();await page.mouse.move(snap.x+64*snap.scale,snap.y+3*snap.scale);await page.clock.runFor(17);await page.mouse.up();
-  const dropped=await read();assert(Math.abs(dropped.gateway.x-304)<.03&&Math.abs(dropped.gateway.y-3)<.03,'drop must preserve both coordinates without hidden row snapping');
+  const dropped=await read();assert(Math.abs(dropped.gateway.x-baseline.gateway.x-64)<.03&&Math.abs(dropped.gateway.y-3)<.03,'drop must preserve both coordinates without hidden row snapping');
   await page.locator('#undo').dispatchEvent('click');assert.equal(await page.locator('#source').inputValue(),original);
   await page.clock.runFor(1000);assert.deepEqual(await read(),baseline,'drop and Undo must leave no delayed rerouting');
   assert.deepEqual(errors,[]);fs.mkdirSync('artifacts/stable-drag',{recursive:true});fs.writeFileSync('artifacts/stable-drag/jitter-samples.json',JSON.stringify(samples,null,2));

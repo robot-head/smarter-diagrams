@@ -5,9 +5,7 @@ const root=path.resolve(__dirname,'..'),folder=path.join(root,'artifacts/layout-
 const manifest=JSON.parse(fs.readFileSync(path.join(folder,'manifest.json')));
 const review=JSON.parse(fs.readFileSync(path.resolve(root,process.argv[2]||'docs/layout-quality-review.json')));
 assert.equal(review.status,'complete','Visual inspection is still in progress');
-const engine=createHash('sha256');
-for(const file of ['Cargo.toml','Cargo.lock',...fs.readdirSync(path.join(root,'src')).filter(f=>f.endsWith('.rs')).sort().map(f=>'src/'+f)])engine.update(file).update(fs.readFileSync(path.join(root,file)));
-assert.equal(engine.digest('hex'),review.engineFingerprint,'Review is stale for the current source');
+assert.equal(require('./layout-fingerprint.cjs')(),review.engineFingerprint,'Review is stale for the current source');
 assert(manifest.completedAt,'All five mechanical rounds must finish first');
 assert.equal(manifest.rounds.length,5);
 const ratings=new Map(review.images.map(r=>[r.svgSha256,r]));

@@ -7,7 +7,14 @@ function key(node){
 }
 function sync(current,next){
   if(current.nodeType!==1){if(current.nodeValue!==next.nodeValue)current.nodeValue=next.nodeValue;return}
-  for(const attr of [...current.attributes])if(!next.hasAttribute(attr.name)&&!(attr.name==='style'&&current.localName==='svg'&&!current.ownerSVGElement))current.removeAttribute(attr.name);
+  // The viewport adds dimensions to the root style after each patch.
+  // Preserve them during a gesture, but drop a previous palette when
+  // returning to automatic colors. attach() will restore the dimensions.
+  const keepSizing = current.localName==='svg' && !current.ownerSVGElement
+    && !current.hasAttribute('data-explicit-theme');
+  for(const attr of [...current.attributes]){
+    if(!next.hasAttribute(attr.name) && !(attr.name==='style' && keepSizing))current.removeAttribute(attr.name);
+  }
   for(const attr of next.attributes)if(current.getAttribute(attr.name)!==attr.value)current.setAttributeNS(attr.namespaceURI,attr.name,attr.value);
   const children=[...current.childNodes],used=new Set(),keys=new Map();for(const child of children){const id=key(child);if(id){if(!keys.has(id))keys.set(id,[]);keys.get(id).push(child)}}let cursor=current.firstChild;
   for(const desired of next.childNodes){

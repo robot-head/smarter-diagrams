@@ -1,5 +1,5 @@
 // Reproducible native-layout stress corpus and browser-painted geometry audit.
-// Build first: cargo build --locked --all-features
+// Cargo builds the renderer and geometry probe before each audit.
 // Run: npm run test:layout-audit  (outputs artifacts/layout-audit/index.html)
 // Larger mixed-feature corpus: npm run test:layout-explore -- --strict
 // Both corpora are strict CI checks; visual ratings are recorded separately.
@@ -7,19 +7,22 @@ const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:
 const {createHash}=require('node:crypto');
 const {chromium}=require('playwright'),browserOptions=require('./browser-options.cjs'),checkSvg=require('./check-rendered-svg.cjs');
 const argument=name=>{const i=process.argv.indexOf(name);return i<0?undefined:process.argv[i+1]};
+const reviewSet=process.argv.includes('--review-set');
+const samples=reviewSet||process.argv.includes('--samples');
 const seeds=argument('--seeds')?.split(',').map(Number);
-if(seeds && (seeds.length!==3 || seeds.some(seed=>!Number.isSafeInteger(seed)||seed<=0||seed>0xffffffff)))throw Error('--seeds requires three nonzero u32 seeds');
-const exploration=process.argv.includes('--explore'),extended=exploration?require('./layout-exploration-cases.cjs')({seeds}):null;
-const root=path.resolve(__dirname,'..'),out=path.resolve(root,argument('--output')||(exploration?'artifacts/layout-exploration':'artifacts/layout-audit')),binary=path.join(root,'target/debug/smarter-diagrams');
-{const built=spawnSync('cargo',['build','--locked','--all-features','--example','layout-audit'],{cwd:root,encoding:'utf8',timeout:120000});if(built.status!==0)throw Error(built.stderr||'Audit helper build failed');}
-const engineHash=createHash('sha256');
-for(const file of ['Cargo.toml','Cargo.lock',...fs.readdirSync(path.join(root,'src')).filter(name=>name.endsWith('.rs')).sort().map(name=>'src/'+name)])engineHash.update(file).update(fs.readFileSync(path.join(root,file)));
-const engineFingerprint=engineHash.digest('hex');
+if(seeds && ((!samples && seeds.length!==3) || seeds.some(seed=>!Number.isSafeInteger(seed)||seed<=0||seed>0xffffffff) || new Set(seeds).size!==seeds.length))
+ throw Error('--seeds requires '+(samples?'distinct':'three distinct')+' nonzero u32 seeds');
+const exploration=samples || process.argv.includes('--explore');
+const extended=samples?require('./layout-sample-cases.cjs')({seeds,reviewSet}):exploration?require('./layout-exploration-cases.cjs')({seeds}):null;
+const root=path.resolve(__dirname,'..');
+const out=path.resolve(root,argument('--output')||(samples?'artifacts/layout-samples':exploration?'artifacts/layout-exploration':'artifacts/layout-audit'));
+const {binary,probe}=require('./layout-binaries.cjs')();
+const engineFingerprint=require('./layout-fingerprint.cjs')();
 const reusePath=argument('--reuse-paint');
 const reuse=reusePath?JSON.parse(fs.readFileSync(path.resolve(root,reusePath))):null;
 if(reuse && reuse.engineFingerprint!==engineFingerprint)throw Error('Paint cache belongs to another engine');
 const paintCache=new Map((reuse?.cases||[]).filter(r=>r.status==='rendered').map(r=>[r.svgSha256,r]));
-const detailIds=exploration?['a11ce002-sparse-mesh','5eed1203-sparse-mesh','09-many-record-slots','10-many-named-ports','02-planar-mesh','03-dense-mesh','c0ffee01-dag','08-cross-ownership']:[];
+const detailIds=exploration&&!samples?['a11ce002-sparse-mesh','5eed1203-sparse-mesh','09-many-record-slots','10-many-named-ports','02-planar-mesh','03-dense-mesh','c0ffee01-dag','08-cross-ownership']:[];
 const cases=[];
 const add=(id,concept,source)=>cases.push({id,concept,source:source.trim()+'\n'});
 add('01-pipeline','A request moves through four distinct stages',`client: Browser\napi: Public API\nworker: Order worker\ndb: Ledger\nclient -> api: HTTPS\napi -> worker: jobs\nworker -> db: writes`);
@@ -63,25 +66,38 @@ for(let f=0;f<5;f++)for(let s=0;s<8;s++){
 if(extended)cases.splice(0,cases.length,...extended.cases);
 else if(process.argv.includes('--include-exploration'))cases.push(...require('./layout-exploration-cases.cjs')().cases);
 (async()=>{
- fs.rmSync(out,{recursive:true,force:true});fs.mkdirSync(out,{recursive:true});const results=[];
+ // Output may be an existing user-selected directory. Only write named
+ // audit artifacts. Never erase unrelated files when repeating a run.
+ fs.mkdirSync(out,{recursive:true});const results=[];
+ const render=(source,program=binary)=>spawnSync(program,[],{input:source,encoding:'utf8',timeout:8000,maxBuffer:8*1024*1024});
+ const failure=(run,stage)=>{
+  const timeout=run.error?.code==='ETIMEDOUT';
+  const detail=timeout?'timed out after 8000ms':run.stderr?.trim()||run.error?.message||run.signal||'exit '+run.status;
+  return {status:timeout?'timeout':'diagnostic',diagnostic:(stage?stage+' — ':'')+detail};
+ };
  for(const c of cases){
   fs.writeFileSync(path.join(out,c.id+'.diagram'),c.source);
-  const render=source=>spawnSync(binary,[],{input:source,encoding:'utf8',timeout:8000,maxBuffer:8*1024*1024});
   const start=performance.now(),r=render(c.source),ms=performance.now()-start;
-  const result={id:c.id,concept:c.concept,ms:Math.round(ms*100)/100,status:r.error?.code==='ETIMEDOUT'?'timeout':r.status===0?'rendered':'diagnostic'};
-  if(r.status!==0){result.diagnostic=(r.stderr||r.error?.message||'unknown error').trim();results.push(result);continue}
+  const result={id:c.id,concept:c.concept,ms:Math.round(ms*100)/100,status:'rendered'};
+  if(r.status!==0){results.push({...result,...failure(r)});continue}
   fs.writeFileSync(path.join(out,c.id+'.svg'),r.stdout);
   {
-   const geometry=spawnSync(path.join(root,'target/debug/examples/layout-audit'),[],{input:c.source,encoding:'utf8',timeout:8000,maxBuffer:8*1024*1024});
-   if(geometry.status!==0)throw Error(`${c.id}: SVG rendered but layout JSON failed: ${geometry.stderr}`);
-   const metadata=JSON.parse(geometry.stdout);result.routeMetrics=require('./layout-audit-metrics.cjs')(metadata.layout);result.semanticFailures=metadata.semanticFailures;
+   const geometry=render(c.source,probe);
+   if(geometry.status!==0){results.push({...result,...failure(geometry,'geometry probe')});continue}
+   const metadata=JSON.parse(geometry.stdout);result.routeMetrics=require('./layout-audit-metrics.cjs')(metadata.layout,metadata.portKeys);result.semanticFailures=metadata.semanticFailures;
    result.routeFailures=[];
    if(result.routeMetrics.overlappingRoutePairs)result.routeFailures.push("Ambiguous coincident route segments");
+   if(result.routeMetrics.touchingElbowPairs)result.routeFailures.push("Two opposite turns form a false junction");
    if(result.routeMetrics.mostRemoteCallout?.centerToAnchorPx>160.01&&!c.source.includes("@label("))result.routeFailures.push("Automatic caption more than 160px from its anchor");
   }
-  result.deterministic=render(c.source).stdout===r.stdout;
+  // A failed child can leave empty or partial output. Only compare bytes
+  // from successful runs and retain the failed stage in the report.
+  const repeat=render(c.source);
+  if(repeat.status!==0){results.push({...result,...failure(repeat,'repeat render')});continue}
+  result.deterministic=repeat.stdout===r.stdout;
   const mutated=render('# harmless comment\n'+c.source.replaceAll('\n','\r\n'));
-  result.triviaInvariant=mutated.status===0&&mutated.stdout===r.stdout;
+  if(mutated.status!==0){results.push({...result,...failure(mutated,'comment and CRLF render')});continue}
+  result.triviaInvariant=mutated.stdout===r.stdout;
   result.svg=r.stdout;result.svgSha256=createHash("sha256").update(r.stdout).digest("hex");results.push(result);
  }
  const browser=await chromium.launch(browserOptions('http://127.0.0.1')),page=await browser.newPage({viewport:{width:1600,height:1700},deviceScaleFactor:1});
@@ -108,13 +124,13 @@ else if(process.argv.includes('--include-exploration'))cases.push(...require('./
  for(const id of (exploration?[]:['03-fan-out','fuzz-cycle-7','fuzz-tree-0','fuzz-tree-6','03-fan-out-spaced'])){
   const original=id.replace('-spaced',''),base=cases.find(c=>c.id===original).source;
   const source=id.endsWith('-spaced')?base+'\nalign col [c0,c1,c2,c3,c4]\ndistribute col [c0,c1,c2,c3,c4] [gap: 8g]\n':base.split('\n').map(line=>line.includes(' -> ')?line.replace(/:[^\n]*$/,''):line).join('\n');
-  const r=spawnSync(binary,[],{input:source,encoding:'utf8',timeout:8000,maxBuffer:8*1024*1024});
-  const control={id:id+'-control',concept:id.endsWith('-spaced')?'Captions retained; consumers distributed vertically':'Same topology; edge captions removed',status:r.status===0?'rendered':'diagnostic',diagnostic:r.stderr.trim(),svg:r.status===0?r.stdout:undefined};
+  const r=render(source);
+  const control={id:id+'-control',concept:id.endsWith('-spaced')?'Captions retained; consumers distributed vertically':'Same topology; edge captions removed',...(r.status===0?{status:'rendered',svg:r.stdout}:failure(r))};
   fs.writeFileSync(path.join(out,control.id+'.diagram'),source);if(control.svg){fs.writeFileSync(path.join(out,control.id+'.svg'),control.svg);control.paintFailures=await page.evaluate(checkSvg,control.svg)}controls.push(control);
  }
  const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
  const reportPath=path.join(root,exploration?'docs/layout-exploration.json':'docs/layout-audit.json');
- const report=fs.existsSync(reportPath)?JSON.parse(fs.readFileSync(reportPath,'utf8')):{knownDiagnostics:{},currentReview:{cases:[]}},reviews=new Map((report.engineFingerprint===engineFingerprint?report.currentReview?.cases||[]:[]).map(r=>[r.id,(r.beauty==null?'':`Beauty ${r.beauty}/5; clarity ${r.clarity}/5. `)+r.review]));
+ const report=!samples && fs.existsSync(reportPath)?JSON.parse(fs.readFileSync(reportPath,'utf8')):{knownDiagnostics:{},currentReview:{cases:[]}},reviews=new Map((report.engineFingerprint===engineFingerprint?report.currentReview?.cases||[]:[]).map(r=>[r.id,(r.beauty==null?'':`Beauty ${r.beauty}/5; clarity ${r.clarity}/5. `)+r.review]));
  const cards=results.map(r=>`<article><h2>${esc(r.id)}</h2><p>${esc(r.concept)}</p><div class="figure">${r.svg||`<pre>${esc(r.diagnostic)}</pre>`}</div></article>`);
  const controlCards=controls.map(r=>`<article><h2>${esc(r.id)}</h2><p>${esc(r.concept)}</p><div class="figure">${r.svg||esc(r.diagnostic)}</div></article>`);
  for(let i=0;i<results.length;i+=6){await page.locator('main').evaluate((e,html)=>e.innerHTML=html,cards.slice(i,i+6).join(''));await page.screenshot({path:path.join(out,`sheet-${String(i/6+1).padStart(2,'0')}.png`),fullPage:true})}

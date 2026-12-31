@@ -44,14 +44,66 @@ module.exports=async function visualRegressions(browser,page,base){
 
   await page.goto(url('advanced.html'));await page.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('ready'));
   const checkSvg=require('./check-rendered-svg.cjs');
+  const original = await page.locator('#strata').inputValue();
+  const proposal = await page.locator('#proposal').inputValue();
+  await page.locator('#strata').fill('strata [app, app]');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('duplicate stratum'));
+  await page.locator('#proposal').fill('client -> api\napi -> standby\n');
+  await page.locator('#diff [data-node="standby"]').waitFor();
+  assert.match(await page.locator('#status').textContent(), /duplicate stratum/);
+  assert.equal(await page.locator('#stack [data-plane-background]').count(), 2);
+  await page.locator('#proposal').fill('client ->');
+  await page.locator('#strata').fill('strata [service, data]\ncache [stratum: data]\napi -> cache');
+  await page.locator('#stack [data-node="cache"]').waitFor();
+  assert.match(await page.locator('#status').textContent(), /Branch comparison/);
+  assert.equal(await page.locator('#diff [data-node="standby"]').count(), 1);
+  await page.locator('#strata').fill(original);
+  await page.locator('#proposal').fill(proposal);
+  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('ready'));
+  await page.locator('#stack [data-node="worker"]').waitFor();
+
+  const fallback = await page.evaluate(async () => {
+    const {StackRenderer} = await import('./stack-renderer.js');
+    const {stack_json} = await import('./pkg-runtime/smarter_diagrams.js');
+    const el = document.createElement('div');
+    document.body.append(el);
+    try {
+      const renderer = new StackRenderer(el);
+      renderer.mode = 'WebGPU';
+      renderer.device = {};
+      let attempted = false;
+      renderer.context = {configure() { attempted = true; throw Error('unavailable test surface'); }};
+      await renderer.draw(JSON.parse(stack_json(document.querySelector('#strata').value, .4)));
+      const filled = [...el.querySelectorAll('[data-silhouette]')].filter(node => getComputedStyle(node).fill !== 'none');
+      return [attempted, renderer.mode, filled.length, el.querySelectorAll('canvas').length];
+    } finally {
+      el.remove();
+    }
+  });
+  assert.deepEqual(fallback, [true, 'SVG', 3, 0], 'a failed GPU setup restores SVG fills');
   const longDecision=await page.evaluate(async()=>{const{default:init,render_svg}=await import(new URL('./pkg/smarter_diagrams.js',location.href));await init();return render_svg('node: "Approve international payment request?" [shape: diamond]\n')});
   assert.deepEqual(await page.evaluate(checkSvg,longDecision),[],'long decision title clearance');
+  const stackErrors = await page.evaluate(async () => {
+    const {stack_json} = await import(new URL('./pkg-runtime/smarter_diagrams.js', location.href));
+    const failures = [];
+    for (const source of ['strata [app, data]\na ->', 'strata [app, data]\nroot {', 'strata [app, app]']) {
+      try {
+        stack_json(source, 0);
+        failures.push('Rendered invalid stack ' + source);
+      } catch (error) {
+        if (!/line [12]:\d+ .*error/.test(String(error))) failures.push(String(error));
+      }
+    }
+    return failures;
+  });
+  assert.deepEqual(stackErrors, [], 'stack errors should include source positions and allow recovery');
   for(const angle of [0,.4,Math.PI/4]){
     const markup=await page.evaluate(async angle=>{const{stack_json}=await import(new URL('./pkg-runtime/smarter_diagrams.js',location.href));return JSON.parse(stack_json(document.querySelector('#strata').value,angle)).svg;},angle);
     assert.deepEqual(await page.evaluate(checkSvg,markup),[],`spatial heading/connector clearance at ${angle}`);
     const obstacle=await page.evaluate(async angle=>{const{stack_json}=await import(new URL('./pkg-runtime/smarter_diagrams.js',location.href));return JSON.parse(stack_json('strata [app, middleware, hardware]\nclient [stratum: app] @pin(grid: 15,0)\nleft [stratum: middleware] @pin(grid: 0,0)\nobstacle: Unrelated service [stratum: middleware] @pin(grid: 15,0)\nhost [stratum: hardware] @pin(grid: 15,0)\nclient -> host [relation: runs_on]\n',angle)).svg;},angle);
     assert.deepEqual(await page.evaluate(checkSvg,obstacle),[],`three-plane node/connector clearance at ${angle}`);
   }
+  await require('./stack-regression-test.cjs')(page);
   await page.locator('#stack-controls').getByRole('button',{name:'Fit diagram',exact:true}).click();
   assert(await page.locator('#stack').evaluate(el=>el.scrollHeight<=el.clientHeight+1),'Fit must contain the whole stage');
   assert(await page.locator('#stack-legend').evaluate(el=>!el.closest('.diagram-viewport')),'legend must stay outside the scrolling diagram');

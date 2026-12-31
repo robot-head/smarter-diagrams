@@ -4,6 +4,21 @@ module.exports = async (browser, base) => {
   const page = await browser.newPage({viewport:{width:1360,height:1000}});
   await page.goto(base);
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('revision'));
+  // Negative control for the painted geometry audit. The same line
+  // hits multiple features at different sampling steps.
+  const collisions = await page.evaluate(checkSvg, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 100">
+    <desc>Connections: probe</desc>
+    <g data-node="probe" data-shape="rect"><rect data-silhouette="" x="24" y="25" width="20" height="30" fill="white" stroke="black"/></g>
+    <path data-edge="probe" class="edge" stroke="black" d="M10 40 L175 40"/>
+    <path data-arrowhead="end" data-edge="probe" fill="black" d="M185 40 L175 36 L175 44 Z"/>
+    <g data-label="probe"><text x="75" y="44">overlap</text></g>
+    <path data-plane-background="" d="M89 18 L89 67"/>
+    <text data-plane-label="probe" x="144" y="44">heading</text>
+  </svg>`);
+  for (const diagnostic of ['plane border crosses label', 'connector enters label',
+    'connector crosses plane heading', 'arrowhead crosses plane heading', 'connector enters node silhouette']) {
+    assert(collisions.includes(diagnostic + ': probe'), diagnostic);
+  }
   const mesh = 'a: Service A\nb: Service B\nc: Service C\nx: Store X [shape: database]\ny: Store Y [shape: database]\nz: Store Z [shape: database]\n' + ['a','b','c'].flatMap(a=>['x','y','z'].map(b=>`${a} -> ${b}: access\n`)).join('');
   await page.locator('#source').fill(mesh);await page.click('#render');
   await page.waitForFunction(()=>document.querySelectorAll('#canvas [data-node]').length===6);
