@@ -108,7 +108,7 @@ cargo run --locked --all-features --example grafana_service_graph
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo install wasm-bindgen-cli --version 0.2.132 --locked
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
 python3 -m http.server 8765 --bind 127.0.0.1
