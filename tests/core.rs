@@ -1,3 +1,4 @@
+mod common;
 use smarter_diagrams::{
     edit::*,
     layout::*,
@@ -903,23 +904,7 @@ fn fresh_fans_keep_siblings_and_captions_in_readable_columns() {
                     "caption must stay on its leaf branch"
                 );
             }
-            let routes: Vec<_> = diagram.layout.routes.values().collect();
-            for (i, a) in routes.iter().enumerate() {
-                for b in &routes[i + 1..] {
-                    for p in a.points.windows(2) {
-                        for q in b.points.windows(2) {
-                            assert!(
-                                !routing::proper_crossing(p[0], p[1], q[0], q[1]),
-                                "a fan must not cross its branches"
-                            );
-                            assert!(
-                                routing::collinear_overlap(p[0], p[1], q[0], q[1]) < 1e-6,
-                                "fan branches must remain distinct"
-                            );
-                        }
-                    }
-                }
-            }
+            assert_eq!(common::crossings(&diagram), 0);
             assert_eq!(diagram.to_svg(), compile(&source).unwrap().to_svg());
             layout::validate(&diagram.scene, &diagram.layout, &LayoutOptions::default()).unwrap();
         }
@@ -1006,17 +991,7 @@ fn retry_returns_and_planar_fallbacks_use_clear_outer_rails() {
         "retry must form a visible outer loop"
     );
     let fallback=compile("a: Frontend A\nb: Frontend B\nc: Backend C\nd: Backend D\na -> c: primary\na -> d: fallback\nb -> c: fallback\nb -> d: primary\n").unwrap();
-    let routes: Vec<_> = fallback.layout.routes.values().collect();
-    for (i, a) in routes.iter().enumerate() {
-        for b in &routes[i + 1..] {
-            for p in a.points.windows(2) {
-                for q in b.points.windows(2) {
-                    assert!(!routing::proper_crossing(p[0], p[1], q[0], q[1]));
-                    assert!(routing::collinear_overlap(p[0], p[1], q[0], q[1]) < 1e-6);
-                }
-            }
-        }
-    }
+    assert_eq!(common::crossings(&fallback), 0);
 }
 
 #[test]
@@ -1042,11 +1017,7 @@ fn record_slot_order_and_local_captions_follow_the_actual_rows() {
             (label.anchor.y - d.layout.ports[&layout::port_key(edge, true)].point.y).abs() < 0.01
         );
     }
-    for p in d.layout.routes[&insert.id].points.windows(2) {
-        for q in d.layout.routes[&lookup.id].points.windows(2) {
-            assert!(!routing::proper_crossing(p[0], p[1], q[0], q[1]));
-        }
-    }
+    assert_eq!(common::crossings(&d), 0);
 }
 
 #[test]
@@ -1155,16 +1126,7 @@ fn readable_return_and_fan_routes_survive_dragging_and_reopening_pins() {
                     "return loop must remain visible"
                 );
             }
-            let routes: Vec<_> = diagram.layout.routes.values().collect();
-            for (i, a) in routes.iter().enumerate() {
-                for b in &routes[i + 1..] {
-                    for p in a.points.windows(2) {
-                        for q in b.points.windows(2) {
-                            assert!(!routing::proper_crossing(p[0], p[1], q[0], q[1]));
-                        }
-                    }
-                }
-            }
+            assert_eq!(common::crossings(&diagram), 0);
         }
         if source.contains("retry") {
             let snapshot = doc.snapshot();

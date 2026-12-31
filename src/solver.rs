@@ -10,6 +10,7 @@ const ACTIVATE_TOL: f64 = 1e-9;
 const PIN_WEIGHT_THRESHOLD: f64 = 1e4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Weights {
     pub pin: f64,
     pub crossing: f64,

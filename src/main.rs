@@ -62,7 +62,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "-h" | "--help" => {
                 println!(
-                    "smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME] [--step NAME] [--variant NAME] [--theme NAME] [--theme-file PATH] [--format svg|json|check|lint|png|pdf|gif|apng] [--frames N] [--fps N] [--events E1,E2,...] [--no-explore-candidates]\nsmarter-diagrams mcp\nsmarter-diagrams lsp\nPNG/PDF/GIF/APNG require cargo install --features export. Omit INPUT to read stdin."
+                    "smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME] [--step NAME] [--variant NAME] [--theme NAME] [--theme-file PATH] [--format svg|json|energy|check|lint|png|pdf|gif|apng] [--frames N] [--fps N] [--events E1,E2,...] [--no-explore-candidates]\nsmarter-diagrams mcp\nsmarter-diagrams lsp\nPNG/PDF/GIF/APNG require cargo install --features export. Omit INPUT to read stdin."
                 );
                 return Ok(());
             }
@@ -115,7 +115,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(name) = &step_name {
         match format.as_str() {
-            "json" | "check" | "lint" => {
+            "json" | "energy" | "check" | "lint" => {
                 d = smarter_diagrams::views::step_diagram(&d, name, &options)?;
             }
             "gif" | "apng" => {
@@ -158,6 +158,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let result = match format.as_str() {
         "svg" => render_svg(&d)?.into_bytes(),
         "json" => serde_json::to_vec_pretty(&d.layout)?,
+        "energy" => serde_json::to_vec_pretty(&d.energy(&options)?.report())?,
         "lint" => serde_json::to_vec_pretty(&smarter_diagrams::lint::lint(&d))?,
         "check" => format!(
             "{} nodes, {} edges; geometry valid\n",

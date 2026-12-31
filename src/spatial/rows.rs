@@ -23,7 +23,7 @@ pub(super) fn order_fan_ports(planes: &mut [Stratum], cross: &[(&Edge, usize, us
             let rank = if matches!(side, Side::N | Side::S) {
                 peer.x
             } else {
-                (peer.y - here.y).atan2((peer.x - here.x) * side.normal().0)
+                crate::math::atan2(peer.y - here.y, (peer.x - here.x) * side.normal().0)
             };
             groups
                 .entry((i, &end.node, side, i < j))

@@ -1,0 +1,15 @@
+n0: Browser [shape: cache]
+n1: Gateway
+n2: Auth
+n3: Checkout
+n4: Ledger [shape: diamond]
+n5: API
+n6: Worker [shape: diamond]
+n0 -> n1: handoff
+n1 -> n2: read
+n2 -> n3: update metadata
+n3 -> n4: handoff
+n4 -> n5: update metadata
+n5 -> n6: check
+n3 -> n6: accept
+n1 -> n6: notify

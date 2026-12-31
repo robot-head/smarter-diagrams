@@ -1,7 +1,7 @@
 //! Spatially indexed label candidates, bounded exact conflict selection and safe SDF polish.
 use crate::collections::StableSort;
+use crate::math::{cos, sin};
 use crate::spatial::{Indexed, envelope};
-use crate::trig::{cos, sin};
 use crate::{
     Error,
     layout::*,
@@ -412,7 +412,10 @@ fn attach(label: &mut LabelPlacement, points: &[Point]) {
         label.slide = (offset / total).clamp(0., 1.);
     }
 }
-fn attach_edges(labels: &mut [LabelPlacement], routes: &std::collections::BTreeMap<String, Route>) {
+pub(crate) fn attach_edges(
+    labels: &mut [LabelPlacement],
+    routes: &std::collections::BTreeMap<String, Route>,
+) {
     for label in labels {
         if let Some(route) = routes.get(&label.feature) {
             attach(label, &route.points);
@@ -538,7 +541,7 @@ fn prune_feature_candidates(valid: Vec<Candidate>) -> Vec<Candidate> {
     for c in valid.iter().filter(|c| c.label.callout) {
         let dx = c.label.bounds.center().x - c.label.anchor.x;
         let dy = c.label.bounds.center().y - c.label.anchor.y;
-        let angle = dy.atan2(dx);
+        let angle = crate::math::atan2(dy, dx);
         let sector =
             (((angle / std::f64::consts::TAU).rem_euclid(1.0) * 12.0).round() as usize) % 12;
         if seen_sectors.insert(sector) {
@@ -1737,6 +1740,9 @@ fn horizontal_overhang_penalty(bounds: Rect, core_left: f64, core_right: f64) ->
     let right_over = (bounds.right() - (core_right + 16.)).max(0.);
     0.8 * (left_over + right_over)
 }
+pub(crate) fn roomy_run(length: f64, along: f64, nearest_end: f64) -> bool {
+    length >= along * 1.65 && nearest_end >= along / 2. + 28.
+}
 fn generate(
     f: &Feature,
     o: &LayoutOptions,
@@ -1940,8 +1946,7 @@ fn generate(
                             && f.slot.is_none()
                             && f.slide.is_none()
                             && f.position.is_none()
-                            && len >= along * 1.65
-                            && t.min(1. - t) * len >= along / 2. + 28.;
+                            && roomy_run(len, along, t.min(1. - t) * len);
                         slide_cost.unwrap_or(0.)
                             + if along_route {
                                 o.weights.pill / 40.

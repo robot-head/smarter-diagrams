@@ -3,7 +3,7 @@
 //! Membership never implies ownership: members across containers share one
 //! contiguous elliptical blob rather than snaking rectangularly or carving cutouts.
 use crate::collections::CollectTree;
-use crate::trig::{cos, sin};
+use crate::math::{cos, sin};
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -66,7 +66,7 @@ pub(crate) fn ellipse(scene: &SceneGraph, layout: &Layout, zone: &Zone) -> Optio
             cy: (a.y + c.y) * 0.5,
             rx: a.distance(c) * 0.5,
             ry: b.distance(d) * 0.5,
-            theta: (a.y - c.y).atan2(a.x - c.x),
+            theta: crate::math::atan2(a.y - c.y, a.x - c.x),
         });
     }
     ellipse_with_grid(scene, &layout.nodes, zone, GRID)

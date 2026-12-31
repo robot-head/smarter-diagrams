@@ -1,0 +1,629 @@
+//! Whole-drawing energy, in the same units as the router.
+//!
+//! Hard geometric constraints remain feasibility checks. A finite gain in
+//! one term never licenses violating a pin, visibility or clearance rule.
+use super::*;
+
+/// Weighted contributions to the work of drawing and reading one layout.
+/// Compare solutions of the same graph with the same options and history.
+/// A lower total is better. The sum has no physical units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct LayoutEnergy {
+    /// Total connector length in grid units, including the port stubs.
+    pub wire: f64,
+    /// Right-angle changes of direction.
+    pub bends: f64,
+    /// Excess travel relative to center separation, and short zigzags.
+    pub detours: f64,
+    /// Proper crossings, clearance at each crossing and false junctions.
+    pub crossings: f64,
+    /// Distance to the owning connector, ambiguous placements and text gaps.
+    pub captions: f64,
+    /// Loss of readability at the target aspect ratio and the cost of poor fit.
+    pub frame: f64,
+    /// Translation-invariant displacement, order changes and relative distortion.
+    pub movement: f64,
+}
+
+impl LayoutEnergy {
+    /// Sum of the weighted terms. No further normalization is applied.
+    pub fn total(&self) -> f64 {
+        self.wire
+            + self.bends
+            + self.detours
+            + self.crossings
+            + self.captions
+            + self.frame
+            + self.movement
+    }
+
+    /// Serialize the total alongside the breakdown used by the CLI and Wasm.
+    pub fn report(self) -> impl Serialize {
+        #[derive(Serialize)]
+        struct Report {
+            total: f64,
+            components: LayoutEnergy,
+        }
+        Report {
+            total: self.total(),
+            components: self,
+        }
+    }
+}
+
+/// Measure a complete, feasible layout. Use the options that produced it.
+/// The movement term uses [`Layout::stability`], relative to the previous
+/// layout supplied to [`crate::compile_with`]. On a fresh layout it is zero.
+pub fn energy(
+    scene: &SceneGraph,
+    layout: &Layout,
+    options: &LayoutOptions,
+) -> Result<LayoutEnergy, Error> {
+    validate(scene, layout, options)?;
+    let prior = &layout.stability;
+    if [prior.squared_drift, prior.proximity_distortion]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.)
+    {
+        return Err(Error::Layout("invalid stability metrics".into()));
+    }
+    let terms = evaluate(scene, options, layout, false);
+    if !terms.total().is_finite() {
+        return Err(Error::Layout("non-finite layout energy".into()));
+    }
+    Ok(terms)
+}
+
+// Route previews can lack captions. Evaluate them against reserved caption
+// space. Only the finished drawings use the true boxes and leader paths.
+pub(crate) fn total_energy(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout) -> f64 {
+    evaluate(scene, o, layout, true).total()
+}
+
+pub(super) fn leader_cost(o: &LayoutOptions, label: &crate::labels::LabelPlacement) -> f64 {
+    if label.callout {
+        let gap = crate::labels::box_to_point_dist(label.bounds, label.anchor);
+        (7. + gap / o.margin.max(1.)) * o.weights.pill
+    } else {
+        0.
+    }
+}
+
+/// Compare routed candidates in the same units as the router. A port stub
+/// can subdivide a straight run at an intersection or in the middle of a
+/// usable caption slot. Evaluate each complete run once.
+fn evaluate(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    layout: &Layout,
+    estimate: bool,
+) -> LayoutEnergy {
+    let route_list: Vec<_> = scene
+        .edges
+        .iter()
+        .filter_map(|e| {
+            layout
+                .routes
+                .get(&e.id)
+                .map(|r| (e, crate::routing::coalesced(&r.points)))
+        })
+        .collect();
+    let mut work = route_energy(scene, o, layout, &route_list);
+    if !work.total().is_finite() {
+        return work;
+    }
+    let mut boxes = Vec::with_capacity(layout.labels.len());
+    for label in &layout.labels {
+        boxes.push(label.bounds.inflate(4.));
+        work.captions += caption_cost(o, layout, label);
+    }
+    if estimate && layout.labels.is_empty() {
+        work.captions += preview_captions(scene, o, layout, &route_list, &mut boxes);
+    }
+    work.frame = frame_cost(scene, o, layout, &boxes);
+    let prior = &layout.stability;
+    work.movement = o.weights.length
+        * (prior.squared_drift / o.grid.powi(2) + prior.proximity_distortion)
+        + o.weights.flip * prior.order_flips as f64;
+    work
+}
+
+// Per-path work is also an admissible lower bound on the incremental
+// cost of restoring an edge. Other paths keep their cost, and enlarging
+// the frame or introducing captions and crossings cannot lower it.
+pub(crate) fn path_energy(
+    edge: &Edge,
+    run: &[Point],
+    o: &LayoutOptions,
+    layout: &Layout,
+) -> LayoutEnergy {
+    let mut work = LayoutEnergy::default();
+    let Some(first) = run.first() else {
+        return LayoutEnergy {
+            wire: f64::INFINITY,
+            ..work
+        };
+    };
+    let length: f64 = run.windows(2).map(|p| p[0].distance(p[1])).sum();
+    let turns = run.len().saturating_sub(2);
+    work.wire += length / o.grid * o.weights.length;
+    work.bends += turns as f64 * o.weights.bend;
+    if edge.source.node != edge.target.node {
+        // Compare the full journey between node centers. Measuring
+        // stretch between ports rewards reaching around the back of
+        // a box because the denominator grows along with the detour.
+        let a = layout.nodes[&edge.source.node].center();
+        let b = layout.nodes[&edge.target.node].center();
+        let travel =
+            length + a.manhattan_distance(*first) + b.manhattan_distance(*run.last().unwrap());
+        let direct = a.manhattan_distance(b).max(2. * o.stub);
+        work.detours += (travel / direct - 1.6).max(0.) * o.weights.bend * 4.;
+    }
+    for p in run.windows(4) {
+        if p[1].distance(p[2]) < (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6 {
+            work.detours += o.weights.bend * 4.;
+        }
+    }
+
+    work
+}
+
+// Called with both movable routes, their ports and all captions removed.
+// The remaining geometry stays fixed throughout the pair search.
+pub(crate) fn fixed_energy(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> f64 {
+    debug_assert!(l.labels.is_empty());
+    evaluate(scene, o, l, false).total()
+}
+
+fn route_energy(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    layout: &Layout,
+    route_list: &[(&Edge, Vec<Point>)],
+) -> LayoutEnergy {
+    let mut work = LayoutEnergy::default();
+    for (i, (edge, run)) in route_list.iter().enumerate() {
+        let path = path_energy(edge, run, o, layout);
+        work.wire += path.wire;
+        work.bends += path.bends;
+        work.detours += path.detours;
+        for (other_edge, other) in &route_list[i + 1..] {
+            // Opposite elbows read as a junction. Charge the same high
+            // price as shared ink, including in fully constrained drawings.
+            let ambiguous = o.weights.crossing.max(2000.) * 50.;
+            if crate::routing::touching_elbows(run, other) {
+                work.crossings += ambiguous;
+            }
+            for p in run.windows(2) {
+                for q in other.windows(2) {
+                    if crate::routing::proper_crossing(p[0], p[1], q[0], q[1]) {
+                        work.crossings += o.weights.crossing;
+                        // A gap needs visible shaft on all four arms. Charge
+                        // the worst shortfall once per crossing. Squaring it
+                        // makes a tiny loss of clearance cheap, but strongly
+                        // discourages a break right at an elbow or arrow.
+                        let pt = if (p[0].y - p[1].y).abs() < 1e-6 {
+                            Point::new(q[0].x, p[0].y)
+                        } else {
+                            Point::new(p[0].x, q[0].y)
+                        };
+                        let clearance = o.stub.max(2. * o.lane_spacing);
+                        let nearest = p
+                            .iter()
+                            .chain(q)
+                            .map(|end| end.manhattan_distance(pt))
+                            .fold(clearance, f64::min);
+                        work.crossings += o.weights.crossing * (1. - nearest / clearance).powi(2);
+                    }
+                    if crate::routing::unwanted_overlap(
+                        scene,
+                        layout,
+                        &edge.id,
+                        &other_edge.id,
+                        p,
+                        q,
+                    ) > 1e-6
+                    {
+                        // A shared shaft obscures which transition goes where.
+                        work.crossings += ambiguous;
+                    }
+                }
+            }
+        }
+    }
+    work
+}
+
+// Measure the gap from the edge of the text box, so a wide caption
+// directly beside a line has the same cost as a short one.
+fn caption_cost(o: &LayoutOptions, layout: &Layout, label: &crate::labels::LabelPlacement) -> f64 {
+    let mut cost = 0.;
+    let r = label.bounds;
+    if crate::labels::interrupted(layout, label) {
+        cost += 8. * o.weights.pill;
+    }
+    if let Some(route) = layout.routes.get(&label.feature) {
+        cost += o.weights.centeredness * (2. * label.slide - 1.).abs();
+        if label.knockout {
+            // A gap with visible line on both ends identifies the route
+            // directly. An interruption on a short stub costs a full pill.
+            let a = label.anchor;
+            let along = if label.horizontal { r.w } else { r.h };
+            let roomy = crate::routing::coalesced(&route.points)
+                .windows(2)
+                .any(|p| {
+                    let (u, v) = (a.distance(p[0]), a.distance(p[1]));
+                    let len = p[0].distance(p[1]);
+                    u + v <= len + 1e-5 && crate::labels::roomy_run(len, along, u.min(v))
+                });
+            cost += if roomy {
+                o.weights.pill / 40.
+            } else {
+                o.weights.pill
+            };
+        } else if !label.callout {
+            let gap = crate::labels::box_to_point_dist(r, label.anchor);
+            cost += o.weights.centeredness * gap / 6.;
+        }
+    }
+    if label.callout {
+        cost += leader_cost(o, label);
+    } else if crate::labels::detached(layout, label) {
+        cost += 2. * o.weights.pill;
+    }
+    cost
+}
+
+// Some topology candidates have routes but no captions yet. Price their
+// reserved space until the full label solve supplies boxes and leaders.
+fn preview_captions(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    layout: &Layout,
+    route_list: &[(&Edge, Vec<Point>)],
+    placed_labels: &mut Vec<Rect>,
+) -> f64 {
+    let mut estimated_callouts = 0usize;
+    for (e, points) in route_list {
+        let text = crate::labels::connection_text(scene, e);
+        if text.trim().is_empty() {
+            continue;
+        }
+        let tw = crate::labels::text_width(&text) + 16.;
+        let th = crate::labels::text_height(&text) + 4.;
+        let mut found = None;
+        for seg in points.windows(2) {
+            let len = seg[0].distance(seg[1]);
+            let mid = Point::new((seg[0].x + seg[1].x) * 0.5, (seg[0].y + seg[1].y) * 0.5);
+            let horiz = (seg[0].y - seg[1].y).abs() < 1e-6;
+            let req = if horiz { tw } else { th };
+            if len < req.min(24.) {
+                continue;
+            }
+            let offsets = if horiz {
+                [
+                    Point::new(mid.x, mid.y - th * 0.5 - 4.),
+                    Point::new(mid.x, mid.y + th * 0.5 + 4.),
+                ]
+            } else {
+                [
+                    Point::new(mid.x + tw * 0.5 + 6., mid.y),
+                    Point::new(mid.x - tw * 0.5 - 6., mid.y),
+                ]
+            };
+            for c in offsets {
+                let cand = Rect::new(c.x, c.y, tw, th);
+                let hits_node = layout
+                    .nodes
+                    .values()
+                    .any(|nr| nr.inflate(2.).intersects(cand));
+                let hits_lbl = placed_labels.iter().any(|lr| lr.intersects(cand));
+                if !hits_node
+                    && !hits_lbl
+                    && !route_list
+                        .iter()
+                        .any(|(_, run)| run.windows(2).any(|line| cand.blocks(line[0], line[1])))
+                {
+                    found = Some(cand);
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        if let Some(b) = found {
+            placed_labels.push(b);
+        } else {
+            estimated_callouts += 1;
+        }
+    }
+
+    4. * o.weights.pill * estimated_callouts as f64
+}
+
+fn frame_cost(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    layout: &Layout,
+    placed_labels: &[Rect],
+) -> f64 {
+    let mut bounds: Option<Rect> = None;
+    for nd in &scene.nodes {
+        if let Some(&r) = layout.nodes.get(&nd.id) {
+            let r = with_top_extra(nd, r);
+            bounds = Some(bounds.map_or(r, |b| b.union(r)));
+        }
+    }
+    for p in layout.ports.values() {
+        let pr = Rect::new(p.stub.x, p.stub.y, 1., 1.);
+        bounds = Some(bounds.map_or(pr, |b| b.union(pr)));
+    }
+    for rt in layout.routes.values() {
+        for pt in &rt.points {
+            let pr = Rect::new(pt.x, pt.y, 1., 1.);
+            bounds = Some(bounds.map_or(pr, |b| b.union(pr)));
+        }
+    }
+    for lb in placed_labels {
+        bounds = Some(bounds.map_or(*lb, |b| b.union(*lb)));
+    }
+    let Some(b) = bounds else { return 0. };
+    let (bw, bh) = ((b.w + 48.).max(1.), (b.h + 48.).max(1.));
+    // Fit to a nominal 30 lines of text at the requested aspect ratio.
+    // A continuous penalty keeps subpixel changes from outweighing several
+    // crossings at an arbitrary zoom threshold.
+    let vh = 30. * 15.;
+    let vw = vh * o.target_aspect_ratio;
+    let extent = (bw / vw).max(bh / vh);
+    // The worse axis sets the zoom. Rewarding a particular bounding-box
+    // ratio directly can make adding empty space reduce the score.
+    let shrink = (extent - 1.).max(0.);
+    let text = 15. / extent.max(1.);
+    // Huber loss for critical readability. Below 8 px the additional
+    // cost per pixel is bounded, even on very large diagrams.
+    let deficit = (9. - text).max(0.);
+    let critical = if deficit <= 1. {
+        deficit * deficit
+    } else {
+        2. * deficit - 1.
+    };
+    o.weights.length * (bw + bh) / o.grid
+        + 120. * extent
+        + 180. * shrink
+        + 80. * (10.5 - text).max(0.).powi(2)
+        + 1100. * critical
+}
+
+/// Project rigid features on each axis. A free interval between their
+/// projections can only contain straight wire. Closing a portion of it
+/// shortens every traversing line without changing the embedding.
+fn cuts(scene: &SceneGraph, o: &LayoutOptions, l: &Layout, horizontal: bool) -> Vec<(f64, f64)> {
+    let mut occupied = Vec::new();
+    let mut keep = |r: Rect| {
+        occupied.push(if horizontal {
+            (r.left(), r.right())
+        } else {
+            (r.top(), r.bottom())
+        })
+    };
+    let room = o.stub * 2.;
+    let guard = o.lane_spacing.max(o.corner);
+    for node in &scene.nodes {
+        keep(with_top_extra(node, l.nodes[&node.id]).inflate(room));
+    }
+    for p in l.routes.values().flat_map(|r| &r.points) {
+        keep(Rect::new(p.x, p.y, 2. * guard, 2. * guard));
+    }
+    for label in &l.labels {
+        if !label.callout && l.routes.contains_key(&label.feature) {
+            // Keep enough track for the words as well as the line. The
+            // enlarged node projections already reserve two stubs per end.
+            // Let the caption use one of those stubs, leaving the other
+            // clear for the arrowhead or for a subsequent small drag.
+            if label.horizontal == horizontal {
+                let r = label.bounds;
+                keep(Rect::new(
+                    r.x,
+                    r.y,
+                    (r.w - room).max(0.),
+                    (r.h - room).max(0.),
+                ));
+            }
+            continue;
+        }
+        let pt = label.anchor;
+        keep(
+            label
+                .bounds
+                .union(Rect::new(pt.x, pt.y, 0., 0.))
+                .inflate(guard),
+        );
+    }
+    occupied.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut end = -f64::INFINITY;
+    let mut cuts = Vec::new();
+    for (lo, hi) in occupied {
+        if end.is_finite() && lo - end >= o.grid.max(1e-5) - 1e-6 {
+            cuts.push((end, lo - end));
+        }
+        end = end.max(hi);
+    }
+    cuts
+}
+
+/// Shrink empty strips on one axis. Inside a strip, interpolate
+/// displacement so a caption moves with the exact point it names.
+fn close_gaps(
+    l: &mut Layout,
+    cuts: &[(f64, f64)],
+    horizontal: bool,
+    unit: f64,
+    fraction: f64,
+) -> bool {
+    let shrink = |gap: f64| ((gap * fraction / unit + 1e-8).floor() * unit).min(gap);
+    if !cuts.iter().any(|&(_, gap)| shrink(gap) > 0.) {
+        return false;
+    }
+    let shift = |coord: &mut f64| {
+        let mut delta = 0.;
+        for &(at, gap) in cuts {
+            if at >= *coord {
+                break;
+            }
+            delta += shrink(gap) * ((*coord - at) / gap).min(1.);
+        }
+        *coord -= delta;
+    };
+    let move_pt = |p: &mut Point| shift(if horizontal { &mut p.x } else { &mut p.y });
+    for r in l.nodes.values_mut() {
+        shift(if horizontal { &mut r.x } else { &mut r.y });
+    }
+    for slot in l.ports.values_mut() {
+        move_pt(&mut slot.point);
+        move_pt(&mut slot.stub);
+    }
+    for p in l.routes.values_mut().flat_map(|r| &mut r.points) {
+        move_pt(p);
+    }
+    for label in &mut l.labels {
+        let p = label.anchor;
+        move_pt(&mut label.anchor);
+        label.bounds.x += label.anchor.x - p.x;
+        label.bounds.y += label.anchor.y - p.y;
+    }
+    crate::labels::attach_edges(&mut l.labels, &l.routes);
+    true
+}
+
+// A collision-free contraction can still tuck the end of a wide caption
+// against an unrelated elbow. Reserve the six-pixel attachment gap plus
+// two pixels of separation, including on the far side of an inline gap.
+fn preserves_clearance(layout: &Layout) -> bool {
+    layout.labels.iter().all(|label| {
+        let keep = label.bounds.inflate(8.);
+        layout.routes.values().all(|r| {
+            r.edge == label.feature || !r.points.windows(2).any(|p| keep.blocks(p[0], p[1]))
+        })
+    })
+}
+
+/// Bounded coordinate descent with backtracking. Keep the original
+/// drawing whenever a change would cost more than the work it saves.
+pub(super) fn relax(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    prior: Option<&Layout>,
+    out: &mut Layout,
+) {
+    let mut best = None;
+    for horizontal in [true, false] {
+        let gaps = cuts(scene, o, out, horizontal);
+        if gaps.is_empty() {
+            continue;
+        }
+        let cost = best.get_or_insert_with(|| evaluate(scene, o, out, false));
+        let mut winner = None;
+        let defects = crate::labels::caption_defects(out);
+        for step in 0..o.polish_steps.min(4) {
+            let mut trial = out.clone();
+            if !close_gaps(
+                &mut trial,
+                &gaps,
+                horizontal,
+                o.grid * 0.5,
+                1. / (1 << step) as f64,
+            ) {
+                break;
+            }
+            if !preserves_clearance(&trial) {
+                continue;
+            }
+            if let Some(prior) = prior {
+                trial.stability = stability(scene, prior, &trial);
+            }
+            let work = evaluate(scene, o, &trial, false);
+            if work.total() < cost.total() - 1e-6
+                && work.captions <= cost.captions + o.weights.pill * 0.2
+                && work.crossings <= cost.crossings
+                && work.detours <= cost.detours + 1e-6
+                && crate::labels::caption_defects(&trial)
+                    .into_iter()
+                    .zip(defects)
+                    .all(|(a, b)| a <= b)
+                && validate_geometry(scene, &trial, o).is_ok()
+                && crate::labels::captions_match(scene, &trial, o)
+                && crate::labels::placements_clear(scene, &trial)
+            {
+                winner = Some(trial);
+                *cost = work;
+                // The largest feasible contraction usually wins on a fresh
+                // layout. Motion after an edit can favor an intermediate step.
+                if prior.is_none() {
+                    break;
+                }
+            }
+        }
+        if let Some(trial) = winner {
+            *out = trial;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compile;
+
+    #[test]
+    fn descent_removes_slack_and_respects_the_cost_of_moving_a_previous_drawing() {
+        let o = LayoutOptions::default();
+        // Give the free scene the same deliberately wide starting geometry
+        // in both trials. The original pins remain hard in the first scene.
+        let pinned = compile("a @pin(grid: 0,0)\nb @pin(grid: 50,0)\na.E -> b.W: fetch").unwrap();
+        let scene = compile("a.E -> b.W: fetch").unwrap().scene;
+        let start = &pinned.layout;
+        let mut locked = start.clone();
+        relax(&pinned.scene, &o, None, &mut locked);
+        assert_eq!(locked.nodes, start.nodes);
+        let initial = energy(&scene, start, &o).unwrap();
+        let mut fresh = start.clone();
+        relax(&scene, &o, None, &mut fresh);
+        let compact = energy(&scene, &fresh, &o).unwrap();
+        assert!(compact.total() < initial.total());
+        assert!(compact.wire < initial.wire && compact.frame < initial.frame);
+        assert_eq!(compact.movement, 0.);
+
+        let mut edited = start.clone();
+        relax(&scene, &o, Some(start), &mut edited);
+        let stable = energy(&scene, &edited, &o).unwrap();
+        assert!(stable.total() <= initial.total());
+        assert!(stable.wire > compact.wire);
+        fresh.stability = stability(&scene, start, &fresh);
+        assert!(stable.total() < energy(&scene, &fresh, &o).unwrap().total());
+    }
+
+    #[test]
+    fn group_pair_bound_does_not_count_estimated_labels_or_change_fixed_costs() {
+        let o = LayoutOptions::default();
+        let d = compile(
+            "a { b -> c: send }\nx { y -> z: store }\na.c -> x.y: dispatch\nx.z -> a.b: retry",
+        )
+        .unwrap();
+        let mut fixed = d.layout.clone();
+        fixed.labels.clear();
+        let mut restored = 0.;
+        for e in &d.scene.edges[2..] {
+            let path = fixed.routes.remove(&e.id).unwrap();
+            for source in [true, false] {
+                fixed.ports.remove(&port_key(e, source));
+            }
+            let run = crate::routing::coalesced(&path.points);
+            restored += path_energy(e, &run, &o, &fixed).total();
+        }
+        let partial = fixed_energy(&d.scene, &o, &fixed);
+        let full = d.energy(&o).unwrap();
+        assert!(partial > 0. && restored > 0. && full.captions > 0.);
+        assert!(partial + restored <= full.total() - full.captions + 1e-6);
+    }
+}

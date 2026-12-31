@@ -338,7 +338,12 @@ impl Graph<'_> {
         path
     }
 
-    pub(crate) fn compact(&self, budget: usize, round: SearchRound) -> (Vec<Placement>, usize) {
+    pub(crate) fn compact(
+        &self,
+        budget: usize,
+        round: SearchRound,
+        other_states: usize,
+    ) -> (Vec<Placement>, usize) {
         let n = self.sizes.len();
         let repair = round != SearchRound::Walk;
         let short = round == SearchRound::Restart;
@@ -387,7 +392,10 @@ impl Graph<'_> {
         shapes.stable_sort_by(|&a, &b| extent(a).total_cmp(&extent(b)));
         shapes.truncate(3.min(budget));
         let mut used = 0;
-        let limit = budget.min(4096);
+        // Schedule the first walk from the selected plan. States already
+        // spent on other plans reduce the actual budget, but pruning can
+        // recover them without cutting every descent short.
+        let limit = budget.saturating_add(other_states).min(4096);
         let mut results = Vec::new();
         // A walk gives a strong order for a chain, but a poor one when
         // adjacent entries are connected only through a much earlier node.
@@ -487,7 +495,7 @@ impl Graph<'_> {
             // Earlier rounds keep a fixed schedule. Spend their savings
             // first, then recycle each restart's savings for the next.
             let limit = if short { limit + pruned } else { limit };
-            if used == limit || (alt && limit - used < n * (n - 1) / 2) {
+            if used >= limit || used - pruned >= budget || (alt && limit - used < n * (n - 1) / 2) {
                 break;
             }
             let by_node = pivot && number == 0;
@@ -513,6 +521,8 @@ impl Graph<'_> {
             } else {
                 limit * (number + 1) / attempts
             };
+            // Only earlier, proven savings can fund more evaluations.
+            let cutoff = cutoff.min(budget.saturating_add(pruned));
             used += 1;
             if short || (refine && !by_node && !(sequence && number == 0)) {
                 pruned += order.refine(self, weights, score, &mut state, cutoff - used, &mut delta);
@@ -816,13 +826,21 @@ mod tests {
                     SearchRound::Refine,
                     SearchRound::Restart,
                 ] {
-                    let (candidates, _) = g.compact(budget, round);
+                    let (candidates, _) = g.compact(budget, round, 0);
                     let work = candidates.first().map_or(0, |c| c.search_states);
                     assert!(work <= budget.min(4096));
                     if n <= 13 && budget >= swaps {
                         assert!(work > 0);
                     }
                     assert!(candidates.iter().all(|c| c.search_states == work));
+                }
+                for other in [1, 2 * n * n, usize::MAX] {
+                    let (candidates, _) = g.compact(budget, SearchRound::Walk, other);
+                    assert!(
+                        candidates
+                            .iter()
+                            .all(|c| c.search_states <= budget.min(4096))
+                    );
                 }
             }
         }

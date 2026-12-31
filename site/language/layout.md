@@ -118,6 +118,33 @@ c -> y: access
 c -> z: access
 ```
 
+## Layout energy
+
+A short connector can make the rest of a diagram harder to read. For example, changing its port might remove a bend but put the arrowhead next to a crossing. The engine compares **the whole drawing** when it considers these tradeoffs. Hard constraints still decide which drawings are feasible.
+
+The [CLI](/guide/cli) exposes the breakdown as JSON.
+
+```sh
+smarter-diagrams tests/fixtures/5d96c045-dag.diagram --format energy
+smarter-diagrams tests/fixtures/5d96c045-dag.diagram --format energy --no-explore-candidates
+```
+
+The report includes a `total` and seven weighted `components`. Lower is better when comparing the same diagram with the same weights, target size and prior layout.
+
+| Component | What adds cost |
+| --- | --- |
+| `wire` | More connector length, measured in grid units |
+| `bends` | More changes of direction |
+| `detours` | Excess travel between nodes and very short interior segments |
+| `crossings` | Intersections, crowded crossings and misleading junctions |
+| `captions` | Ambiguous attachment, long leaders or interruptions of a short line |
+| `frame` | Extra space or a smaller text size when scaled to fit |
+| `movement` | Shifts, order reversals and changes in spacing after an edit |
+
+The search tries different arrangements and port assignments within its budget. A final pass on eligible drawings closes empty strips in steps, checking clearance, labels and energy at each step. A smaller step can preserve familiar positions after an edit. The result is a local improvement. It carries no guarantee that every possible arrangement was considered.
+
+In Rust, use `diagram.energy(&options)?` with the options used to compile it. In [Wasm](/guide/wasm), call `JSON.parse(doc.energy_json())` on the document. A fresh layout has zero movement cost. Translating the whole drawing by the same amount is free too.
+
 ## Absolute pins
 
 ```diagram guides
@@ -204,7 +231,9 @@ The comparison tabs above use the same source: one with default options, and one
 
 The `NudgeRouteChannel` edit stores the segment index and lane coordinate in a route annotation. A locked lane must remain clear of obstacles. The `SlideLabel` edit stores an above/below/inline slot and a normalized arc value between 0 and 1.
 
-Prefer those typed operations over composing edge IDs and annotation text manually. The label optimizer uses candidate boxes, knockout pills and nearby callouts when a direct slot is unavailable. After lane adjustments the compiler recomputes the attachment point and normalized arc fraction on the final route.
+A dot and short stem link a nearby caption to its line. On a long vertical run or in a bundle, the words can sit in a gap in that line. There must be enough visible shaft on both sides to identify it. A distant caption uses a leader. Port names stay with the port.
+
+The editor stores the attachment independently of the text. After lane adjustments the compiler recomputes the attachment point and normalized arc fraction on the final route.
 
 For a manual label, `@label(x: 12g, y: 8g)` sets its center in grid units. A number without the `g` suffix is in canvas pixels, so `@label(x: 12g, y: -32)` keeps the same vertical coordinate when you change the grid. A leader can connect the label to a more distant segment.
 

@@ -1570,17 +1570,28 @@ fn slots_for_face(
     })
 }
 
-/// A crossing can be trapped by both end stubs. On the winning compact
-/// drawing only, try the center and flanking slots on opposite faces.
+/// Releasing one connection can free a face for the next one. Limit
+/// the number of rounds and use the updated geometry for each search.
+pub(crate) fn reduce_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
+    for _ in 0..2 {
+        let Some(next) = reroute_crossed_edge(scene, o, l) else {
+            break;
+        };
+        *l = next;
+    }
+}
+
+/// A crossing can be trapped by both end stubs. On a finalist with
+/// few crossings, try the center and flanking slots on opposite faces.
 /// Free endpoints may change order because this reroutes the entire edge.
 /// Cap both the added bends and the detour. When moving the last
 /// crossing crowds a single caption, try reopening its lane.
-pub(crate) fn resolve_last_crossing(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
+fn reroute_crossed_edge(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> Option<Layout> {
     use Side::*;
-    let (1, 0, crossed, _) = route_crossings_and_overlaps(scene, l) else {
-        return;
+    let (1..=4, 0, crossed, _) = route_crossings_and_overlaps(scene, l) else {
+        return None;
     };
-    let mut best = geometry_score(scene, o, l);
+    let mut best = total_energy(scene, o, l);
     let mut winner = None;
     let mut reflows = 0;
     let threshold = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
@@ -1636,7 +1647,7 @@ pub(crate) fn resolve_last_crossing(scene: &SceneGraph, o: &LayoutOptions, l: &m
                     trial.routes.insert(e.id.clone(), route);
                     if let Ok(labels) = crate::labels::place(scene, o, &trial) {
                         trial.labels = labels;
-                        let mut cost = geometry_score(scene, o, &trial);
+                        let mut cost = total_energy(scene, o, &trial);
                         let mut defects = crate::labels::caption_defects(&trial);
                         let mut candidate = &trial;
                         let mut expanded;
@@ -1649,7 +1660,7 @@ pub(crate) fn resolve_last_crossing(scene: &SceneGraph, o: &LayoutOptions, l: &m
                             expanded = trial.clone();
                             crate::layout::fit_short_captions(scene, o, &mut expanded, true);
                             if let (0, 0, _, _) = route_crossings_and_overlaps(scene, &expanded) {
-                                cost = geometry_score(scene, o, &expanded);
+                                cost = total_energy(scene, o, &expanded);
                                 defects = crate::labels::caption_defects(&expanded);
                                 candidate = &expanded;
                             }
@@ -1668,9 +1679,7 @@ pub(crate) fn resolve_last_crossing(scene: &SceneGraph, o: &LayoutOptions, l: &m
             }
         }
     }
-    if let Some(layout) = winner {
-        *l = layout;
-    }
+    winner
 }
 
 /// Translate whole runs, preserving bend order and the explicit
@@ -1863,10 +1872,10 @@ pub(crate) fn space_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Lay
                 break;
             }
             let mut best = initial;
-            let base = geometry_score(scene, o, l);
+            let base = total_energy(scene, o, l);
             let before = crate::labels::caption_defects(l);
             let mut selected = None;
-            'choice: for (i, horizontal, d) in choices {
+            'choice: for &(i, horizontal, d) in &choices {
                 let at = if horizontal { pts[i].y } else { pts[i].x };
                 let missing = gap - d.abs();
                 // Prefer a local move. If adjacent tracks or a short caption
@@ -1880,7 +1889,20 @@ pub(crate) fn space_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Lay
                     }
                     budget -= 1;
                     let trial = if distance == 0. {
-                        stretch_band(scene, l, !horizontal, at - 0.5 * d, missing)
+                        // The two sides of a crossing can both lack room.
+                        // Open the higher strip first to keep the other cut
+                        // at its original coordinate. Judge both moves together.
+                        if d > 0.
+                            && let Some(&(_, _, other)) =
+                                choices.iter().find(|&&(j, _, v)| j == i && v < 0.)
+                        {
+                            stretch_band(scene, l, !horizontal, at - 0.5 * other, gap - other.abs())
+                                .and_then(|opened| {
+                                    stretch_band(scene, &opened, !horizontal, at - 0.5 * d, missing)
+                                })
+                        } else {
+                            stretch_band(scene, l, !horizontal, at - 0.5 * d, missing)
+                        }
                     } else {
                         shift_runs(
                             scene,
@@ -1906,7 +1928,7 @@ pub(crate) fn space_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Lay
                     let after = crate::labels::caption_defects(&trial);
                     if (0..3).all(|j| after[j] <= before[j])
                         && crate::labels::placements_clear(scene, &trial)
-                        && geometry_score(scene, o, &trial)
+                        && total_energy(scene, o, &trial)
                             <= base + (initial - cost) * o.weights.crossing * 0.2 + 1e-6
                     {
                         selected = Some(trial);
@@ -2456,6 +2478,41 @@ pub fn route_all(
     Ok(())
 }
 
+/// Place a node and all its ports at the new position. Only its incident
+/// connections need rerouting. The caller checks the full drawing again.
+pub(crate) fn shift_endpoint(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    base: &Layout,
+    node: &str,
+    dx: f64,
+    dy: f64,
+) -> Option<Layout> {
+    let mut l = base.clone();
+    l.labels.clear();
+    let r = l.nodes.get_mut(node)?;
+    r.x += dx;
+    r.y += dy;
+    for e in &scene.edges {
+        for (source, ep) in [(true, &e.source), (false, &e.target)] {
+            if ep.node == node {
+                let p = l.ports.get_mut(&port_key(e, source))?;
+                p.point = p.point.offset(dx, dy);
+                p.stub = p.stub.offset(dx, dy);
+                l.routes.remove(&e.id);
+            }
+        }
+    }
+    for e in &scene.edges {
+        if !l.routes.contains_key(&e.id) {
+            let (route, _) =
+                route_single_edge(scene, o, None, &l, e, &CongestionHistory::default()).ok()?;
+            l.routes.insert(e.id.clone(), route);
+        }
+    }
+    Some(l)
+}
+
 /// Opposite exits can compete for a lane with a through connection.
 /// Try three tracks across the common face interval, putting the through
 /// connection between the exits when they leave in opposite directions.
@@ -2803,7 +2860,7 @@ pub(crate) fn improve_attachments(
                     let candidate = match placed {
                         Ok(labels) => {
                             l.labels = labels;
-                            geometry_score(scene, o, l)
+                            total_energy(scene, o, l)
                         }
                         Err(_) => f64::INFINITY,
                     };
@@ -5192,7 +5249,7 @@ mod stage2_routing_tests {
                 .values()
                 .all(|r| coalesced(&r.points).len() <= 4)
         );
-        assert!(geometry_score(&scene, &o, &trial) < geometry_score(&scene, &o, &l));
+        assert!(total_energy(&scene, &o, &trial) < total_energy(&scene, &o, &l));
     }
 
     #[test]
@@ -5222,6 +5279,16 @@ mod stage2_routing_tests {
                 include_str!("../tests/fixtures/quality/a11ce002-dag.diagram"),
                 4,
                 28,
+            ),
+            (
+                include_str!("../tests/fixtures/13579bdf-dag.diagram"),
+                4,
+                24,
+            ),
+            (
+                include_str!("../tests/fixtures/ff61d03c-state.diagram"),
+                1,
+                12,
             ),
         ] {
             let d = crate::compile(source).unwrap();

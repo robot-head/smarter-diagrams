@@ -100,6 +100,16 @@ impl WasmDocument {
         let d = self.inner.snapshot();
         crate::render::svg_with_theme(&d.scene, &d.layout, self.theme.as_deref())
     }
+    /// Read the current drawing's total and weighted components without
+    /// recompiling the document or changing its incremental history.
+    pub fn energy_json(&self) -> Result<String, JsValue> {
+        let work = self
+            .inner
+            .snapshot()
+            .energy(self.inner.options())
+            .map_err(js_error)?;
+        serde_json::to_string(&work.report()).map_err(js_error)
+    }
     pub fn edit(&mut self, revision: u64, operations_json: &str) -> Result<(), JsValue> {
         let ops: Vec<crate::edit::DiagramEditOp> =
             serde_json::from_str(operations_json).map_err(js_error)?;

@@ -267,7 +267,7 @@ fn luminance(c: Rgb) -> f64 {
         if v <= 0.04045 {
             v / 12.92
         } else {
-            ((v + 0.055) / 1.055).powf(2.4)
+            crate::math::pow((v + 0.055) / 1.055, 2.4)
         }
     };
     0.2126 * chan(c.0) + 0.7152 * chan(c.1) + 0.0722 * chan(c.2)

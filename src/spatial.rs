@@ -1,6 +1,6 @@
 //! Independent stratum planes and stable union layouts for branch comparison.
 use crate::collections::{CollectTree, StableSort};
-use crate::trig::sin;
+use crate::math::sin;
 use crate::{Error, layout::*, model::*, views};
 use rstar::{AABB, RTree, RTreeObject};
 use serde::{Deserialize, Serialize};

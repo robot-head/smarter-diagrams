@@ -1,6 +1,6 @@
 //! Accessible, deterministic vector output. User strings are always XML escaped.
 use crate::collections::{CollectTree, StableSort};
-use crate::trig::{cos, sin};
+use crate::math::{cos, sin};
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -321,8 +321,8 @@ fn ellipse_y_range_on_span(e: crate::zones::ZoneEllipse, x0: f64, x1: f64) -> (f
     let (ay, by) = (e.rx * s, e.ry * c);
     let rx_eff = ax.hypot(bx).max(1e-9);
     let ry_eff = ay.hypot(by);
-    let phi_x = bx.atan2(ax);
-    let t_top = (-by).atan2(-ay);
+    let phi_x = crate::math::atan2(bx, ax);
+    let t_top = crate::math::atan2(-by, -ay);
     let x_top = e.cx + ax * cos(t_top) + bx * sin(t_top);
     let x_bot = 2. * e.cx - x_top;
 
@@ -361,7 +361,7 @@ fn zone_title_at(
     let eb = e.bounds();
     let w = crate::labels::text_width(&zone.label) + 16.;
     let h = crate::labels::text_height(&zone.label) + 4.;
-    let t_top = (-e.ry * cos(e.theta)).atan2(-e.rx * sin(e.theta));
+    let t_top = crate::math::atan2(-e.ry * cos(e.theta), -e.rx * sin(e.theta));
     let x_top = e.cx + e.rx * cos(e.theta) * cos(t_top) - e.ry * sin(e.theta) * sin(t_top);
     let x_bot = 2. * e.cx - x_top;
     let members: std::collections::BTreeSet<&str> = scene
@@ -1516,7 +1516,20 @@ pub(crate) fn svg_themed_with_bounds(
         if flow || label.knockout && !label.callout {
             // The mask cuts the label's own edge. The opaque backing must
             // stay inside the clearance reserved against adjacent strokes.
-            let padding = if flow { 4. } else { 2. };
+            // The text box already has eight pixels of horizontal padding.
+            // Leave the stem visible even in a tight slot beside a flow.
+            let (pad_x, pad_y) = if !flow {
+                (2., 2.)
+            } else if label.knockout || label.callout {
+                (4., 4.)
+            } else {
+                let extra = (crate::labels::box_to_point_dist(r, label.anchor) - 6.).clamp(0., 4.);
+                if label.horizontal {
+                    (4., extra)
+                } else {
+                    (extra, 4.)
+                }
+            };
             let inside_container = !flow
                 && scene.nodes.iter().any(|n| {
                     n.container
@@ -1526,10 +1539,10 @@ pub(crate) fn svg_themed_with_bounds(
             let _ = write!(
                 s,
                 "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"5\" fill=\"{}\"/>",
-                r.left() - padding,
-                r.top() - padding,
-                r.w + 2. * padding,
-                r.h + 2. * padding,
+                r.left() - pad_x,
+                r.top() - pad_y,
+                r.w + 2. * pad_x,
+                r.h + 2. * pad_y,
                 if flow {
                     "var(--sd-flow,#356bd9)"
                 } else if inside_container {
@@ -1756,7 +1769,7 @@ pub fn paint(color: &str) -> (String, f64) {
         let v = if v <= 0.0031308 {
             12.92 * v
         } else {
-            1.055 * v.powf(1. / 2.4) - 0.055
+            1.055 * crate::math::pow(v, 1. / 2.4) - 0.055
         };
         (v.clamp(0., 1.) * 255.).round() as u8
     };

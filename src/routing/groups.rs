@@ -64,9 +64,7 @@ fn alternatives(
                 && crate::labels::interior_micro_jog_count(path, threshold) == 0
                 && route_geometry_valid(scene, draft, e, &route, o.margin)
             {
-                let bends = coalesced(path).len().saturating_sub(2);
-                let cost = polyline_length(path) / o.grid * o.weights.length
-                    + bends as f64 * o.weights.bend;
+                let cost = path_energy(e, &coalesced(path), o, draft).total();
                 routes.push(Alternative {
                     cost,
                     ends: [a.clone(), b.clone()],
@@ -131,17 +129,17 @@ pub(crate) fn shorten_pair(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout
         .filter(|(key, _)| !released.iter().any(|ends| ends.contains(key)))
         .collect_tree();
     // Keep both searches independent, including their choice of slots.
+    let fixed_cost = fixed_energy(scene, o, &draft);
     let fixed = draft.ports.clone();
     let first = alternatives(scene, o, l, &mut draft, edge);
     draft.ports = fixed;
     let second = alternatives(scene, o, l, &mut draft, peer);
-    let mut best = geometry_score(scene, o, l);
-    let mut best_path = f64::INFINITY;
+    let mut best = total_energy(scene, o, l);
     for a in first {
         for b in &second {
-            // The inner list is sorted by length and bend cost. Once
-            // an improvement is found, try only simpler pairs.
-            if a.cost + b.cost >= best_path - 1e-6 {
+            // A longer path can still win by clearing a label or a detour.
+            // Stop only when even the lower bound cannot beat the whole drawing.
+            if fixed_cost + a.cost + b.cost >= best - 1e-6 {
                 break;
             }
             a.attach(&mut draft);
@@ -151,15 +149,15 @@ pub(crate) fn shorten_pair(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout
             {
                 continue;
             }
+            draft.labels.clear();
             if let Ok(labels) = crate::labels::place(scene, o, &draft) {
                 draft.labels = labels;
-                let score = geometry_score(scene, o, &draft);
+                let score = total_energy(scene, o, &draft);
                 if score < best - 1e-6
                     && crate::labels::caption_defects(&draft) == [0; 3]
                     && crate::labels::placements_clear(scene, &draft)
                 {
                     best = score;
-                    best_path = a.cost + b.cost;
                     *l = draft.clone();
                 }
             }
@@ -271,8 +269,8 @@ pub(crate) fn space_walls(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout)
                         if crate::labels::caption_defects(&trial)
                             <= crate::labels::caption_defects(l)
                             && crate::labels::placements_clear(scene, &trial)
-                            && geometry_score(scene, o, &trial)
-                                <= geometry_score(scene, o, l) + o.weights.bend
+                            && total_energy(scene, o, &trial)
+                                <= total_energy(scene, o, l) + o.weights.bend
                             && validate_geometry(scene, &trial, o).is_ok()
                         {
                             run = next;

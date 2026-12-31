@@ -40,8 +40,22 @@ document.free();
 | `layout_json(source)` | JSON string containing geometry |
 | `edit_source(source, operations_json)` | New source after a typed operation batch |
 | `WasmDocument` | Stateful source, revision, SVG, edits and undo/redo |
+| `document.energy_json()` | [Layout energy](/language/layout#layout-energy) for the current snapshot, including movement after an edit |
 
 `WasmDocument` also exposes `focus_svg(node, hops)`, `steps_json()`, `step_svg(name, theme_or_base16)`, `svg_themed(theme_or_base16)`, `flows_json()` and `flow_frame_svg(id, step)`. Flow steps are zero-based. JSON payloads use the Rust types' Serde representation. Errors cross the boundary as JavaScript exceptions.
+
+Use `new_with_options` to override individual weights. This example doubles the cost of length. The other weights keep their defaults.
+
+```js
+const options = { weights: { length: 3 } };
+const doc = WasmDocument.new_with_options('client -> api: HTTPS\n', JSON.stringify(options));
+try {
+  const { total, components } = JSON.parse(doc.energy_json());
+  console.log(total, components.wire, components.captions);
+} finally {
+  doc.free();
+}
+```
 
 Use `document.set_theme("solarized-dark")` to keep a display palette across renders, focus, flow playback and new drag previews. It accepts a built-in name or Base16 text. Use `document.set_theme("auto")` to return to the source theme. A palette change leaves the revision and undo history intact. An invalid preset leaves the previous palette in place.
 

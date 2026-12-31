@@ -10,7 +10,11 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod corridors;
+mod energy;
 use corridors::Corridors;
+use energy::leader_cost;
+pub use energy::{LayoutEnergy, energy};
+pub(crate) use energy::{fixed_energy, path_energy, total_energy};
 pub const GRID: f64 = 16.;
 pub(crate) fn is_class_shape(shape: &str) -> bool {
     matches!(shape, "class" | "uml_class")
@@ -2777,198 +2781,7 @@ fn score_candidate_preview(
         })
         .count();
 
-    geometry_score(scene, o, layout) + 1600. * port_axis_mismatches as f64 + axis_tiebreak
-}
-
-fn leader_cost(o: &LayoutOptions, label: &crate::labels::LabelPlacement) -> f64 {
-    if label.callout {
-        let gap = crate::labels::box_to_point_dist(label.bounds, label.anchor);
-        (7. + gap / o.margin.max(1.)) * o.weights.pill
-    } else {
-        0.
-    }
-}
-
-/// Compare routed candidates in the same units as the router. A port stub
-/// can subdivide a straight run at an intersection or in the middle of a
-/// usable caption slot. Evaluate each complete run once.
-pub(crate) fn geometry_score(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout) -> f64 {
-    let route_list: Vec<_> = scene
-        .edges
-        .iter()
-        .filter_map(|e| {
-            layout
-                .routes
-                .get(&e.id)
-                .map(|r| (e, crate::routing::coalesced(&r.points)))
-        })
-        .collect();
-    let mut routing_cost = 0.;
-    for (i, (edge, run)) in route_list.iter().enumerate() {
-        let Some(first) = run.first() else {
-            return f64::INFINITY;
-        };
-        let length: f64 = run.windows(2).map(|p| p[0].distance(p[1])).sum();
-        let turns = run.len().saturating_sub(2);
-        routing_cost += length / o.grid * o.weights.length + turns as f64 * o.weights.bend;
-        if edge.source.node != edge.target.node {
-            let direct = first
-                .manhattan_distance(*run.last().unwrap())
-                .max(2. * o.stub);
-            routing_cost += (length / direct - 1.6).max(0.) * o.weights.bend * 4.;
-        }
-        for p in run.windows(4) {
-            if p[1].distance(p[2]) < (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6 {
-                routing_cost += o.weights.bend * 4.;
-            }
-        }
-        for (other_edge, other) in &route_list[i + 1..] {
-            // Judge coincident turns after lane separation. During routing,
-            // free bends can still move apart without introducing a jog.
-            if crate::routing::touching_elbows(run, other) {
-                return f64::INFINITY;
-            }
-            for p in run.windows(2) {
-                for q in other.windows(2) {
-                    if crate::routing::proper_crossing(p[0], p[1], q[0], q[1]) {
-                        routing_cost += o.weights.crossing;
-                        // A crossing right at the arrowhead leaves very
-                        // little shaft on which to draw the break.
-                        let pt = if (p[0].y - p[1].y).abs() < 1e-6 {
-                            Point::new(q[0].x, p[0].y)
-                        } else {
-                            Point::new(p[0].x, q[0].y)
-                        };
-                        if [run, other]
-                            .iter()
-                            .any(|r| r.last().unwrap().manhattan_distance(pt) < o.stub - 1e-6)
-                        {
-                            routing_cost += o.weights.crossing * 0.5;
-                        }
-                    }
-                    if crate::routing::unwanted_overlap(
-                        scene,
-                        layout,
-                        &edge.id,
-                        &other_edge.id,
-                        p,
-                        q,
-                    ) > 1e-6
-                    {
-                        // A shared shaft obscures which transition goes where.
-                        routing_cost += o.weights.crossing.max(2000.) * 50.;
-                    }
-                }
-            }
-        }
-    }
-    // Geometry-only topology previews use a cheap caption estimate. For
-    // finalists, score actual placements, including leader length outside
-    // the text box. A wide caption directly beside a line is still local.
-    let mut placed_labels: Vec<Rect> = Vec::with_capacity(layout.labels.len());
-    for label in &layout.labels {
-        let r = label.bounds;
-        placed_labels.push(r.inflate(4.));
-        if crate::labels::interrupted(layout, label) {
-            routing_cost += 8. * o.weights.pill;
-        }
-        if label.callout {
-            routing_cost += leader_cost(o, label);
-        } else if label.knockout {
-            routing_cost += o.weights.pill;
-        } else if crate::labels::detached(layout, label) {
-            routing_cost += 2. * o.weights.pill;
-        }
-    }
-    let mut estimated_callouts = 0usize;
-    for (e, points) in route_list.iter().filter(|_| layout.labels.is_empty()) {
-        let text = crate::labels::connection_text(scene, e);
-        if text.trim().is_empty() {
-            continue;
-        }
-        let tw = crate::labels::text_width(&text) + 16.;
-        let th = crate::labels::text_height(&text) + 4.;
-        let mut found = None;
-        for seg in points.windows(2) {
-            let len = seg[0].distance(seg[1]);
-            let mid = Point::new((seg[0].x + seg[1].x) * 0.5, (seg[0].y + seg[1].y) * 0.5);
-            let horiz = (seg[0].y - seg[1].y).abs() < 1e-6;
-            let req = if horiz { tw } else { th };
-            if len < req.min(24.) {
-                continue;
-            }
-            let offsets = if horiz {
-                [
-                    Point::new(mid.x, mid.y - th * 0.5 - 4.),
-                    Point::new(mid.x, mid.y + th * 0.5 + 4.),
-                ]
-            } else {
-                [
-                    Point::new(mid.x + tw * 0.5 + 6., mid.y),
-                    Point::new(mid.x - tw * 0.5 - 6., mid.y),
-                ]
-            };
-            for c in offsets {
-                let cand = Rect::new(c.x, c.y, tw, th);
-                let hits_node = layout
-                    .nodes
-                    .values()
-                    .any(|nr| nr.inflate(2.).intersects(cand));
-                let hits_lbl = placed_labels.iter().any(|lr| lr.intersects(cand));
-                if !hits_node
-                    && !hits_lbl
-                    && !route_list
-                        .iter()
-                        .any(|(_, run)| run.windows(2).any(|line| cand.blocks(line[0], line[1])))
-                {
-                    found = Some(cand);
-                    break;
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-        }
-        if let Some(b) = found {
-            placed_labels.push(b);
-        } else {
-            estimated_callouts += 1;
-        }
-    }
-
-    let mut bounds: Option<Rect> = None;
-    for nd in &scene.nodes {
-        if let Some(&r) = layout.nodes.get(&nd.id) {
-            let r = with_top_extra(nd, r);
-            bounds = Some(bounds.map_or(r, |b| b.union(r)));
-        }
-    }
-    for p in layout.ports.values() {
-        let pr = Rect::new(p.stub.x, p.stub.y, 1., 1.);
-        bounds = Some(bounds.map_or(pr, |b| b.union(pr)));
-    }
-    for rt in layout.routes.values() {
-        for pt in &rt.points {
-            let pr = Rect::new(pt.x, pt.y, 1., 1.);
-            bounds = Some(bounds.map_or(pr, |b| b.union(pr)));
-        }
-    }
-    for lb in &placed_labels {
-        bounds = Some(bounds.map_or(*lb, |b| b.union(*lb)));
-    }
-    let (bw, bh) = bounds.map_or((1., 1.), |b| ((b.w + 48.).max(1.), (b.h + 48.).max(1.)));
-    // Fit to a nominal 30 lines of text at the requested aspect ratio.
-    // A continuous penalty keeps subpixel changes from outweighing several
-    // crossings at an arbitrary zoom threshold.
-    let vh = 30. * 15.;
-    let vw = vh * o.target_aspect_ratio;
-    let scale = (vw / bw).min(vh / bh).min(1.);
-    let shortfall = (1. / scale - 1.).max(0.);
-    let fit = 180. * shortfall
-        + 80. * (10.5 - 15. * scale).max(0.).powi(2)
-        + 1100. * (9. - 15. * scale).max(0.).powi(2);
-    let aspect = ((bw / bh) / o.target_aspect_ratio).ln().abs();
-    routing_cost + fit + 120. * aspect.powi(2) + 4. * o.weights.pill * estimated_callouts as f64
+    total_energy(scene, o, layout) + 1600. * port_axis_mismatches as f64 + axis_tiebreak
 }
 
 pub fn layout(
@@ -3698,6 +3511,8 @@ fn layout_pass(
             && (5..=24).contains(&n)
             && (n..=3 * n).contains(&scene.edges.len())
     });
+    let mut second_plan = None;
+    let mut other_states = 0;
     let (mut out, mut coordinated_fan, mut coordinated_loops) = if let Some(result) = structured {
         result
     } else if fresh {
@@ -3733,6 +3548,7 @@ fn layout_pass(
         } else {
             let mut best: Option<(f64, (Layout, bool, bool))> = None;
             let mut first_err = None;
+            let mut explored = 0;
             for plan in plans {
                 let trial = solve_candidate_layout(&CandidateInput {
                     plan: Some(plan),
@@ -3744,9 +3560,19 @@ fn layout_pass(
                 });
                 match trial {
                     Ok(result) => {
+                        // Plans can share a topology search. Retain its high
+                        // water mark even if a cheaper plan wins the preview.
+                        explored = explored.max(result.0.shape_search_states);
                         let score = score_candidate_preview(scene, o, plan, &result.0);
-                        if best.as_ref().is_none_or(|(prev, _)| score < *prev - 1e-6) {
-                            best = Some((score, result));
+                        // A preview only estimates caption space. Preserve the
+                        // first plan under a sub-grid difference.
+                        if best
+                            .as_ref()
+                            .is_none_or(|(prev, _)| score < *prev - o.weights.length.max(1e-6))
+                        {
+                            second_plan = best.replace((score, result));
+                        } else if second_plan.as_ref().is_none_or(|(prev, _)| score < *prev) {
+                            second_plan = Some((score, result));
                         }
                     }
                     Err(e) => {
@@ -3754,9 +3580,14 @@ fn layout_pass(
                     }
                 }
             }
-            best.map(|(_, result)| result).ok_or_else(|| {
+            let (score, mut result) = best.ok_or_else(|| {
                 first_err.unwrap_or_else(|| Error::Layout("no feasible candidate layout".into()))
-            })?
+            })?;
+            // A single label can reverse the order of two close previews.
+            second_plan = second_plan.filter(|(cost, _)| *cost <= score + o.weights.pill);
+            other_states = explored - result.0.shape_search_states;
+            result.0.shape_search_states = explored;
+            result
         }
     } else {
         solve_candidate_layout(&input)?
@@ -3767,7 +3598,7 @@ fn layout_pass(
             return f64::INFINITY;
         };
         layout.labels = labels;
-        let cost = geometry_score(scene, o, layout);
+        let cost = total_energy(scene, o, layout);
         // Opening a crowded lane can remove both the obstruction and
         // the leader it forced. Credit both when deciding whether the
         // trial is close enough to warrant reflow.
@@ -3787,7 +3618,7 @@ fn layout_pass(
         }
         if fresh && recoverable > 0. && cost - recoverable < incumbent {
             fit_short_captions(scene, o, layout, true);
-            geometry_score(scene, o, layout)
+            total_energy(scene, o, layout)
         } else {
             cost
         }
@@ -3795,7 +3626,7 @@ fn layout_pass(
     let align = |drawing: &mut Layout, cost| {
         if let Some(mut trial) = crate::routing::separate_facing_turns(scene, o, drawing)
             && validate_geometry(scene, &trial, o).is_ok()
-            && score(&mut trial, cost, 0) < geometry_score(scene, o, drawing) - 1e-6
+            && score(&mut trial, cost, 0) < total_energy(scene, o, drawing) - 1e-6
             && trial.labels.iter().filter(|lb| lb.callout).count()
                 <= drawing.labels.iter().filter(|lb| lb.callout).count()
             && crate::labels::placements_clear(scene, &trial)
@@ -3830,12 +3661,16 @@ fn layout_pass(
             }
         }
         let mut best = score(&mut out, f64::INFINITY, 0);
+        let mut alternate = second_plan.map(|(_, (mut trial, fan, loops))| {
+            let cost = score(&mut trial, best, 0);
+            (cost, trial, fan, loops)
+        });
         let frame = crate::render::bounds(scene, &out);
         // Even a crossing-free candidate can collapse into a strip with
         // unreadable captions when fit to the requested viewport.
         let width = frame.w / o.target_aspect_ratio;
         let strip = width.max(frame.h) > 450. && width.max(frame.h) > 1.6 * width.min(frame.h);
-        if crossings > 0
+        let needs_search = crossings > 0
             || overlaps > 0
             || bends > 2 * scene.edges.len()
             || strip
@@ -3843,8 +3678,8 @@ fn layout_pass(
             || !best.is_finite()
             || out.labels.iter().any(|l| {
                 l.callout || crate::labels::interrupted(&out, l) || crate::labels::detached(&out, l)
-            })
-        {
+            });
+        if needs_search {
             use crate::presentation::SearchRound::{Shuffle, Walk};
             // Keep the original share for each descent. Reserve provably
             // dominated swaps for a separate round on the finished layout.
@@ -3861,8 +3696,11 @@ fn layout_pass(
                     break;
                 }
                 let prior_states = out.shape_search_states;
-                let (alternatives, pruned) =
-                    g.compact(o.shape_budget.saturating_sub(prior_states + saved), round);
+                let (alternatives, pruned) = g.compact(
+                    o.shape_budget.saturating_sub(prior_states + saved),
+                    round,
+                    if round == Walk { other_states } else { 0 },
+                );
                 saved += pruned;
                 let examined = alternatives.first().map_or(0, |a| a.search_states);
                 for (index, seed) in alternatives.into_iter().enumerate() {
@@ -3882,9 +3720,22 @@ fn layout_pass(
                     }
                     if let Some((mut trial, fan, loops)) = project(seed) {
                         let cost = score(&mut trial, best, 0);
-                        if cost < best - 1e-6 {
-                            (out, coordinated_fan, coordinated_loops) = (trial, fan, loops);
-                            best = cost;
+                        // Keep one close alternative. A different port can
+                        // remove a dogleg during attachment refinement.
+                        let candidate = (cost, trial, fan, loops);
+                        let runner_up = if cost < best - 1e-6 {
+                            let old = (best, out, coordinated_fan, coordinated_loops);
+                            (best, out, coordinated_fan, coordinated_loops) = candidate;
+                            old
+                        } else {
+                            candidate
+                        };
+                        if runner_up.0.is_finite()
+                            && runner_up.0 <= best + 2. * o.weights.bend
+                            && runner_up.1.nodes != out.nodes
+                            && alternate.as_ref().is_none_or(|p| runner_up.0 < p.0 - 1e-6)
+                        {
+                            alternate = Some(runner_up);
                         }
                     }
                 }
@@ -3899,8 +3750,27 @@ fn layout_pass(
         // A free port move can already remove the last crossing. Compare
         // fully attached drawings before changing a successful order.
         if best.is_finite() {
+            let initial = best;
             finish(&mut out, best);
-            best = geometry_score(scene, o, &out);
+            best = total_energy(scene, o, &out);
+            if let Some((cost, mut trial, fan, loops)) = alternate
+                && cost <= initial + 2. * o.weights.bend
+            {
+                finish(&mut trial, cost);
+                let energy = total_energy(scene, o, &trial);
+                if energy < best - 1e-6
+                    && defects(&trial)
+                        .into_iter()
+                        .zip(defects(&out))
+                        .all(|(a, b)| a <= b)
+                    && crate::labels::placements_clear(scene, &trial)
+                    && validate_geometry(scene, &trial, o).is_ok()
+                {
+                    trial.shape_search_states = out.shape_search_states;
+                    (out, coordinated_fan, coordinated_loops) = (trial, fan, loops);
+                    best = energy;
+                }
+            }
         }
         let mut current = defects(&out);
         let turns = |l: &Layout| {
@@ -3914,27 +3784,53 @@ fn layout_pass(
         // states on simpler alternatives while the average connector
         // still turns at least once.
         let settled = |drawing: &Layout| turns(drawing) < scene.edges.len();
-        for round in [SearchRound::Refine, SearchRound::Restart] {
-            if best.is_finite() && current == [0; 6] && settled(&out) {
-                break;
+        let mut tried_repair = false;
+        for round in [SearchRound::Refine, SearchRound::Restart, SearchRound::Walk] {
+            // Where attachment alone left an expensive drawing, try
+            // the unused walk only after the ordinary refinement.
+            if round == SearchRound::Walk {
+                if needs_search
+                    || best < o.weights.bend * scene.edges.len() as f64
+                    || 2 * turns(&out) < scene.edges.len()
+                {
+                    break;
+                }
+            } else if best.is_finite() && current == [0; 6] && settled(&out) {
+                continue;
             }
             let prior = out.shape_search_states;
-            let (extra, _) = g.compact(o.shape_budget.saturating_sub(prior), round);
+            let (extra, _) = g.compact(o.shape_budget.saturating_sub(prior), round, 0);
             let examined = extra.first().map_or(0, |a| a.search_states);
             for seed in extra {
                 let Some((mut trial, fan, loops)) = project(seed) else {
                     continue;
                 };
                 let cost = score(&mut trial, best, current[0]);
-                if cost >= best - 1e-6 {
-                    continue;
+                let close = cost >= best - 1e-6;
+                if close {
+                    // A candidate with one residual crossing can still win
+                    // after attachment repair. Allow for a dogleg and
+                    // a crossing with half the desired clearance.
+                    if tried_repair
+                        || current[0] == 0
+                        || !cost.is_finite()
+                        || cost > best + 2. * o.weights.bend + 0.25 * o.weights.crossing
+                        || defects(&trial)[0] > 1
+                    {
+                        continue;
+                    }
+                    tried_repair = true;
                 }
                 finish(&mut trial, cost);
-                let cost = geometry_score(scene, o, &trial);
+                if close {
+                    crate::routing::space_crossings(scene, o, &mut trial);
+                    crate::routing::reduce_crossings(scene, o, &mut trial);
+                }
+                let cost = total_energy(scene, o, &trial);
                 let after = defects(&trial);
-                // The last round is for resolving visible problems. A
+                // Extra rounds are for resolving visible problems. A
                 // narrower frame alone need not justify extra corners.
-                if round == SearchRound::Restart
+                if round != SearchRound::Refine
                     && after == current
                     && best.is_finite()
                     && turns(&trial) >= turns(&out)
@@ -3953,6 +3849,44 @@ fn layout_pass(
                 }
             }
             out.shape_search_states = prior + examined;
+        }
+        if current[5] > 0 {
+            // Both port faces can be full. Try either endpoint of the
+            // first short dogleg, starting each move on the same drawing.
+            for e in &scene.edges {
+                let p = crate::routing::coalesced(&out.routes[&e.id].points);
+                if e.source.node == e.target.node
+                    || p.len() != 4
+                    || p[1].distance(p[2]) >= (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6
+                {
+                    continue;
+                }
+                let mut replacement = None;
+                let dx = p[2].x - p[1].x;
+                let dy = p[2].y - p[1].y;
+                for (id, x, y) in [(&e.source.node, dx, dy), (&e.target.node, -dx, -dy)] {
+                    let Some(mut trial) = crate::routing::shift_endpoint(scene, o, &out, id, x, y)
+                    else {
+                        continue;
+                    };
+                    if validate_geometry(scene, &trial, o).is_err() {
+                        continue;
+                    }
+                    let cost = score(&mut trial, best, 0);
+                    if cost < best - 1e-6 && crate::labels::placements_clear(scene, &trial) {
+                        let after = defects(&trial);
+                        if after[5] < current[5] && after.iter().zip(current).all(|(&a, b)| a <= b)
+                        {
+                            replacement = Some(trial);
+                            best = cost;
+                        }
+                    }
+                }
+                if let Some(trial) = replacement {
+                    out = trial;
+                }
+                break;
+            }
         }
     }
     let mut edge_annotations = false;
@@ -4005,11 +3939,11 @@ fn layout_pass(
     let grouped = adjust && fresh && !has_hard_geometry && scene.nodes.iter().any(|n| n.container);
     if grouped && n <= 64 {
         let mut trial = out.clone();
-        let cost = geometry_score(scene, o, &out);
+        let cost = total_energy(scene, o, &out);
         crate::routing::improve_attachments(scene, o, &mut trial, Some(cost));
         fit_short_captions(scene, o, &mut trial, false);
         if crate::labels::caption_defects(&trial) <= crate::labels::caption_defects(&out)
-            && geometry_score(scene, o, &trial) < cost - 1e-6
+            && total_energy(scene, o, &trial) < cost - 1e-6
             && crate::labels::placements_clear(scene, &trial)
             && validate_geometry(scene, &trial, o).is_ok()
         {
@@ -4025,7 +3959,7 @@ fn layout_pass(
         crate::routing::space_crossings(scene, o, &mut out);
     }
     if compact.is_some() || (grouped && n <= 64) {
-        crate::routing::resolve_last_crossing(scene, o, &mut out);
+        crate::routing::reduce_crossings(scene, o, &mut out);
     }
     if grouped && n <= 128 {
         if n <= 64 {
@@ -4051,7 +3985,7 @@ fn layout_pass(
                 if after == current || after.iter().zip(current).any(|(&a, b)| a > b) {
                     continue;
                 }
-                let cost = geometry_score(scene, o, &out);
+                let cost = total_energy(scene, o, &out);
                 // Give a clear drawing a little more room. The viewport
                 // penalty rises sharply at small text sizes and can
                 // otherwise prefer a label beside the wrong arrow.
@@ -4060,17 +3994,32 @@ fn layout_pass(
                 } else {
                     0.
                 };
-                if geometry_score(scene, o, &trial) < cost + allowance {
+                if total_energy(scene, o, &trial) < cost + allowance {
                     current = after;
                     out = trial;
                 }
             }
         }
     }
-    populate_zones(scene, &mut out, o.grid);
     if let Some(prior) = previous {
         out.stability = stability(scene, prior, &out);
     }
+    // Keep authored geometry and the cache's clean components fixed.
+    // Stacked planes reserve corridors for links that do not exist yet.
+    if o.explore_candidates
+        && o.shape_budget != 0
+        && o.polish_steps != 0
+        && (2..=64).contains(&n)
+        && (1..=128).contains(&scene.edges.len())
+        && !has_hard_geometry
+        && !edge_annotations
+        && plane_sizes.is_none()
+        && out.reused_routes == 0
+        && previous.is_none_or(|_| out.stability.squared_drift > 1e-6)
+    {
+        energy::relax(scene, o, previous, &mut out);
+    }
+    populate_zones(scene, &mut out, o.grid);
     out.cache_key = cache_key;
     out.cache_config = cache_config;
     out.entity_keys = entity_keys;
@@ -4128,7 +4077,7 @@ pub(crate) fn fit_short_captions(
                 && after < before
                 && crate::labels::placements_clear(scene, trial)
                 && (fit(trial) <= 1.08 * fit(out)
-                    || geometry_score(scene, o, trial) < geometry_score(scene, o, out) - 1e-6)
+                    || total_energy(scene, o, trial) < total_energy(scene, o, out) - 1e-6)
         };
         // A guard on one of two opposing transitions can be crowded
         // by a third wire. Try the other outside band without moving
@@ -5823,7 +5772,7 @@ fn assign_ports<'a>(
                     let dy = pt.y - face_mid.y;
                     let fwd = dx * nx + dy * ny;
                     let cw = dx * tx + dy * ty;
-                    cw.atan2(fwd)
+                    crate::math::atan2(cw, fwd)
                 })
             };
             ps.stable_sort_by(|a, b| {
@@ -6714,7 +6663,7 @@ pub fn stability(scene: &SceneGraph, prior: &Layout, current: &Layout) -> Stabil
     for (a, b) in triangulated_edges(&points) {
         let old = pairs[a].0.center().distance(pairs[b].0.center());
         let new = pairs[a].1.center().distance(pairs[b].1.center());
-        distortion += (new / old.max(1.) - 1.).powi(2);
+        distortion += ((new - old) / old.max(1.)).powi(2);
     }
     StabilityMetrics {
         translation: delta,

@@ -1,21 +1,7 @@
+mod common;
+use common::crossings;
 use layout::{LayoutOptions, Point};
-use smarter_diagrams::{Document, compile, edit, layout, render, routing};
-
-fn crossings(diagram: &smarter_diagrams::Diagram) -> usize {
-    let routes: Vec<_> = diagram.layout.routes.values().collect();
-    let mut crossings = 0;
-    for (i, a) in routes.iter().enumerate() {
-        for b in &routes[i + 1..] {
-            for p in a.points.windows(2) {
-                for q in b.points.windows(2) {
-                    crossings += usize::from(routing::proper_crossing(p[0], p[1], q[0], q[1]));
-                    assert!(routing::collinear_overlap(p[0], p[1], q[0], q[1]) < 1e-6);
-                }
-            }
-        }
-    }
-    crossings
-}
+use smarter_diagrams::{Document, compile, edit, layout, render};
 
 #[test]
 fn shared_tasks_stay_between_their_two_dispatchers() {

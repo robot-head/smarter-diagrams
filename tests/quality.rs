@@ -1,7 +1,9 @@
+mod common;
+use common::crossings;
 use smarter_diagrams::{
     Diagram, Document, compile, edit,
     layout::{self, LayoutOptions, Point, Rect},
-    render, routing,
+    render,
 };
 const RECORDS: &str = include_str!("fixtures/quality/09-many-record-slots.diagram");
 const DUPLEX: &str = include_str!("fixtures/quality/10-many-named-ports.diagram");
@@ -74,26 +76,6 @@ fn port_captions_preserve_unquoted_words_and_numbers() {
                 .any(|l| l.feature == format!("broker#{id}") && l.text == text)
         );
     }
-}
-fn crossings(d: &Diagram) -> usize {
-    let routes: Vec<_> = d.layout.routes.values().collect();
-    let mut count = 0;
-    for (i, a) in routes.iter().enumerate() {
-        for b in &routes[i + 1..] {
-            for p in a.points.windows(2) {
-                for q in b.points.windows(2) {
-                    count += usize::from(routing::proper_crossing(p[0], p[1], q[0], q[1]));
-                    assert!(
-                        routing::collinear_overlap(p[0], p[1], q[0], q[1]) < 1e-6,
-                        "coincident {} / {}",
-                        a.edge,
-                        b.edge
-                    );
-                }
-            }
-        }
-    }
-    count
 }
 #[test]
 fn caption_search_never_returns_a_partial_assignment() {

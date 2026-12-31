@@ -104,6 +104,49 @@ fn cli_formats_check_lint_view_step_and_theme_work_end_to_end() {
 }
 
 #[test]
+fn energy_reports_the_selected_drawing_and_preserves_the_json_format() {
+    let source = "a -> b: first\nb -> c: second\nview pair { include a -> b }\nstep intro { include a -> b }\n";
+    let full = smarter_diagrams::compile(source).unwrap();
+    let o = smarter_diagrams::LayoutOptions::default();
+    for selector in [&[][..], &["--view", "pair"], &["--step", "intro"]] {
+        let format = |name| {
+            let args = [&["-", "--format", name][..], selector].concat();
+            let output = run_cli(&args, Some(source));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let geometry = format("json");
+        assert!(geometry.get("total").is_none());
+        let expected = if selector.is_empty() {
+            full.clone()
+        } else if selector[0] == "--step" {
+            smarter_diagrams::views::step_diagram(&full, "intro", &o).unwrap()
+        } else {
+            smarter_diagrams::compile("a -> b: first\n").unwrap()
+        };
+        assert_eq!(
+            geometry["routes"].as_object().unwrap().len(),
+            expected.scene.edges.len()
+        );
+        let report = format("energy");
+        let terms = expected.energy(&o).unwrap();
+        let sum = report["components"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|n| n.as_f64().unwrap())
+            .sum::<f64>();
+        assert!((report["total"].as_f64().unwrap() - terms.total()).abs() < 1e-6);
+        assert!((sum - terms.total()).abs() < 1e-6);
+        assert_eq!(report["components"]["movement"], 0.);
+    }
+}
+
+#[test]
 fn cli_edit_subcommand_and_output_flag_preserve_valid_diagram() {
     let source = "a: Client\nb: Server\na -> b\n";
     let ops = serde_json::to_string(&[smarter_diagrams::edit::DiagramEditOp::PinNode {
