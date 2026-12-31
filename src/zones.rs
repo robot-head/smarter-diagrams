@@ -3,7 +3,7 @@
 //! Membership never implies ownership: members across containers share one
 //! contiguous elliptical blob rather than snaking rectangularly or carving cutouts.
 use crate::collections::CollectTree;
-use crate::math::{cos, sin};
+use crate::math::{cos, exp, sin};
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -321,24 +321,24 @@ fn eval_candidate(
     let mut b = 20.0_f64.ln();
     let mut x1 = b - phi * (b - a);
     let mut x2 = a + phi * (b - a);
-    let mut f1 = eval_s(x1.exp()).0;
-    let mut f2 = eval_s(x2.exp()).0;
+    let mut f1 = eval_s(exp(x1)).0;
+    let mut f2 = eval_s(exp(x2)).0;
     for _ in 0..45 {
         if f1 < f2 {
             b = x2;
             x2 = x1;
             f2 = f1;
             x1 = b - phi * (b - a);
-            f1 = eval_s(x1.exp()).0;
+            f1 = eval_s(exp(x1)).0;
         } else {
             a = x1;
             x1 = x2;
             f1 = f2;
             x2 = a + phi * (b - a);
-            f2 = eval_s(x2.exp()).0;
+            f2 = eval_s(exp(x2)).0;
         }
     }
-    let (cost, rx, ry) = eval_s(((a + b) / 2.).exp());
+    let (cost, rx, ry) = eval_s(exp((a + b) / 2.));
     FitCandidate {
         cost,
         ellipse: ZoneEllipse {

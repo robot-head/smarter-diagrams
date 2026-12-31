@@ -1,4 +1,4 @@
-//! Math shared by drawing, zone contours and theme conversion.
+//! Math shared by layout, rendering, themes and simulation.
 //!
 //! Use the host Math functions in browser builds to keep libm's tables
 //! and range reduction out of the download. Native builds use the standard
@@ -18,6 +18,12 @@ extern "C" {
     pub(crate) fn atan2(y: f64, x: f64) -> f64;
     #[wasm_bindgen(js_namespace = Math)]
     pub(crate) fn pow(base: f64, exponent: f64) -> f64;
+    #[wasm_bindgen(js_namespace = Math)]
+    pub(crate) fn acos(x: f64) -> f64;
+    #[wasm_bindgen(js_namespace = Math)]
+    pub(crate) fn exp(x: f64) -> f64;
+    #[wasm_bindgen(js_namespace = Math)]
+    pub(crate) fn log1p(x: f64) -> f64;
 }
 
 #[cfg(not(all(target_arch = "wasm32", feature = "wasm")))]
@@ -42,4 +48,22 @@ pub(crate) fn atan2(y: f64, x: f64) -> f64 {
 #[inline]
 pub(crate) fn pow(base: f64, exponent: f64) -> f64 {
     base.powf(exponent)
+}
+
+#[cfg(not(all(target_arch = "wasm32", feature = "wasm")))]
+#[inline]
+pub(crate) fn acos(x: f64) -> f64 {
+    x.acos()
+}
+
+#[cfg(not(all(target_arch = "wasm32", feature = "wasm")))]
+#[inline]
+pub(crate) fn exp(x: f64) -> f64 {
+    x.exp()
+}
+
+#[cfg(not(all(target_arch = "wasm32", feature = "wasm")))]
+#[inline]
+pub(crate) fn log1p(x: f64) -> f64 {
+    x.ln_1p()
 }

@@ -1670,8 +1670,8 @@ impl Dual {
 /// Stable softplus and its derivative, sharing one exponential.
 pub(crate) fn softplus(x: f64, beta: f64) -> (f64, f64) {
     let z = beta * x;
-    let t = (-z.abs()).exp();
-    let value = (z.max(0.) + t.ln_1p()) / beta;
+    let t = crate::math::exp(-z.abs());
+    let value = (z.max(0.) + crate::math::log1p(t)) / beta;
     (value, if z >= 0. { 1. / (1. + t) } else { t / (1. + t) })
 }
 

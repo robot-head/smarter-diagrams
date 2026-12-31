@@ -134,7 +134,7 @@ impl Simulation {
                                 Error::Layout("lognormal requires mu and nonnegative sigma".into())
                             })?;
                         // Unit mean work divided by E[service time].
-                        t.service_rate = (-mu - sigma * sigma / 2.).exp();
+                        t.service_rate = crate::math::exp(-mu - sigma * sigma / 2.);
                         if t.service_rate == 0. {
                             return Err(Error::Layout("lognormal mean out of range".into()));
                         }
@@ -332,7 +332,7 @@ impl Simulation {
                 state.queued / capacity
             };
             let probability = if wait > t.timeout {
-                1. - (-wait / t.timeout).exp()
+                1. - crate::math::exp(-wait / t.timeout)
             } else {
                 0.
             };

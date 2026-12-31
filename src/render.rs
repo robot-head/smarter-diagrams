@@ -1,6 +1,6 @@
 //! Accessible, deterministic vector output. User strings are always XML escaped.
 use crate::collections::{CollectTree, StableSort};
-use crate::math::{cos, sin};
+use crate::math::{acos, cos, sin};
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -337,7 +337,7 @@ fn ellipse_y_range_on_span(e: crate::zones::ZoneEllipse, x0: f64, x1: f64) -> (f
     // The two extrema and intersections with the two vertical
     // sides are the only possible bounds on this interval.
     for x in [lo, hi] {
-        let delta = ((x - e.cx) / rx_eff).clamp(-1., 1.).acos();
+        let delta = acos(((x - e.cx) / rx_eff).clamp(-1., 1.));
         for t in [phi_x + delta, phi_x - delta] {
             let y = e.cy + ay * cos(t) + by * sin(t);
             min_y = min_y.min(y);
