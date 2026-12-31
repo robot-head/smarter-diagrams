@@ -1,12 +1,24 @@
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
+const {samples, key} = require('../site/.vitepress/diagram-samples.cjs');
 const { spawnSync } = require('node:child_process');
 const browserOptions = require('./browser-options.cjs');
 const checkSvg = require('./check-rendered-svg.cjs');
 const base = new URL(process.env.DOCS_TEST_URL || 'http://127.0.0.1:4173/smarter-diagrams/');
 if (!base.pathname.endsWith('/')) base.pathname += '/';
 const url = path => new URL(path, base).href;
+
+// Check the identity and order of the choices on each page. A fixed total
+// misses a dropped example when another page adds one in the same change.
+function expectedExamples(topic) {
+  const file = path.join(__dirname, '../site', topic === 'gallery' ? 'examples.md' : `language/${topic}.md`);
+  const source = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  const blocks = /^(`{3,})(diagram[^\n]*)\n([\s\S]*?)^\1[ \t]*$|^<<<[ \t]+(\S+\.diagram)[ \t]*$/gm;
+  return Array.from(source.matchAll(blocks), ([, , info, code, imported]) =>
+    samples(imported ? fs.readFileSync(path.resolve(path.dirname(file), imported), 'utf8') : code, info));
+}
 
 (async () => {
   const browser = await chromium.launch(browserOptions(base.href));
@@ -165,20 +177,29 @@ const url = path => new URL(path, base).href;
   console.log(`Documentation: ${seen.size} pages and ${assets.size} static asset links passed.`);
 
   let diagrams = 0;
+  const manifest = await (await page.request.get(url('generated/language/manifest.json'))).json();
   for (const topic of ['basics', 'ports', 'layout', 'overlays', 'reference', 'gallery']) {
     await page.goto(url(topic==='gallery'?'examples.html':`language/${topic}.html`));
     const codeBlocks=await page.locator('.vp-doc div.language-diagram').count();
     const groups=page.locator('.diagram-examples');
     const diagnosticCount=await page.locator('.diagram-diagnostic').count();
-    assert(codeBlocks>0 && await groups.count()+diagnosticCount>=codeBlocks,`missing examples: ${topic}`);
+    const expected = expectedExamples(topic);
+    const rendered = expected.filter(group => !group[0].expectError);
+    assert(codeBlocks>0, `missing source: ${topic}`);
+    assert.equal(diagnosticCount, expected.length - rendered.length, topic);
+    assert.equal(await groups.count(), rendered.length, `missing examples: ${topic}`);
     for(let i=0;i<await groups.count();i++){
       const group=groups.nth(i),tabs=group.getByRole('tab'),choices=Math.max(1,await tabs.count());
+      assert.equal(choices, rendered[i].length, `${topic} example ${i+1}`);
       let comparisonFrame;
       for(let choice=0;choice<choices;choice++){
         if(await tabs.count())await tabs.nth(choice).click();
         const image=group.locator('figure img');await image.evaluate(image=>image.loading='eager');
         await image.evaluate(image=>image.decode());
         const source=await image.getAttribute('src');
+        const sample=rendered[i][choice], entry=manifest[key(sample)];
+        assert(entry && [entry.file, entry.darkFile].includes(path.basename(source)),
+          `${topic} example ${i+1} shows the wrong diagram for ${sample.label}`);
         const markup=await(await page.request.get(new URL(source,base).href)).text();
         assert.deepEqual(await page.evaluate(checkSvg,markup),[],source);
         const frame=markup.match(/viewBox="([^"]+)"/)[1];
@@ -199,7 +220,6 @@ const url = path => new URL(path, base).href;
     }
     if(topic==='ports'||topic==='layout')await page.screenshot({path:`artifacts/language-${topic}.png`,fullPage:true});
   }
-  assert.equal(diagrams,70,'all language and gallery choices must be checked');
   await page.goto(url('language/reference.html'));
   const dense=page.locator('.diagram-examples').last();
   await page.setViewportSize({width:375,height:812});
