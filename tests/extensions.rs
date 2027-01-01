@@ -180,6 +180,20 @@ fn vector_and_raster_exports() {
         "missing exported glyphs"
     );
 }
+
+#[cfg(feature = "export")]
+#[test]
+fn multilingual_captions_survive_pdf_font_subsetting_failures() {
+    // On Linux, system fallback fonts such as Noto Sans CJK can shape
+    // this drawing but fail when the PDF writer subsets the collection.
+    let svg = compile(include_str!("fixtures/multilingual-branches.diagram"))
+        .unwrap()
+        .to_svg();
+    let pdf = export::pdf(&svg).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    assert!(pdf.windows(5).any(|s| s == b"%%EOF"));
+}
+
 #[test]
 fn zone_invariants_use_only_zone_members() {
     let scene = model::lower(&syntax::parse(

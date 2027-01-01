@@ -47,7 +47,9 @@ The command reads source from stdin, applies a typed operation array, validates 
 
 With `export`, call `export::png(&svg, scale)` or `export::pdf(&svg)`. PNG scale must be finite and in `(0, 8]`; output is capped at 100 megapixels. SVG remains useful when a large diagram would exceed the raster cap.
 
-Native text export loads installed fonts and chooses an available sans-serif family. Install a TrueType/OpenType font if the machine has none. Exact glyph metrics can differ between machines; the layout uses conservative text-width estimates. Keep a consistent font environment for reproducible raster/PDF output.
+Native text export loads installed fonts and chooses an available sans-serif family. Install a TrueType/OpenType font if the machine has none. Glyph metrics vary across machines. The layout uses conservative text-width estimates. For reproducible output, install the same fonts on each machine.
+
+PDF export usually embeds selectable text. If the PDF writer cannot embed the subset of a font used in the drawing, it retries using vector outlines for all text on the page. The letters remain sharp at any zoom, but you cannot select or search them in that PDF.
 
 Browser SVG colors use CSS custom properties such as `--sd-fg`, `--sd-edge`, `--sd-bg`, and `--sd-database`, with light-mode color fallbacks. Inline SVG inherits these properties from its host; an SVG used as an image needs the palette embedded in the file. Native PNG/PDF exports resolve the emitted fallbacks so browser theming does not remove fills or text.
 
@@ -82,5 +84,5 @@ native -> pdf: "--format pdf"
 | `--format json` | Core CLI, Native lib, Wasm | Pure Rust (`serde_json`) | Outputs geometry (`x`, `y`, `width`, `height`), container bounds, edge waypoints, label frames, diagnostics, and layout scores. |
 | `--format check` / `lint` | Core CLI, Native lib | Pure Rust | Validates syntax, constraint feasibility, and lint rules without writing SVG/PNG bytes. |
 | `--format png` | Native CLI / Rust `export` feature | `resvg` + `usvg` + `fontdb` + system TrueType/OpenType fonts | Resolves `var(--sd-*, fallback)` declarations into concrete SVG attributes (`export::native_svg`) before rasterization. Scale `(0, 8]`, capped at 100 MP. |
-| `--format pdf` | Native CLI / Rust `export` feature | `svg2pdf` + system fonts | Converts resolved vector SVG paths and text outlines into PDF without rasterizing vector geometry. |
+| `--format pdf` | Native CLI / Rust `export` feature | `svg2pdf` + system fonts | Keeps vector geometry and embeds text when possible. Uses glyph outlines if font subsetting fails. |
 | Playground SVG / PNG | Browser (`web/pkg` Wasm + `<canvas>`) | Wasm compiles SVG; browser `<canvas>` rasterizes | In the browser, Wasm runs only parsing, layout, and SVG generation; PNG download uses the browser's HTML5 Canvas API and loaded web fonts rather than `resvg`. |
