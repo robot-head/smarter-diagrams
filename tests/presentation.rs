@@ -4,6 +4,31 @@ use layout::{LayoutOptions, Point};
 use smarter_diagrams::{Document, compile, edit, layout, render};
 
 #[test]
+fn a_mesh_cannot_route_across_its_own_arrow_stub() {
+    // A first path through this mesh crossed its own approach to u11.
+    // Ignoring congestion instead gave it a shaft already in use. A valid
+    // first path is needed even to start comparing alternative placements.
+    let source = include_str!("fixtures/mesh-stubs.diagram");
+    for explore_candidates in [false, true] {
+        let o = LayoutOptions {
+            explore_candidates,
+            ..LayoutOptions::default()
+        };
+        let d = smarter_diagrams::compile_with(source, &o, None).unwrap();
+        layout::validate(&d.scene, &d.layout, &o).unwrap();
+        assert_eq!(d.layout.routes.len(), 20);
+        assert_eq!(d.layout.labels.len(), 14);
+        let path = &d.layout.routes["u0->u11"].points;
+        assert_eq!(path[0], d.layout.ports["u0->u11:source"].point);
+        assert_eq!(path.last(), Some(&d.layout.ports["u0->u11:target"].point));
+        if explore_candidates {
+            assert!(crossings(&d) <= 1);
+            assert!(d.layout.labels.iter().all(|label| !label.callout));
+        }
+    }
+}
+
+#[test]
 fn shared_tasks_stay_between_their_two_dispatchers() {
     let d = compile(include_str!("fixtures/shared-stages.diagram")).unwrap();
     assert_eq!(crossings(&d), 0);

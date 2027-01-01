@@ -348,10 +348,18 @@ fn polyline_length(points: &[Point]) -> f64 {
 fn route_total_length(routes: &std::collections::BTreeMap<String, Route>) -> f64 {
     routes.values().map(|r| polyline_length(&r.points)).sum()
 }
+
+/// The initial pass can reuse a route and tries harder before reporting
+/// an infeasible edge. A failed reroute can keep the existing drawing.
+enum RoutingPass<'a> {
+    Initial(Option<&'a Layout>),
+    Trial,
+}
+
 fn route_single_edge(
     scene: &SceneGraph,
     o: &LayoutOptions,
-    prior: Option<&Layout>,
+    pass: RoutingPass<'_>,
     l: &Layout,
     e: &Edge,
     history: &CongestionHistory,
@@ -359,7 +367,7 @@ fn route_single_edge(
     let a = l.ports[&port_key(e, true)].clone();
     let b = l.ports[&port_key(e, false)].clone();
     let annotations = effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref());
-    if let Some(old) = prior
+    if let RoutingPass::Initial(Some(old)) = pass
         && old.ports.get(&a.key) == Some(&a)
         && old.ports.get(&b.key) == Some(&b)
         && annotations.is_empty()
@@ -621,24 +629,45 @@ fn route_single_edge(
     {
         // Congestion costs can favor a direction-state walk that revisits
         // a vertex. Keep the simple geometry contract before aesthetics.
-        let mut clear = l.clone();
-        clear.routes.clear();
-        if let Ok(points) = search(
-            a.stub,
-            b.stub,
-            dir(a.side),
-            opposite(dir(b.side)),
-            &obs,
-            &clear,
-            o,
-        ) {
+        let retry = |obstacles: &[Rect], routed: &Layout| {
+            let points = search(
+                a.stub,
+                b.stub,
+                dir(a.side),
+                opposite(dir(b.side)),
+                obstacles,
+                routed,
+                o,
+            )
+            .ok()?;
             let mut candidate = Route {
                 edge: e.id.clone(),
                 points: [vec![a.point], points, vec![b.point]].concat(),
             };
             dedup_points(&mut candidate.points);
-            if route_is_valid(scene, l, e, &candidate, o.margin) {
-                route = candidate;
+            route_is_valid(scene, l, e, &candidate, o.margin).then_some(candidate)
+        };
+        let mut clear = l.clone();
+        clear.routes.clear();
+        if let Some(candidate) = retry(&obs, &clear) {
+            return Ok((candidate, false));
+        }
+        if matches!(pass, RoutingPass::Initial(_)) {
+            // The shortest clear path may share a run with an earlier
+            // edge. Restore congestion, but forbid cutting across our
+            // own exit or arrow. Leave each tip on the boundary so the
+            // edge can turn there or continue straight.
+            for port in [&a, &b] {
+                let mut stub = spatial::span(port.point, port.stub);
+                if stub.w == 0. {
+                    stub.w = 2. * o.margin.max(1.);
+                } else {
+                    stub.h = 2. * o.margin.max(1.);
+                }
+                obs.push(stub);
+            }
+            if let Some(candidate) = retry(&obs, &congestion) {
+                return Ok((candidate, false));
             }
         }
     }
@@ -972,7 +1001,7 @@ fn swap_edge_ports(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> usi
                         let Ok((r_first, _)) = route_single_edge(
                             scene,
                             o,
-                            None,
+                            RoutingPass::Trial,
                             &trial,
                             first_e,
                             &CongestionHistory::default(),
@@ -983,7 +1012,7 @@ fn swap_edge_ports(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> usi
                         let Ok((r_second, _)) = route_single_edge(
                             scene,
                             o,
-                            None,
+                            RoutingPass::Trial,
                             &trial,
                             second_e,
                             &CongestionHistory::default(),
@@ -1027,7 +1056,7 @@ fn swap_edge_ports(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> usi
                                     if let Ok((cr, _)) = route_single_edge(
                                         scene,
                                         o,
-                                        None,
+                                        RoutingPass::Trial,
                                         &cascade,
                                         ce,
                                         &CongestionHistory::default(),
@@ -1172,7 +1201,7 @@ fn swap_edge_ports(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> usi
                                     if let Ok((cr, _)) = route_single_edge(
                                         scene,
                                         o,
-                                        None,
+                                        RoutingPass::Trial,
                                         &run,
                                         ce,
                                         &CongestionHistory::default(),
@@ -1633,9 +1662,14 @@ fn reroute_crossed_edge(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> Op
                 trial.ports.insert(a.key.clone(), a);
                 for b in target.iter().flatten() {
                     trial.ports.insert(b.key.clone(), b.clone());
-                    let Ok((route, _)) =
-                        route_single_edge(scene, o, None, &trial, e, &CongestionHistory::default())
-                    else {
+                    let Ok((route, _)) = route_single_edge(
+                        scene,
+                        o,
+                        RoutingPass::Trial,
+                        &trial,
+                        e,
+                        &CongestionHistory::default(),
+                    ) else {
                         continue;
                     };
                     if polyline_length(&route.points) > limit
@@ -2335,7 +2369,8 @@ pub fn route_all(
     let pass1_history = CongestionHistory::default();
     for &idx in &ordered_indices {
         let e = &scene.edges[idx];
-        let (route, reused) = route_single_edge(scene, o, prior, l, e, &pass1_history)?;
+        let (route, reused) =
+            route_single_edge(scene, o, RoutingPass::Initial(prior), l, e, &pass1_history)?;
         if reused {
             l.reused_routes += 1;
         }
@@ -2393,7 +2428,7 @@ pub fn route_all(
             let mut ok = true;
             for &i in &rip_indices {
                 let e = &scene.edges[i];
-                match route_single_edge(scene, o, None, &trial, e, &history) {
+                match route_single_edge(scene, o, RoutingPass::Trial, &trial, e, &history) {
                     Ok((route, _)) => {
                         trial.routes.insert(e.id.clone(), route);
                     }
@@ -2447,7 +2482,14 @@ pub fn route_all(
             let direct_manhattan = a.point.manhattan_distance(b.point);
             let (old_cross, _) = route_conflict_counts(scene, l, &e.id, &old_route.points);
             l.routes.remove(&e.id);
-            let accepted = match route_single_edge(scene, &local_o, None, l, e, &pass1_history) {
+            let accepted = match route_single_edge(
+                scene,
+                &local_o,
+                RoutingPass::Trial,
+                l,
+                e,
+                &pass1_history,
+            ) {
                 Ok((cand, _)) => {
                     let (new_cross, new_ovlp) =
                         route_conflict_counts(scene, l, &e.id, &cand.points);
@@ -2524,8 +2566,15 @@ pub(crate) fn shift_endpoint(
     }
     for e in &scene.edges {
         if !l.routes.contains_key(&e.id) {
-            let (route, _) =
-                route_single_edge(scene, o, None, &l, e, &CongestionHistory::default()).ok()?;
+            let (route, _) = route_single_edge(
+                scene,
+                o,
+                RoutingPass::Trial,
+                &l,
+                e,
+                &CongestionHistory::default(),
+            )
+            .ok()?;
             l.routes.insert(e.id.clone(), route);
         }
     }
@@ -2681,8 +2730,15 @@ pub(crate) fn separate_facing_turns(
             trial.routes.remove(&f.id);
         }
         for f in [e, u, v] {
-            let (route, _) =
-                route_single_edge(scene, o, None, &trial, f, &CongestionHistory::default()).ok()?;
+            let (route, _) = route_single_edge(
+                scene,
+                o,
+                RoutingPass::Trial,
+                &trial,
+                f,
+                &CongestionHistory::default(),
+            )
+            .ok()?;
             trial.routes.insert(f.id.clone(), route);
         }
         let (cross, overlap, _, _) = route_crossings_and_overlaps(scene, &trial);
@@ -2841,9 +2897,14 @@ pub(crate) fn improve_attachments(
                 };
                 budget -= 1;
                 l.ports.insert(key.clone(), port.clone());
-                let Ok((trial, _)) =
-                    route_single_edge(scene, o, None, l, e, &CongestionHistory::default())
-                else {
+                let Ok((trial, _)) = route_single_edge(
+                    scene,
+                    o,
+                    RoutingPass::Trial,
+                    l,
+                    e,
+                    &CongestionHistory::default(),
+                ) else {
                     continue;
                 };
                 let (cross, overlaps) = route_conflict_counts(scene, l, &e.id, &trial.points);

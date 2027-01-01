@@ -54,6 +54,46 @@ fn compact_finalists_get_room_for_a_crossing_and_finish_within_budget() {
 }
 
 #[test]
+fn a_transfer_between_forks_can_take_the_turn_itself() {
+    let source = include_str!("fixtures/paired-forks.diagram");
+    let o = LayoutOptions::default();
+    let canonical = LayoutOptions {
+        explore_candidates: false,
+        ..o.clone()
+    };
+    let reference = compile_with(source, &canonical, None).unwrap();
+    let d = compile(source).unwrap();
+    let e = d.energy(&o).unwrap();
+    assert!(e.total() <= reference.energy(&canonical).unwrap().total() + 1e-6);
+    assert!(e.bends <= 5. * o.weights.bend, "{e:?}");
+    assert_eq!(common::crossings(&d), 0);
+    assert_eq!(d.layout.routes.len(), 8);
+    assert_eq!(d.layout.labels.len(), 7);
+    assert!(d.layout.labels.iter().all(|l| !l.callout));
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+}
+
+#[test]
+fn a_short_offset_between_branches_can_be_straightened() {
+    let d = compile(include_str!("fixtures/adjacent-branches.diagram")).unwrap();
+    assert_eq!(common::crossings(&d), 0);
+    let label = d
+        .layout
+        .labels
+        .iter()
+        .find(|l| l.feature == "u2->u5")
+        .unwrap();
+    assert_eq!(label.text, "needs review");
+    assert!(label.knockout && !label.callout);
+    let points = &d.layout.routes[&label.feature].points;
+    for p in points {
+        near(p.y, label.anchor.y);
+    }
+    let o = LayoutOptions::default();
+    assert!(d.energy(&o).unwrap().bends <= o.weights.bend * 16.);
+}
+
+#[test]
 fn two_full_port_faces_can_still_share_a_straight_track() {
     let d = compile(include_str!("fixtures/bdae19a3-mixer.diagram")).unwrap();
     let path = &d.layout.routes["n12->n8"].points;

@@ -3574,6 +3574,12 @@ fn layout_pass(
             }
         })
         .and_then(project);
+    let compare_ranked = structured.is_some()
+        && n <= 16
+        && scene.edges.len() <= 3 * n
+        && scene.relations.is_empty()
+        && graph.as_ref().is_some_and(|g| g.coupled_branches())
+        && !matches!(sizing, Sizing::Plane(_));
     let compact = graph.as_ref().filter(|_| {
         structured.is_none()
             && scene.relations.is_empty()
@@ -3714,6 +3720,11 @@ fn layout_pass(
             .sum();
         [crossings, overlaps, interrupted, leaders, detached, jogs]
     };
+    let finish = |drawing: &mut Layout, cost: f64| {
+        crate::routing::improve_attachments(scene, o, drawing, Some(cost));
+        fit_short_captions(scene, o, drawing, true);
+        align(drawing, cost);
+    };
     if let Some(g) = compact {
         let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, &out);
         let mut bends = 0;
@@ -3811,11 +3822,6 @@ fn layout_pass(
                 out.shape_search_states = prior_states + examined;
             }
         }
-        let finish = |drawing: &mut Layout, cost: f64| {
-            crate::routing::improve_attachments(scene, o, drawing, Some(cost));
-            fit_short_captions(scene, o, drawing, true);
-            align(drawing, cost);
-        };
         // A free port move can already remove the last crossing. Compare
         // fully attached drawings before changing a successful order.
         if best.is_finite() {
@@ -3934,7 +3940,11 @@ fn layout_pass(
             }
             out.shape_search_states = prior + examined;
         }
+    }
+    if compact.is_some() || compare_ranked {
+        let current = defects(&out);
         if current[5] > 0 {
+            let mut best = total_energy(scene, o, &out);
             // Both port faces can be full. Try either endpoint of the
             // first short dogleg, starting each move on the same drawing.
             for e in &scene.edges {
@@ -4102,6 +4112,47 @@ fn layout_pass(
         && previous.is_none_or(|_| out.stability.squared_drift > 1e-6)
     {
         energy::relax(scene, o, previous, &mut out);
+    }
+    // Centering the transfer node between two splits can give every
+    // branch two turns. Keep the ordinary rank order in contention.
+    // Price both drawings with their actual captions and port positions.
+    if compare_ranked && out.shape_search_states < o.shape_budget {
+        let options = LayoutOptions {
+            explore_candidates: false,
+            shape_budget: o.shape_budget - out.shape_search_states,
+            ..o.clone()
+        };
+        let plans = crate::topology::candidates(scene, &base_sizes, &options);
+        if let Some(plan) = plans.first()
+            && let Ok((mut trial, _, _)) = solve_candidate_layout(&CandidateInput {
+                plan: Some(plan),
+                options: &options,
+                ..input
+            })
+            && validate_geometry(scene, &trial, o).is_ok()
+        {
+            out.shape_search_states += trial.shape_search_states;
+            let best = total_energy(scene, o, &out);
+            let cost = score(&mut trial, best, 0);
+            // Try attachment repair within one crossing of the incumbent.
+            if cost < best + o.weights.crossing {
+                finish(&mut trial, cost);
+                if o.polish_steps != 0 {
+                    energy::relax(scene, o, None, &mut trial);
+                }
+                if total_energy(scene, o, &trial) < best - 1e-6
+                    && defects(&trial)
+                        .into_iter()
+                        .zip(defects(&out))
+                        .all(|(a, b)| a <= b)
+                    && crate::labels::placements_clear(scene, &trial)
+                    && validate_geometry(scene, &trial, o).is_ok()
+                {
+                    trial.shape_search_states = out.shape_search_states;
+                    out = trial;
+                }
+            }
+        }
     }
     populate_zones(scene, &mut out, o.grid);
     out.cache_key = cache_key;

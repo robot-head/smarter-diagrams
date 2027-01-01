@@ -348,6 +348,19 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// One entry, one exit and at least two splits and joins. Repeated
+    /// arrows to the same neighbor count as a single branch.
+    pub fn coupled_branches(&self) -> bool {
+        [&self.parents, &self.children].iter().all(|links| {
+            links.iter().filter(|v| v.is_empty()).count() == 1
+                && links
+                    .iter()
+                    .filter(|v| v.windows(2).any(|p| p[0] != p[1]))
+                    .nth(1)
+                    .is_some()
+        })
+    }
+
     /// A saved gesture pins all centers. Reconstruct the routing hints for
     /// small edits to a recognized arrangement, keeping the saved centers.
     pub fn nearby(&self, scene: &SceneGraph, rects: &[Rect]) -> Option<Placement> {

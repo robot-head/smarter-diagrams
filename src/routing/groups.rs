@@ -54,9 +54,14 @@ fn alternatives(
         draft.ports.insert(a.key.clone(), a.clone());
         for b in &targets {
             draft.ports.insert(b.key.clone(), b.clone());
-            let Ok((route, _)) =
-                route_single_edge(scene, o, None, draft, e, &CongestionHistory::default())
-            else {
+            let Ok((route, _)) = route_single_edge(
+                scene,
+                o,
+                RoutingPass::Trial,
+                draft,
+                e,
+                &CongestionHistory::default(),
+            ) else {
                 continue;
             };
             let path = &route.points;
