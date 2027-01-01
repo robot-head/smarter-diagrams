@@ -13,10 +13,20 @@
 <style>nav{flex-wrap:wrap}nav label{display:flex;align-items:center;gap:8px}nav input{max-width:120px}select{max-width:100%;padding:8px;border:1px solid #d4d4d8;border-radius:8px;background:var(--sd-bg,#ffffff);color:inherit}section{min-width:0}a{color:var(--sd-status,#1a4be0)}#download{padding:8px 0}textarea:focus-visible,button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sd-status,#1a4be0);outline-offset:3px}.demo-links{display:flex;gap:18px;flex-wrap:wrap;align-items:center}@media(max-width:760px){body{margin:16px}textarea{height:400px}#canvas{min-height:420px}nav{gap:10px}h1{margin-bottom:12px}}</style>
 <link rel="stylesheet" href="./diagram-viewport.css">
 <script type="module" src="./embed-size.js"></script>
-<h1>Smarter Diagrams</h1><div class="demo-links"><button id="theme-toggle" aria-label="Toggle dark theme" aria-pressed="false">Theme</button><select id="theme-preset" aria-label="Color theme"><option value="auto">Theme: Auto (Site)</option></select><label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding:6px 10px;border:1px solid var(--sd-border,#d4d4d8);border-radius:8px;background:var(--sd-bg,#ffffff)">Import Base16<input id="theme-file" type="file" accept=".yaml,.yml,.json" hidden></label><a href="https://robot-head.github.io/smarter-diagrams/">Documentation</a><a href="./advanced.html">Strata and Spatial Git</a></div>
-<p>Hover over a label or line to follow the connection. Drag nodes and labels. Double-click labels to reset. Shift-click connections to cut them during simulation. Escape cancels a drag.</p>
-<nav aria-label="Diagram actions"><span class="toolbar-group"><button id="render">Render</button><button id="undo">Undo</button><button id="redo">Redo</button></span><span class="toolbar-group"><button id="simulate" aria-pressed="false">Run simulation</button><select id="trace" aria-label="Protocol trace"></select><button id="next">Next step</button></span><span class="toolbar-group"><label>Ingress <input id="load" type="range" min="0" max="300" value="80"></label><a id="download" download="diagram.svg">Download SVG</a><button id="record-webm" type="button">Record WebM</button></span></nav>
-<main><section><details id="source-panel" class="source-panel"><summary>Diagram source</summary><label class="sr-only" for="source">Diagram source</label><p id="editor-help" class="editor-help">Tab / Shift+Tab: indent. Escape then Tab: leave editor.</p><textarea aria-describedby="editor-help" id="source" spellcheck="false">client: Client @sim(rate: 80, service_rate: 200)
+<header class="editor-heading">
+  <h1>Smarter Diagrams</h1>
+  <button id="toggle-tools" type="button" aria-expanded="false" aria-controls="editor-options simulation-tools recording-tools">Tools</button>
+</header>
+<div id="editor-options">
+  <div class="demo-links"><button id="theme-toggle" aria-label="Toggle dark theme" aria-pressed="false">Theme</button><select id="theme-preset" aria-label="Color theme"><option value="auto">Theme: Auto (Site)</option></select><label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding:6px 10px;border:1px solid var(--sd-border,#d4d4d8);border-radius:8px;background:var(--sd-bg,#ffffff)">Import Base16<input id="theme-file" type="file" accept=".yaml,.yml,.json" hidden></label><a href="https://robot-head.github.io/smarter-diagrams/">Documentation</a><a href="./advanced.html">Strata and Spatial Git</a></div>
+  <p>Hover over a label or line to follow the connection. Drag nodes and labels. Double-click labels to reset. Shift-click connections to cut them during simulation. Escape cancels a drag.</p>
+</div>
+<nav aria-label="Diagram actions">
+  <span class="toolbar-group"><button id="render">Render</button><button id="undo">Undo</button><button id="redo">Redo</button><a id="download" download="diagram.svg">Download SVG</a></span>
+  <span id="simulation-tools" class="toolbar-group"><button id="simulate" aria-pressed="false">Run simulation</button><select id="trace" aria-label="Protocol trace"></select><button id="next">Next step</button></span>
+  <span id="recording-tools" class="toolbar-group"><label>Ingress <input id="load" type="range" min="0" max="300" value="80"></label><button id="record-webm" type="button">Record WebM</button></span>
+</nav>
+<main><section class="source-column"><details id="source-panel" class="source-panel"><summary>Diagram source</summary><label class="sr-only" for="source">Diagram source</label><p id="editor-help" class="editor-help">Tab / Shift+Tab: indent. Escape then Tab: leave editor.</p><textarea aria-describedby="editor-help" id="source" spellcheck="false">client: Client @sim(rate: 80, service_rate: 200)
 gateway: API gateway @sim(service_rate: 100, queue_cap: 200)
 worker: Worker @sim(service_rate: 50, queue_cap: 100, retry: exp_backoff(0.5, 0.2))
 db: Database @sim(service_rate: 80)
@@ -52,6 +62,10 @@ import {sourceEditor} from './source-editor.js';
 import {standaloneSvg} from './svg-download.js';
 const source=document.querySelector('#source'),canvas=document.querySelector('#canvas'),status=document.querySelector('#status');
 sourceEditor(source);
+const tools = document.querySelector('#toggle-tools');
+tools.addEventListener('click', () => {
+  tools.setAttribute('aria-expanded', String(tools.getAttribute('aria-expanded') !== 'true'));
+});
 const view=new DiagramViewport(canvas,document.querySelector('#canvas-controls'),'Diagram canvas');
 document.querySelector('#source-panel').open=!matchMedia('(max-width:767px)').matches;
 const moveButton=document.createElement('button');moveButton.textContent='Move nodes';moveButton.setAttribute('aria-pressed','false');document.querySelector('#canvas-controls').append(moveButton);

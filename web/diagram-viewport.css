@@ -54,3 +54,41 @@ main:has(.canvas-panel){grid-template-columns:minmax(240px,264px) minmax(0,1fr)}
 #layout-energy dd::before{content:'';flex:1;height:5px;background:linear-gradient(to right,var(--sd-status) calc(100% * var(--share)),color-mix(in srgb,currentColor 12%,transparent) 0);border-radius:3px}
 #layout-energy dd data{min-width:9ch;text-align:right;overflow-wrap:anywhere}
 @media(max-width:480px){#layout-energy{padding-inline:6px}#layout-energy dd{gap:6px}#layout-energy dl:not([hidden]){gap:9px}}
+
+/* On narrow screens keep the drawing, history and zoom controls together.
+   Theme, simulation and recording controls share a single disclosure. */
+#toggle-tools { display: none }
+@media (max-width: 767px) {
+  body:has(.editor-heading) { margin: 10px 12px }
+  .editor-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px }
+  .editor-heading h1 { margin: 0; font-size: 20px }
+  #toggle-tools { display: block; min-height: 44px; font-size: 14px }
+  #toggle-tools::after { content: ' ▾' }
+  #toggle-tools[aria-expanded="true"]::after { content: ' ▴' }
+  body:has(#toggle-tools[aria-expanded="false"]) :is(#editor-options, #simulation-tools, #recording-tools) { display: none }
+  #editor-options { font-size: 14px }
+  #editor-options .demo-links { gap: 8px 12px }
+  #editor-options + nav { margin-bottom: 8px; gap: 6px }
+  #editor-options + nav button { min-height: 44px; padding-inline: 10px }
+  #editor-options + nav .toolbar-group { gap: 6px }
+  #download { padding: 12px 2px; font-size: 14px }
+  main:has(.canvas-panel) { gap: 8px }
+  .source-column { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 0 8px; border-radius: 8px }
+  #source-panel { margin-bottom: 0 }
+  #source-panel[open], #metrics { width: 100% }
+  #source-panel summary { line-height: 28px; font-size: 14px }
+  #status { margin: 6px 0 6px auto; overflow-wrap: anywhere }
+  #metrics:empty { display: none }
+  #canvas-controls {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(44px, 1fr)) minmax(102px, auto);
+    gap: 3px 4px;
+    margin-bottom: 6px;
+  }
+  #canvas-controls button { padding-inline: 3px }
+  #canvas-controls button[aria-pressed] { grid-area: 1 / 5 }
+  #canvas-controls .snap-options { grid-area: 2 / 5 / 4 }
+  #canvas-controls .snap-options summary { padding: 12px 4px; text-align: center }
+  #canvas-controls .diagram-pan-hint { grid-area: 2 / 1 / 3 / 5 }
+  #canvas-controls .diagram-overflow-hint { grid-area: 3 / 1 / 4 / 5 }
+}

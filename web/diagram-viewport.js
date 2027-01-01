@@ -47,7 +47,12 @@ export class DiagramViewport {
     this.more=document.createElement('span');this.more.className='diagram-overflow-hint';this.more.textContent='Pan for more · Fit shows all';this.more.hidden=true;controls.append(this.more);
     touchGestures(viewport,{getZoom:()=>this.zoom,setZoom:value=>this.setZoom(value),enabled:()=>!viewport.classList.contains('touch-edit')});
     viewport.addEventListener('wheel',event=>{if(!event.ctrlKey&&!event.metaKey)return;event.preventDefault();this.setZoom(this.zoom*Math.exp(-Math.max(-100,Math.min(100,event.deltaY))*.005))},{passive:false});
-    this.observer=new ResizeObserver(()=>{if(this.fitted)this.fit()});this.observer.observe(viewport);this.apply();
+    this.observer = new ResizeObserver(() => {
+      if (this.fitted) this.fit();
+      else this.updateOverflow();
+    });
+    this.observer.observe(viewport);
+    this.apply();
   }
   updateHint(moving=false){this.hint.textContent=moving?'Drag nodes or connection labels':matchMedia('(pointer: coarse)').matches?'Pinch to zoom · drag to pan':'Ctrl/⌘ + scroll to zoom · swipe to pan'}
   lockFrame(bounds){this.frame=[...bounds];this.fitted=false;}
@@ -69,5 +74,22 @@ export class DiagramViewport {
     const floor=this.readable?(matchMedia('(pointer: coarse)').matches ? .55 : .7):.05;
     this.zoom=Math.max(floor,Math.min(1,Math.max(1,width)/this.bounds[2],Math.max(1,Math.min(440,height))/this.bounds[3]));this.apply();this.viewport.scrollTo(0,0);
   }
-  apply(){const percent=`${Math.round(this.zoom*100)}%`;if(this.output.textContent!==percent)this.output.textContent=percent;if(!this.target||!this.bounds)return;this.more.hidden=this.bounds[2]*this.zoom<=this.viewport.clientWidth-14;for(const [name,value]of Object.entries({width:`${this.bounds[2]*this.zoom}px`,height:`${this.bounds[3]*this.zoom}px`,maxWidth:'none',maxHeight:'none',display:'block',margin:'auto'}))if(this.target.style[name]!==value)this.target.style[name]=value;}
+  updateOverflow() {
+    const v = this.viewport;
+    this.more.hidden = v.scrollWidth <= v.clientWidth + 1 && v.scrollHeight <= v.clientHeight + 1;
+  }
+  apply() {
+    const percent = `${Math.round(this.zoom * 100)}%`;
+    if (this.output.textContent !== percent) this.output.textContent = percent;
+    if (!this.target || !this.bounds) return;
+    const size = {
+      width: `${this.bounds[2] * this.zoom}px`,
+      height: `${this.bounds[3] * this.zoom}px`,
+      maxWidth: 'none', maxHeight: 'none', display: 'block', margin: 'auto',
+    };
+    for (const [name, value] of Object.entries(size)) {
+      if (this.target.style[name] !== value) this.target.style[name] = value;
+    }
+    this.updateOverflow();
+  }
 }

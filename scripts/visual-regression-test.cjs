@@ -42,6 +42,16 @@ module.exports=async function visualRegressions(browser,page,base){
     return failures;
   });assert.deepEqual(occupancy,[],'occupancy must stay inside silhouettes and clear of labels');
 
+  // The reader needs the pan hint even if only the bottom is out of view.
+  await page.locator('#source').fill('top @pin(grid:0,0)\nbottom @pin(grid:0,90)\ntop.S -> bottom.N: report');
+  await page.locator('#canvas [data-label="top->bottom"]').waitFor();
+  const overflow = page.locator('#canvas-controls .diagram-overflow-hint');
+  assert(await page.locator('#canvas').evaluate(c =>
+    c.scrollWidth <= c.clientWidth + 1 && c.scrollHeight > c.clientHeight + 1));
+  assert(await overflow.isVisible(), 'vertical overflow must be discoverable');
+  await page.getByRole('button', {name: 'Fit diagram', exact: true}).click();
+  assert(await overflow.isHidden(), 'fitting the drawing removes the hint');
+
   // Repeated words are common on a fan. Match the edge ID in both
   // directions, including transitions from node focus and keyboard links.
   await page.locator('#source').fill('hub -> one: event [link: "/one"]\nhub -> two: event\nhub -> three: event\n');
@@ -188,6 +198,21 @@ module.exports=async function visualRegressions(browser,page,base){
   // not catch a touch-action:none regression.
   const context=await browser.newContext({viewport:{width:375,height:812},isMobile:true,hasTouch:true});
   const mobile=await context.newPage();await mobile.goto(base);await mobile.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('revision'));
+  const tools = mobile.locator('#toggle-tools');
+  assert(await mobile.locator('#canvas').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight),
+    'the mobile toolbar must leave room for the canvas on first load');
+  for (const selector of ['#render', '#undo', '#redo', '#download']) {
+    assert(await mobile.locator(selector).isVisible(), selector);
+  }
+  assert.equal(await tools.getAttribute('aria-expanded'), 'false');
+  for (const expanded of [true, false]) {
+    await tools.click();
+    assert.equal(await tools.getAttribute('aria-expanded'), String(expanded));
+    for (const selector of ['#theme-preset', '#simulate', '#record-webm']) {
+      assert.equal(await mobile.locator(selector).isVisible(), expanded, selector);
+    }
+    assert(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  }
   const canvas=mobile.locator('#canvas'),source=await mobile.locator('#source').inputValue();await canvas.scrollIntoViewIfNeeded();
   await mobile.getByRole('button',{name:'Actual size (100%)',exact:true}).click();
   const cdp=await context.newCDPSession(mobile);
