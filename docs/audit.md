@@ -51,7 +51,7 @@ With exploration enabled, eight straight arrows replace a drawing with seven tur
 
 In [another example](../tests/fixtures/a90ab385-dag.diagram) the long return from Event journal 2 to API 7 can turn in two different places with the same length and number of bends. Once the routing lanes have settled, the solver can move “ack” onto a horizontal run even if the turn stays put. Here that brings the word in from the right margin, separates it from the other “ack” on the left and narrows the drawing by 29 px. The [test](../src/layout/energy.rs) replays the gap on the vertical line and compares the results at equal wire length and turn count.
 
-To isolate the change in search, I scored drawings from revision `71a3002`, just before the energy work, and from the revised compiler with the same evaluator. Across 1,000 inputs, 512 scores fell by more than 0.01 and the rest were unchanged within that tolerance. Across another 192 generated cases, 128 improved and the rest were unchanged.
+To isolate the change in search, I scored drawings from revision `71a3002`, just before the energy work, and from `b2761c0` with the same evaluator. Across 1,000 inputs, 512 scores fell by more than 0.01 and the rest were unchanged within that tolerance. Across another 192 generated cases, 128 improved and the rest were unchanged.
 
 I then tried eight new seeds. In [one drawing](../tests/fixtures/a82438a2-dag.diagram) the search discarded a shorter return because a crossing was close to an elbow. Giving both finalists the chance to open that gap reduced the width from 1,028 to 808 px while keeping 13 bends. In [another](../tests/fixtures/88e10aec-mixer.diagram) a dogleg from Events to Billing remained after the search stopped early. Spending the savings from skipped swaps on the last descent straightened that arrow and saved three turns overall. It took 4,086 of the 4,096 available states.
 
@@ -61,15 +61,15 @@ The separate five-round review includes a counterexample. In `E-13579bdf-dag`, t
 
 ### What if the search is switched off?
 
-I ran both settings on the same compiler with the same weights. These inputs combine the 1,000-case review set, 192 stress cases, 144 fresh examples and two further batches of 144 workflows. The comparison includes 1,418 distinct sources. Repeated sources retain their original place in the count.
+I ran both settings on the same compiler with the same weights. These inputs combine the 1,000-case review set, 192 stress cases, 144 fresh examples and two further batches of 144 workflows. The comparison includes 1,418 distinct sources. Repeated sources retain their original place in the count. The table shows how enabling search changes energy. Changes of 0.01 or less count as ties.
 
-| Input set | Lower energy with search | Within 0.01 | Higher energy with search |
+| Set | Less | Ties | More |
 | --- | ---: | ---: | ---: |
-| Main set | 885 | 11 | 104 |
-| Stress cases | 183 | 2 | 7 |
-| Fresh examples | 130 | 0 | 14 |
-| Workflows | 285 | 2 | 1 |
-| **All 1,624** | **1,483** | **15** | **126** |
+| Main | 897 | 11 | 92 |
+| Stress | 186 | 2 | 4 |
+| Fresh | 131 | 0 | 13 |
+| Flows | 286 | 2 | 0 |
+| **1,624** | **1,500** | **15** | **109** |
 
 The higher scores mostly came from arrangements with many inputs or outputs. In `63e84d1f-ingest`, four inputs reach Ledger on three sides when search is off. With search on, all the arrivals enter from the left and the four outputs from Worker leave to the right. The diagram is 120 px shorter but 107 px wider. The additional bends raise its energy from 1,746.1 to 2,984.5. I kept the consistent direction. The [paired review](#reproduce-the-review) includes that example and a filter for every higher score.
 
@@ -79,7 +79,36 @@ The last 288 workflows exposed three issues during development.
 - In [a group of adjacent branches](../tests/fixtures/adjacent-branches.diagram) the arrow from Issue token to Open case made a 7 px detour under “needs review”. A small change to the position of a box gives the caption a straight line to sit on.
 - In [a mesh](../tests/fixtures/mesh-stubs.diagram), the preferred route crossed its own arrow stub. A retry ignoring other routes overlapped an existing line. Protecting both end segments during a second retry found room for all 20 arrows and 14 captions. One crossing remains at the left of the diagram.
 
-Compared with revision `f850eb0`, just before those fixes, 12 of the 287 previously feasible workflows had lower energy and the rest were unchanged within tolerance. The mesh now renders too. The final 288 drawings contain 29 crossings in 22 diagrams, with no shared shafts, remote leaders, short interior jogs or painted collisions.
+Between revision `f850eb0`, just before those fixes, and `b2761c0`, energy fell in 12 of the 287 previously feasible workflows. The rest were unchanged within tolerance. The mesh now renders too. The final 288 drawings contain 29 crossings in 22 diagrams, with no shared shafts, remote leaders, short interior jogs or painted collisions.
+
+### Reviewing the 126 higher scores
+
+At revision `b2761c0`, search reduced energy in 1,483 drawings, made little difference in 15 and raised it in 126. I inspected **all 126 pairs** side by side in Chromium. At page fit I looked for blank space, stranded boxes and changes of direction. At larger sizes I checked the harder turns and which line each caption appeared to describe. I marked 14 drawings for repair before changing the search. The same rules improved three other pipelines. The [case notes](higher-energy-cases.md) record the decision for each drawing.
+
+| Structure | Revised | Kept |
+| --- | ---: | ---: |
+| Ingest | 0 | 60 |
+| Hubs | 0 | 28 |
+| Splits | 0 | 9 |
+| Trees, merges | 4 | 2 |
+| Forests | 0 | 4 |
+| Pipelines | 12 | 6 |
+| Branches | 1 | 0 |
+| **All** | **17** | **109** |
+
+In the first 97 drawings, the extra turns keep inputs and outputs easy to distinguish. The two broad trees already made each parent’s children easy to find. The forests kept the isolated Worker centered below two independent paths. In the six unchanged pipelines, shortening a row could leave the final box by itself.
+
+![Before and after folding a tree, aligning parallel arrows and separating branches](folding-comparison.png)
+
+[Open the full-size comparison](folding-comparison.png) to follow the captions. The left column shows the previous default and the right shows the revised default. Both use [search](architecture.md#layout-energy) with the same weights.
+
+- In the [seven-level tree](../tests/fixtures/15b39110-tree.diagram), folding the path back through Ledger reduces the height by 350 px at the cost of longer lines. “Update metadata” now fits above the arrow to Search.
+- In the [twelve-stage pipeline](../tests/fixtures/bd84449f-parallel.diagram), the extra column beside Browser used to be blank. Three stages per row put Gateway there. “Notify” and “events” flank the central “accept” arrow. In a [shorter pipeline](../tests/fixtures/4b5b9c34-parallel.diagram), ending the return under Gateway cuts the total length of the lines from 1,718 to 1,023 px.
+- In the [linked branches](../tests/fixtures/7164abcd-tier-07.diagram), Build index used to take five arrows on its left. Two now enter from above and two from below. Giving “needs review” its own space costs 24 px of height compared with search off. Compared with the earlier default, the lines grow by 444 px in total, but eight turns disappear and energy falls from 6,092.7 to 3,400.7.
+
+I ran the [full comparison](#reproduce-the-review) at `b2761c0` and `cb5a3b3` and matched each source by ID. All 1,624 SVGs with search off remained byte for byte identical. With search on, 45 changed, including the 17 here. I inspected the other 28 changes as well. All 45 used less energy and none added crossings. The 17 revised drawings also beat their scores with search off. The other 109 higher scores preserve the drawings I preferred.
+
+I also checked 444 new sources. I used 128 seeds for merges, trees and parallel pipelines, then used the first five seeds for 60 more workflows with linked branches. Of the 38 changed drawings, 37 saved more than 0.01 and one saved 0.006. No score increased. These are results on the sampled diagrams. The bounded search can miss better arrangements.
 
 ## Following connections between layers
 
@@ -107,22 +136,22 @@ A close-up of [three requests at Fleet dispatcher](../tests/fixtures/stack-corne
 
 The [1,000-case set](../scripts/layout-sample-cases.cjs) covers 834 distinct sources. Several seeds generate identical grids or other fixed structures. The first batch has 648 examples. I added 288 with fresh seeds and 64 from a [second generator](../scripts/layout-exploration-cases.cjs). I used the later examples to find further problems, so these results describe a regression set. They cannot estimate performance on a random population of user diagrams.
 
-The comparison uses the 999 sources both compilers rendered. One source, [8d238769-mixer](../tests/fixtures/8d238769-mixer.diagram), originally panicked when the ends of a port interval differed by a rounding error. The repaired drawing retains all 19 arrows and 18 captions and has one crossing. Including it gives 31 crossings in 24 drawings. The other 976 drawings have no proper crossings.
+The comparison uses the 999 sources that both `9fe3988` and the current compiler rendered. One source, [8d238769-mixer](../tests/fixtures/8d238769-mixer.diagram), originally panicked when the ends of a port interval differed by a rounding error. The repaired drawing retains all 19 arrows and 18 captions and has one crossing. Including it gives 31 crossings in 24 drawings. The other 976 drawings have no proper crossings.
 
 | Measure on matching inputs | Original | Revised |
 | --- | ---: | ---: |
 | Diagrams with a proper crossing | 148 | 23 |
 | Proper crossings | 494 | 30 |
-| Bends | 10,972 | 8,512 |
-| Total connector length in px | 3,185,895 | 2,126,357 |
+| Bends | 10,972 | 8,505 |
+| Total connector length in px | 3,185,895 | 2,119,297 |
 | Captions needing a leader | 107 | 0 |
 | Short interior runs between turns | 183 | 0 |
-| Median ratio of longer to shorter side | 2.43 | 1.70 |
+| Median ratio of longer to shorter side | 2.43 | 1.71 |
 | 95th percentile of that ratio | 7.58 | 3.03 |
 
-Crossings declined on 148 matching inputs and increased on none. Bends increased on 295, and 64 used both more bends and more line. The reader benefits when those turns separate crowded branches or bring a long row back into view. The tree above illustrates the cost.
+Crossings declined on 148 matching inputs and increased on none. Bends increased on 292, and 64 used both more bends and more line. The reader benefits when those turns separate crowded branches or bring a long row back into view. The tree `9cb86f33-tree` illustrates the cost.
 
-The [measurements](../scripts/layout-audit-metrics.cjs) merge consecutive straight segments before counting intersections. A proper crossing passes through the interior of both strokes. A shared shaft, a pair of elbows meeting like a junction and two branches leaving a common named port are separate cases. A short run measures less than 12 px between two turns. Length is the sum of the distances between route points, rounded per diagram. The aspect ratios use the rounded SVG width and height. The measurement uses centerlines before corner rounding and excludes box outlines.
+The [measurements](../scripts/layout-audit-metrics.cjs) merge consecutive straight segments before counting intersections. A proper crossing passes through the interior of both strokes. A shared shaft, a pair of elbows meeting like a junction and two branches leaving a common named port are separate cases. A short run measures less than 12 px between two turns. Length is the sum of the distances between route points, rounded per diagram. The aspect ratios use the rounded width and height of the SVG viewBox. The measurement uses centerlines before corner rounding and excludes box outlines.
 
 Of the 24 drawings with crossings, 22 have a nonplanar graph even after dropping directions, loops and duplicate edges. I checked this with NetworkX on the endpoints of the emitted routes. For the two planar cases, `63e84d1f-state` and `ff392d79-dag`, each drawing retains a crossing. Sending a short connection around the perimeter would make it harder to follow. The search can miss a better arrangement, including one with no crossings.
 
@@ -156,7 +185,7 @@ npm run audit:energy -- --review-set
 npm run audit:energy -- --seeds 0x5d96c045,0x63e84d1f --output artifacts/custom-energy
 ```
 
-The [case generator](../scripts/layout-energy-cases.cjs) records all the seeds, including `0x7164abcd` and `0x917dc0de` for the additional workflows. A [review note](layout-energy-notes.json) appears only when the SHA-256 of the two exact SVGs separated by a zero byte still matches the inspected pair.
+The [case generator](../scripts/layout-energy-cases.cjs) records the seeds for the full review, including `0x7164abcd` and `0x917dc0de` for the additional workflows. For the separate check of 444 drawings, seed `i` was `(0xa0b0724d + i * 0x9e3779b9) mod 2^32` for `i` from 1 to 128. I used the `merge`, `tree` and `parallel` families from the sample generator and the `tier` family from `workflows`. A [review note](layout-energy-notes.json) appears only when the SHA-256 of the two exact SVGs separated by a zero byte still matches the inspected pair.
 
 Open `artifacts/layout-samples-1000/index.html` to see the gallery and the source files. To repeat the additional 144 cases, use the eight seeds below. For another batch, choose distinct nonzero 32-bit seeds and a separate directory.
 

@@ -92,7 +92,7 @@ pub(super) fn leader_cost(o: &LayoutOptions, label: &crate::labels::LabelPlaceme
 /// Compare routed candidates in the same units as the router. A port stub
 /// can subdivide a straight run at an intersection or in the middle of a
 /// usable caption slot. Evaluate each complete run once.
-fn evaluate(
+pub(super) fn evaluate(
     scene: &SceneGraph,
     o: &LayoutOptions,
     layout: &Layout,

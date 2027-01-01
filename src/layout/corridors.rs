@@ -203,7 +203,7 @@ impl<'a> Corridors<'a> {
         // Aligned rows with room for one track per caption need just
         // one caption width, even when the flow direction is reversed.
         if free && (rl.y - rr.y).abs() < 1e-6 && rl.h.min(rr.h) >= bundle.span(false, o) - 1e-6 {
-            return Some(widest + 2. * o.stub + 2. * o.margin);
+            return Some(aligned_caption_gap(widest, o));
         }
         let pair_count = bundle.count;
         let face_inset = |idx: usize, r: Rect, side: Side| -> f64 {

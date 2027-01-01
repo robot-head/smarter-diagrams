@@ -10,6 +10,140 @@ fn near(x: f64, y: f64) {
 }
 
 #[test]
+fn folding_an_unbalanced_tree_uses_the_requested_page_shape() {
+    for source in [
+        include_str!("fixtures/2ced0093-merge.diagram"),
+        include_str!("fixtures/15b39110-tree.diagram"),
+    ] {
+        let wide = LayoutOptions::default();
+        let tall = LayoutOptions {
+            target_aspect_ratio: 0.6,
+            ..wide.clone()
+        };
+        let a = compile_with(source, &wide, None).unwrap();
+        let b = compile_with(source, &tall, None).unwrap();
+        let page =
+            |d: &smarter_diagrams::Diagram| smarter_diagrams::render::bounds(&d.scene, &d.layout);
+        assert!(page(&a).w > page(&a).h && page(&b).h > page(&b).w);
+        assert!(page(&a).h < page(&b).h * 0.75);
+        for d in [&a, &b] {
+            assert_eq!(common::crossings(d), 0);
+            assert!(d.layout.labels.iter().all(|p| !p.callout));
+        }
+        let canonical = LayoutOptions {
+            explore_candidates: false,
+            ..wide.clone()
+        };
+        let reference = compile_with(source, &canonical, None).unwrap();
+        assert!(a.energy(&wide).unwrap().total() <= reference.energy(&canonical).unwrap().total());
+    }
+}
+
+#[test]
+fn a_short_return_uses_the_last_two_columns_within_the_search_budget() {
+    let source = include_str!("fixtures/4b5b9c34-parallel.diagram");
+    // The six width trials for a seven-node pipeline use 132 states.
+    // A single additional state permits the shared-column drawing.
+    let draw = |shape_budget| {
+        let o = LayoutOptions {
+            shape_budget,
+            ..Default::default()
+        };
+        let d = compile_with(source, &o, None).unwrap();
+        assert_eq!(d.layout.shape_search_states, shape_budget);
+        (d.energy(&o).unwrap(), d)
+    };
+    let (before, _) = draw(132);
+    let (after, d) = draw(133);
+    assert!(after.wire < before.wire * 0.7 && after.total() < before.total());
+    let n = &d.layout.nodes;
+    near(n["n1"].x, n["n4"].x);
+    near(n["n4"].x, n["n5"].x);
+    near(n["n2"].x, n["n6"].x);
+    near(n["n5"].y, n["n6"].y);
+    assert_eq!(d.layout.labels.len(), 7);
+    assert_eq!(d.to_svg(), compile(source).unwrap().to_svg());
+}
+
+#[test]
+fn aligned_pipeline_rows_can_turn_at_a_different_bundle() {
+    let source = include_str!("fixtures/bd84449f-parallel.diagram");
+    let d = compile(source).unwrap();
+    let n = |i| d.layout.nodes[&format!("n{i}")];
+    for [a, b, c] in [[0, 1, 2], [5, 4, 3], [6, 7, 8], [11, 10, 9]] {
+        near(n(a).y, n(b).y);
+        near(n(b).y, n(c).y);
+        near(n(a).x, n(0).x);
+        near(n(b).x, n(1).x);
+        near(n(c).x, n(2).x);
+    }
+    near(d.energy(&Default::default()).unwrap().bends, 0.);
+    assert_eq!(d.layout.labels.len(), 14);
+    assert!(d.layout.labels.iter().all(|p| !p.callout));
+    assert_eq!(common::crossings(&d), 0);
+
+    // Traversal follows the path even when node declarations run backwards.
+    let (mut nodes, edges): (Vec<_>, Vec<_>) = source.lines().partition(|l| !l.contains(" -> "));
+    nodes.reverse();
+    nodes.extend(edges);
+    let reversed = compile(&nodes.join("\n")).unwrap();
+    assert_eq!(d.layout.nodes, reversed.layout.nodes);
+    assert_eq!(d.layout.routes, reversed.layout.routes);
+    assert_eq!(d.layout.labels, reversed.layout.labels);
+}
+
+#[test]
+fn a_column_grid_aligns_both_ends_to_existing_columns() {
+    // A 2–3–2 path can start over the middle stage of its return.
+    let d = compile(include_str!("fixtures/3f23eef7-parallel.diagram")).unwrap();
+    let n = &d.layout.nodes;
+    near(n["n0"].x, n["n3"].x);
+    near(n["n0"].x, n["n6"].x);
+    near(n["n4"].x, n["n5"].x);
+    assert!(n["n4"].x < n["n0"].x && n["n0"].x < n["n1"].x);
+    // For a 3–4 path, matching all the interior columns would leave
+    // Worker hanging to the left of the start of the first row.
+    let d = compile(include_str!("fixtures/3c7d0c84-parallel.diagram")).unwrap();
+    let n = &d.layout.nodes;
+    near(n["n0"].x, n["n6"].x);
+    near(n["n5"].y, n["n6"].y);
+    near(n["n2"].x, n["n3"].x);
+}
+
+#[test]
+fn a_short_vertical_elbow_gets_room_for_its_own_caption() {
+    let source = include_str!("fixtures/7164abcd-tier-07.diagram");
+    let d = compile(source).unwrap();
+    let o = LayoutOptions::default();
+    let e = d.energy(&o).unwrap();
+    assert!(e.bends <= 16. * o.weights.bend, "{e:?}");
+    assert_eq!(common::crossings(&d), 0);
+    assert_eq!(d.layout.labels.len(), 13);
+    assert!(d.layout.labels.iter().all(|label| !label.callout));
+    let p = d
+        .layout
+        .labels
+        .iter()
+        .find(|p| p.feature == "u2->u8")
+        .unwrap();
+    assert_eq!(p.text, "needs review");
+    // Between the two neighboring exits the words need to sit well
+    // below the turn to Workers and alongside the turn to Cold archive.
+    let y = d.layout.routes["u2->u7"]
+        .points
+        .iter()
+        .map(|p| p.y)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(p.bounds.top() - y > p.bounds.h);
+    let nodes = &d.layout.nodes;
+    assert!(nodes["u3"].top() - nodes["u2"].bottom() >= 2. * o.margin);
+    assert_eq!(
+        d.to_svg(),
+        compile_with(source, &o, Some(&d.layout)).unwrap().to_svg()
+    );
+}
+
+#[test]
 fn rerouting_one_of_several_crossings_keeps_the_search_bounded() {
     let o = LayoutOptions::default();
     for (source, allowed) in [

@@ -64,5 +64,23 @@
     "heading": "Read the two stacked captions",
     "text": "The upper arrow takes “validate access” to Ledger. The lower arrow returns “write” to Auth. The small marks sit on the corresponding shafts. Follow the arrowheads at opposite ends to confirm the direction.",
     "pairSha256": "5c28033bcac587c26ebf9a5950f4a20d2923d717aea8b034a759f21d9d3f3738"
+  },
+  "7164abcd-tier-07": {
+    "title": "Room below Issue token",
+    "heading": "Follow “needs review” into Cold archive",
+    "text": "Each drawing has 16 bends. The extra line of height on the right separates Issue token from Review and puts the caption farther from the neighboring route into Workers. The two paths above and two below enter Build index on either side of the straight middle path.",
+    "pairSha256": "8b2873cb06fd13433fec0488f84b14abea2e35ddd8e5a97f1a42f1fca1ee175f"
+  },
+  "bd84449f-parallel": {
+    "title": "Three arrows at the turn",
+    "heading": "Read down from API to Worker",
+    "text": "Both drawings use four rows of three. The wider API box on the right leaves enough space for “notify” and “events” to sit on the outside of the bundle. Only “accept” interrupts a line, and the drawing saves 60 px in height.",
+    "pairSha256": "a13989835d16b659a80bea00df5c5d9f9730a346c1ae223bd7d0820b1fe23d98"
+  },
+  "3f23eef7-parallel": {
+    "title": "A short first and last row",
+    "heading": "Trace both ends of the path",
+    "text": "On the left, Worker has a row to itself. Starting Browser above Checkout leaves room for a longer middle row. The three paths out of Auth run horizontally and the final “validate access” leads across to Worker, directly below Checkout.",
+    "pairSha256": "bed6e10a65362f6379f99f89ab8882fdc4477421f0a8c7e085343d65d64d53b5"
   }
 }

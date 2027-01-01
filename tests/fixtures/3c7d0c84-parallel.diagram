@@ -1,0 +1,17 @@
+n0: Browser
+n1: Gateway
+n2: Auth [shape: diamond]
+n3: Checkout
+n4: Ledger
+n5: API
+n6: Worker
+n0 -> n1: notify
+n1 -> n2
+n2 -> n3: validate access
+n3 -> n4
+n4 -> n5: notify
+n5 -> n6: apply
+n4 -> n5: write
+n3 -> n4: events
+n1 -> n2
+n1 -> n2: read

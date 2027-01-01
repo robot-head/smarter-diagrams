@@ -33,8 +33,8 @@ The [synthetic ring benchmark](nmts-synthetic.json) measures larger, nested inpu
 
 | Bundle | Raw bytes | Brotli bytes | Brotli KiB |
 | --- | ---: | ---: | ---: |
-| core | 1,469,810 | 446,579 | 436.1 |
-| runtime | 1,825,691 | 525,194 | 512.9 |
+| core | 1,474,136 | 448,515 | 438.0 |
+| runtime | 1,830,017 | 526,588 | 514.2 |
 
 The runtime extension is loaded on demand for simulation and advanced tools. Native raster/PDF export and Tree-sitter dependencies are optional and absent from the browser core. See the [raw measurements](wasm-size.json).
 
