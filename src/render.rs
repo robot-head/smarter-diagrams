@@ -1361,15 +1361,7 @@ pub(crate) fn svg_themed_with_bounds(
         }
     }
     for p in l.ports.values() {
-        let unused = p
-            .key
-            .rsplit_once('#')
-            .and_then(|(id, port)| scene.node(id).and_then(|n| n.ports.get(port)))
-            .is_some_and(|port| port.explicit)
-            && !scene
-                .edges
-                .iter()
-                .any(|edge| port_key(edge, true) == p.key || port_key(edge, false) == p.key);
+        let unused = unused_port(scene, &p.key);
         let (radius, paint) = if unused {
             (
                 2.5,

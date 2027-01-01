@@ -1,14 +1,13 @@
 //! Spatially indexed label candidates, bounded exact conflict selection and safe SDF polish.
 use crate::collections::StableSort;
 use crate::math::{cos, sin};
-use crate::spatial::{Indexed, envelope};
+use crate::spatial::{Indexed, RectIndex};
 use crate::{
     Error,
     layout::*,
     model::*,
     solver::{self, Dual},
 };
-use rstar::RTree;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -284,11 +283,11 @@ fn conflict(a: &LabelPlacement, b: &LabelPlacement) -> bool {
 // geometry indexes once, then apply the exact predicates only to hits.
 // Index complete routes so a bent line still incurs just one penalty.
 struct CaptionIndex<'a> {
-    bodies: RTree<Indexed>,
+    bodies: RectIndex,
     headers: Vec<Option<Rect>>,
-    ports: RTree<Indexed>,
+    ports: RectIndex,
     routes: Vec<&'a Route>,
-    wires: RTree<Indexed>,
+    wires: RectIndex,
 }
 
 fn path_bounds(points: &[Point]) -> Rect {
@@ -302,7 +301,7 @@ fn path_bounds(points: &[Point]) -> Rect {
 impl<'a> CaptionIndex<'a> {
     fn new(scene: &SceneGraph, l: &'a Layout) -> Self {
         let mut headers = Vec::with_capacity(scene.nodes.len());
-        let bodies = RTree::bulk_load(
+        let bodies = RectIndex::bulk_load(
             scene
                 .nodes
                 .iter()
@@ -314,7 +313,7 @@ impl<'a> CaptionIndex<'a> {
                 })
                 .collect(),
         );
-        let ports = RTree::bulk_load(
+        let ports = RectIndex::bulk_load(
             l.ports
                 .values()
                 .enumerate()
@@ -331,7 +330,7 @@ impl<'a> CaptionIndex<'a> {
                 .collect(),
         );
         let routes: Vec<_> = l.routes.values().collect();
-        let wires = RTree::bulk_load(
+        let wires = RectIndex::bulk_load(
             routes
                 .iter()
                 .enumerate()
@@ -352,7 +351,7 @@ impl<'a> CaptionIndex<'a> {
 
     fn nearby(&self, r: Rect) -> impl Iterator<Item = &'a Route> + '_ {
         self.wires
-            .locate_in_envelope_intersecting(&envelope(r.inflate(2e-6)))
+            .hits(r.inflate(2e-6))
             .map(|hit| self.routes[hit.id])
     }
 
@@ -449,6 +448,11 @@ fn feature_width(f: &Feature, scene: &SceneGraph) -> f64 {
 }
 pub(crate) const CAPTION_PADDING: f64 = 8.;
 fn caption_width(scene: &SceneGraph, id: &str, text: &str) -> f64 {
+    // A spare name has no line behind it or inline background to pad.
+    // text_width already measures the ink conservatively.
+    if scene.strata.is_empty() && unused_port(scene, id) {
+        return text_width(text);
+    }
     let scale = if scene.node(id).is_some() {
         16. / 15.
     } else {
@@ -613,10 +617,7 @@ fn needs_port_label(scene: &SceneGraph, node: &Node, port: &Port) -> bool {
     // A projected view can remove the last such use.
     let mut used = false;
     for edge in &scene.edges {
-        if [&edge.source, &edge.target]
-            .iter()
-            .any(|ep| ep.node == node.id && ep.port.as_ref() == Some(&port.id))
-        {
+        if uses_port(edge, &node.id, &port.id) {
             if edge.label.trim() != port.label.trim() {
                 return true;
             }
@@ -1485,7 +1486,7 @@ fn place_inner(
         }
         by_feature.push(ids);
     }
-    let index = RTree::bulk_load(
+    let index = RectIndex::bulk_load(
         all.iter()
             .enumerate()
             .map(|(id, c)| Indexed {
@@ -1505,7 +1506,7 @@ fn place_inner(
     }
     let mut neighbors = vec![BTreeSet::new(); features.len()];
     for (i, c) in all.iter().enumerate() {
-        for hit in index.locate_in_envelope_intersecting(&envelope(footprint(&c.label))) {
+        for hit in index.hits(footprint(&c.label)) {
             if owner[i] != owner[hit.id] && conflict(&c.label, &all[hit.id].label) {
                 conflicts[i].push(hit.id);
                 neighbors[owner[i]].insert(owner[hit.id]);
@@ -2030,6 +2031,10 @@ fn generate(
                 .count();
             escapes as f64 * 500.
         };
+        // Leave the stub open for a connection on another layer. A
+        // genuinely unused port has just a ring. Center its caption on
+        // the ring, spreading along the face if its neighbors need room.
+        let unused = scene.strata.is_empty() && unused_port(scene, &f.id);
         for (origin, origin_cost, normal_extras) in [
             (wall, 0., &[0., 20., 40., 68., 100., 136.][..]),
             (anchor, 14., &[0., 24., 52., 84.][..]),
@@ -2053,6 +2058,15 @@ fn generate(
                             }
                             let x_gap = if nx != 0. { gap + n_extra } else { 6. + along };
                             let y_gap = if ny != 0. { gap + n_extra } else { 6. + along };
+                            let (x_gap, y_gap) = if unused && !inward {
+                                if nx == 0. {
+                                    (along - w / 2., y_gap)
+                                } else {
+                                    (x_gap, along - h / 2.)
+                                }
+                            } else {
+                                (x_gap, y_gap)
+                            };
                             let bounds = Rect::new(
                                 origin.x + dx * (w / 2. + x_gap),
                                 origin.y + dy * (h / 2. + y_gap),
@@ -2064,13 +2078,19 @@ fn generate(
                             {
                                 continue;
                             }
-                            let inward_penalty = if inward { 24. } else { 0. };
+                            let inward_penalty = if !inward {
+                                0.
+                            } else if unused {
+                                96.
+                            } else {
+                                24.
+                            };
                             out.push(Candidate {
                                 label: LabelPlacement {
                                     feature: f.id.clone(),
                                     text: f.text.clone(),
                                     bounds,
-                                    anchor,
+                                    anchor: if unused { wall } else { anchor },
                                     knockout: false,
                                     callout: false,
                                     orthogonal_leader: false,
@@ -2540,7 +2560,7 @@ fn candidate_penalty(
             };
             if index
                 .bodies
-                .locate_in_envelope_intersecting(&envelope(slot))
+                .hits(slot)
                 .filter(|hit| {
                     let b = hit.bounds;
                     !scene.nodes[hit.id].container
@@ -2581,7 +2601,7 @@ fn candidate_penalty(
         if c.label.callout {
             let container_punches = index
                 .bodies
-                .locate_in_envelope_intersecting(&envelope(path_bounds(path).inflate(2e-6)))
+                .hits(path_bounds(path).inflate(2e-6))
                 .filter(|hit| {
                     scene.nodes[hit.id].container && {
                         let r = hit.bounds;
@@ -2947,12 +2967,12 @@ fn retry_component(
                 owner.insert(id, fi);
             }
         }
-        let comp_index = RTree::bulk_load(comp_entries);
+        let comp_index = RectIndex::bulk_load(comp_entries);
         let mut local_conflicts = vec![Vec::new(); all.len()];
         for &fi in component {
             for &id in &by_feature[fi] {
                 let fp = footprint(&all[id].label);
-                for hit in comp_index.locate_in_envelope_intersecting(&envelope(fp)) {
+                for hit in comp_index.hits(fp) {
                     if owner.get(&hit.id) != Some(&fi)
                         && conflict(&all[id].label, &all[hit.id].label)
                     {
@@ -3023,10 +3043,7 @@ fn clear_in_scope(
             .any(|&(p, q)| segment_hits(p, q, rect))
     };
     let node_bounds = node_clearance(label, scene);
-    for hit in index
-        .bodies
-        .locate_in_envelope_intersecting(&envelope(footprint(label).union(node_bounds)))
-    {
+    for hit in index.bodies.hits(footprint(label).union(node_bounds)) {
         let n = &scene.nodes[hit.id];
         if ignore.contains(&n.id.as_str()) {
             if n.id != label.feature
@@ -3059,7 +3076,7 @@ fn clear_in_scope(
     if port_box > 0.
         && index
             .ports
-            .locate_in_envelope_intersecting(&envelope(r.inflate(port_box * 0.5)))
+            .hits(r.inflate(port_box * 0.5))
             .any(|p| r.intersects(p.bounds.inflate(port_box * 0.5)))
     {
         return false;

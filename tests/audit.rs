@@ -24,6 +24,130 @@ fn explicit_and_inferred_children_use_their_own_shape_hints() {
 }
 
 #[test]
+fn translating_a_face_with_unused_ports_preserves_order_and_wire_length() {
+    // A disconnected port used to pull toward the page origin. Moving
+    // both boxes across it made the connected line cut across both slots.
+    for (side, from, dx, dy) in [
+        ("N", "E", 20, 0),
+        ("S", "E", 20, 0),
+        ("E", "S", 0, 20),
+        ("W", "S", 0, 20),
+    ] {
+        let mut reference = None;
+        for origin in [-40, 0, 12] {
+            let x = origin + dx;
+            let y = origin + dy;
+            let drawing = compile(&format!(
+                "a @pin(grid: {origin}, {origin})\nb @pin(grid: {x}, {y}) {{\n  port spare [side: {side}]\n  port unused [side: {side}]\n}}\na.{from} -> b.{side}\n"
+            ))
+            .unwrap();
+            let offset = |id: &str| {
+                let port = &drawing.layout.ports[id];
+                let rect = drawing.layout.nodes["b"];
+                if dx != 0 {
+                    port.point.x - rect.x
+                } else {
+                    port.point.y - rect.y
+                }
+            };
+            let local = offset("a->b:target");
+            assert!(
+                local < offset("b#spare").min(offset("b#unused")),
+                "{side} at {origin}"
+            );
+            let wire = drawing.energy(&LayoutOptions::default()).unwrap().wire;
+            let first = *reference.get_or_insert(wire);
+            assert!((wire - first).abs() < 1e-6, "{side} at {origin}");
+        }
+    }
+}
+
+#[test]
+fn unused_names_line_up_with_their_own_markers_on_all_four_faces() {
+    for side in ["N", "S", "E", "W", ""] {
+        let face = if side.is_empty() {
+            String::new()
+        } else {
+            format!(" [side: {side}]")
+        };
+        let d = compile(&format!(
+            "api {{ port spare1{face}; port spare2{face}; port spare3{face} }}"
+        ))
+        .unwrap();
+        assert_eq!(d.layout.labels.len(), 3);
+        for label in &d.layout.labels {
+            let port = &d.layout.ports[&label.feature];
+            let (nx, ny) = port.side.normal();
+            let dx = label.bounds.x - port.point.x;
+            let dy = label.bounds.y - port.point.y;
+            assert!(!label.callout && !label.knockout);
+            assert!((dx * ny - dy * nx).abs() < 1., "{side} {label:?}");
+            assert!(dx * nx + dy * ny > 0.);
+            assert!(label.anchor.distance(port.point) < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn optional_room_for_names_can_yield_to_pins() {
+    let draw = |distance| {
+        compile(&format!(
+            "a: Gateway @pin(grid: 0,0)
+b: \"Event API\" [shape: cache] @pin(grid: -{distance},0) {{
+  port spare1 [side: N]
+  port spare2 [side: N]
+  port spare3 [side: N]
+}}
+b.N -> a.W: read"
+        ))
+        .unwrap()
+    };
+    let roomy = draw(32);
+    let tight = draw(11);
+    assert!(tight.layout.nodes["b"].w < roomy.layout.nodes["b"].w);
+    assert_eq!(
+        tight.layout.nodes["b"].x,
+        -11. * LayoutOptions::default().grid
+    );
+    for drawing in [roomy, tight] {
+        assert_eq!(drawing.layout.labels.len(), 4);
+        assert_eq!(drawing.layout.routes.len(), 1);
+        drawing.energy(&LayoutOptions::default()).unwrap();
+    }
+}
+
+#[test]
+fn a_rounding_tie_keeps_the_same_elbow_after_translation() {
+    // Either end of the run can take the last turn at the same cost.
+    // The fractional width of the node exposes a tiny sum difference.
+    let path = |base| {
+        let x = base - 36;
+        let d = compile(&format!(
+            "a: Gateway @pin(grid: {base},{base})
+b: Dispatch @pin(grid: {x},{base}) {{
+  port spare1 [side: N]
+  port spare2 [side: N]
+  port spare3 [side: N]
+}}
+b.N -> a.W: close"
+        ))
+        .unwrap();
+        let center = d.layout.nodes["b"];
+        d.layout.routes["b->a"]
+            .points
+            .iter()
+            .map(|p| p.offset(-center.x, -center.y))
+            .collect::<Vec<_>>()
+    };
+    let left = path(-72);
+    let right = path(72);
+    assert_eq!(left.len(), right.len());
+    for (p, q) in left.iter().zip(right) {
+        assert!(p.distance(q) < 1e-6, "{p:?} vs {q:?}");
+    }
+}
+
+#[test]
 fn numbered_flow_badges_clear_the_highlighted_stroke() {
     for (from, to, axis) in [("S", "N", "col"), ("E", "W", "row")] {
         let d = compile(&format!(

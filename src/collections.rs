@@ -32,32 +32,53 @@ fn indirect_sort<T>(items: &mut [T], compare: &mut dyn FnMut(&T, &T) -> Ordering
         return;
     }
 
-    #[inline(never)]
-    fn order(indices: &mut [usize], compare: &mut dyn FnMut(usize, usize) -> Ordering) {
-        for (i, slot) in indices.iter_mut().enumerate() {
-            *slot = i;
-        }
-        // Break ties by input position to preserve declaration order.
-        indices.sort_unstable_by(|&a, &b| compare(a, b).then(a.cmp(&b)));
+    // Only the comparison and the actual swap depend on T. Keep the
+    // scratch space and the permutation loop shared across element types.
+    struct Slice<'a, T> {
+        items: &'a mut [T],
+        compare: &'a mut dyn FnMut(&T, &T) -> Ordering,
     }
+    impl<T> Slots for Slice<'_, T> {
+        fn compare(&mut self, a: usize, b: usize) -> Ordering {
+            (self.compare)(&self.items[a], &self.items[b])
+        }
+        fn swap(&mut self, a: usize, b: usize) {
+            self.items.swap(a, b);
+        }
+    }
+    order(items.len(), &mut Slice { items, compare });
+}
 
+#[cfg(any(target_arch = "wasm32", test))]
+trait Slots {
+    fn compare(&mut self, a: usize, b: usize) -> Ordering;
+    fn swap(&mut self, a: usize, b: usize);
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[inline(never)]
+fn order(len: usize, slots: &mut dyn Slots) {
     let mut local = [0; 16];
     let mut heap;
-    let from = if items.len() <= local.len() {
-        &mut local[..items.len()]
+    let from = if len <= local.len() {
+        &mut local[..len]
     } else {
-        heap = vec![0; items.len()];
+        heap = vec![0; len];
         &mut heap[..]
     };
-    order(from, &mut |a, b| compare(&items[a], &items[b]));
+    for (i, slot) in from.iter_mut().enumerate() {
+        *slot = i;
+    }
+    // Break ties by input position to preserve declaration order.
+    from.sort_unstable_by(|&a, &b| slots.compare(a, b).then(a.cmp(&b)));
     // Walk each permutation cycle once. Mark a destination as fixed
     // immediately after its requested element has reached it.
-    for start in 0..items.len() {
+    for start in 0..len {
         let mut i = start;
         while from[i] != start {
             let j = from[i];
             from[i] = i;
-            items.swap(i, j);
+            slots.swap(i, j);
             i = j;
         }
         from[i] = i;

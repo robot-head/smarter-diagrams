@@ -2,29 +2,12 @@
 use crate::collections::{CollectTree, StableSort};
 use crate::math::sin;
 use crate::{Error, layout::*, model::*, views};
-use rstar::{AABB, RTree, RTreeObject};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-// One rectangle index for placement, routing and validation. The tree
-// only rejects distant candidates. Final tests retain the solver's exact
-// tolerances for contact with a wall or a parallel segment.
-#[derive(Clone)]
-pub(crate) struct Indexed {
-    pub id: usize,
-    pub bounds: Rect,
-}
-impl RTreeObject for Indexed {
-    type Envelope = AABB<[f64; 2]>;
-    fn envelope(&self) -> Self::Envelope {
-        envelope(self.bounds)
-    }
-}
-pub(crate) fn envelope(r: Rect) -> AABB<[f64; 2]> {
-    AABB::from_corners([r.left(), r.top()], [r.right(), r.bottom()])
-}
+mod index;
+pub(crate) use index::{Indexed, RectIndex};
 
-pub(crate) type RectIndex = RTree<Indexed>;
 pub(crate) fn node_index(scene: &SceneGraph, layout: &Layout) -> RectIndex {
     index_nodes(scene, |id| layout.nodes[&scene.nodes[id].id])
 }

@@ -572,6 +572,14 @@ fn compute_base_sizes(
     locks: &PinLockInfo,
     o: &LayoutOptions,
 ) -> Result<Vec<Point>, Error> {
+    measure_nodes(scene, locks, o, false)
+}
+fn measure_nodes(
+    scene: &SceneGraph,
+    locks: &PinLockInfo,
+    o: &LayoutOptions,
+    room_for_names: bool,
+) -> Result<Vec<Point>, Error> {
     let n = scene.nodes.len();
     let mut sizes = Vec::with_capacity(n);
     // Named ports are measured once from the node declaration. Anonymous
@@ -713,12 +721,32 @@ fn compute_base_sizes(
             let mut min = 0f64;
             let mut named_ratios: Vec<(f64, f64)> = Vec::new();
             let mut fixed_count = 0usize;
+            let mut pitch = 0_f64;
+            let mut spare_count = 0_usize;
             for p in node.ports.values() {
-                if p.constraint.side() == Some(side) {
+                let spare = room_for_names
+                    && p.explicit
+                    && !p.label.is_empty()
+                    && p.constraint.side().unwrap_or(Side::E) == side
+                    && !matches!(
+                        p.constraint,
+                        PortConstraint::FixedRatio { .. } | PortConstraint::FixedPos { .. }
+                    )
+                    && !scene.edges.iter().any(|e| uses_port(e, &node.id, &p.id));
+                if spare || p.constraint.side() == Some(side) {
                     if !(is_record_shape(&node.shape)
                         && matches!(p.constraint, PortConstraint::FixedPos { .. }))
                     {
                         fixed_count += 1;
+                    }
+                    if spare {
+                        let span = if horiz {
+                            crate::labels::text_width(&p.label)
+                        } else {
+                            crate::labels::text_height(&p.label)
+                        };
+                        spare_count += 1;
+                        pitch = pitch.max(span + 6.);
                     }
                     match p.constraint {
                         PortConstraint::FixedPos { offset_grid, .. } => {
@@ -790,6 +818,13 @@ fn compute_base_sizes(
                         min = min.max(pair[0].1.max(pair[1].1) / diff);
                     }
                 }
+            }
+            if spare_count != 0 && fixed_count > 1 {
+                // Only the unconnected ports need a full caption pitch.
+                // Preserve the usual spacing for the rest of a large fan.
+                let named = spare_count.min(fixed_count - 1);
+                min = min
+                    .max(named as f64 * pitch + (fixed_count + 1 - named) as f64 * o.port_spacing);
             }
             if horiz {
                 w = w.max(min);
@@ -2793,7 +2828,28 @@ pub fn layout(
     // fresh layout so topology presentation also works in a running editor.
     let previous =
         previous.filter(|prior| scene.nodes.iter().any(|n| prior.nodes.contains_key(&n.id)));
-    layout_pass(scene, options, previous, 1., Packing::Normal, None)
+    let room = scene.strata.is_empty()
+        && scene
+            .nodes
+            .iter()
+            .any(|n| n.ports.values().any(|p| p.explicit));
+    if room {
+        // Space for names is optional. With tight pins, keep the original
+        // box sizes and let the caption solver stagger the text.
+        if let Ok(layout) =
+            layout_pass(scene, options, previous, 1., Packing::Normal, Sizing::Roomy)
+        {
+            return Ok(layout);
+        }
+    }
+    layout_pass(
+        scene,
+        options,
+        previous,
+        1.,
+        Packing::Normal,
+        Sizing::Minimum,
+    )
 }
 
 /// Project only the edges internal to a stratum. Its terminal dimensions
@@ -2803,7 +2859,20 @@ pub(crate) fn layout_plane(
     options: &LayoutOptions,
     sizes: &[Point],
 ) -> Result<Layout, Error> {
-    layout_pass(scene, options, None, 1., Packing::Normal, Some(sizes))
+    layout_pass(
+        scene,
+        options,
+        None,
+        1.,
+        Packing::Normal,
+        Sizing::Plane(sizes),
+    )
+}
+#[derive(Clone, Copy)]
+enum Sizing<'a> {
+    Roomy,
+    Minimum,
+    Plane(&'a [Point]),
 }
 struct CandidateInput<'a> {
     corridors: &'a Corridors<'a>,
@@ -3416,7 +3485,7 @@ fn layout_pass(
     previous: Option<&Layout>,
     spacing: f64,
     packing: Packing,
-    plane_sizes: Option<&[Point]>,
+    sizing: Sizing<'_>,
 ) -> Result<Layout, Error> {
     let o = options;
     validate_model(scene, o)?;
@@ -3437,7 +3506,7 @@ fn layout_pass(
         }
         // The semantic key matched but the cached geometry was damaged.
         // Do not feed that same layout back into the incremental solver.
-        return layout_pass(scene, options, None, spacing, packing, plane_sizes);
+        return layout_pass(scene, options, None, spacing, packing, sizing);
     }
     if let Some(prior) = previous.filter(|p| p.cache_config == cache_config)
         && let Some(mut local) = local_query(scene, options, prior, &entity_keys)
@@ -3458,9 +3527,9 @@ fn layout_pass(
         .map(|node| effective_annotations(scene, &node.id, &node.annotations, o.variant.as_deref()))
         .collect();
     let locks = parse_pin_locks(&annotations, o)?;
-    let base_sizes = match plane_sizes {
-        Some(sizes) => sizes.to_vec(),
-        None => compute_base_sizes(scene, &locks, o)?,
+    let base_sizes = match sizing {
+        Sizing::Plane(sizes) => sizes.to_vec(),
+        _ => measure_nodes(scene, &locks, o, matches!(sizing, Sizing::Roomy))?,
     };
 
     let input = CandidateInput {
@@ -3905,7 +3974,7 @@ fn layout_pass(
                 if previous.is_none() && spacing < 2.25 && !has_hard_geometry {
                     // Caption space is part of fresh layout feasibility. Retry with
                     // more whitespace rather than rejecting an unconstrained graph.
-                    return layout_pass(scene, options, None, spacing * 1.5, packing, plane_sizes);
+                    return layout_pass(scene, options, None, spacing * 1.5, packing, sizing);
                 }
                 crate::labels::place_with_fallback(scene, o, &out)?
             }
@@ -3978,7 +4047,7 @@ fn layout_pass(
                 if current == [0; 6] {
                     break;
                 }
-                let Ok(trial) = layout_pass(scene, o, None, spacing, candidate, plane_sizes) else {
+                let Ok(trial) = layout_pass(scene, o, None, spacing, candidate, sizing) else {
                     continue;
                 };
                 let after = defects(&trial);
@@ -4013,7 +4082,7 @@ fn layout_pass(
         && (1..=128).contains(&scene.edges.len())
         && !has_hard_geometry
         && !edge_annotations
-        && plane_sizes.is_none()
+        && !matches!(sizing, Sizing::Plane(_))
         && out.reused_routes == 0
         && previous.is_none_or(|_| out.stability.squared_drift > 1e-6)
     {
@@ -4556,9 +4625,7 @@ fn choose_attachment_pair(
     let is_ancestor = |k: usize| anc.contains(&scene.nodes[k].id);
     let nearby = |a, b| {
         let area = crate::spatial::span(a, b).inflate(o.margin.max(4.) + 1e-6);
-        obstacles
-            .locate_in_envelope_intersecting(&crate::spatial::envelope(area))
-            .map(|hit| (hit.id, &rects[hit.id]))
+        obstacles.hits(area).map(|hit| (hit.id, &rects[hit.id]))
     };
     let src_side = effective_ep_side(scene, &e.source, ai);
     let dst_side = effective_ep_side(scene, &e.target, bi);
@@ -5185,17 +5252,40 @@ fn choose_port_sides(
         for p in n.ports.values() {
             let key = format!("{}#{}", n.id, p.id);
             if seen.insert(key.clone()) {
+                // An unconnected port has no peer to pull it toward a
+                // corner. Sort it at the middle of this wall. Using the
+                // world origin instead changes the order on translation
+                // and can put a local line across several reserved exits.
+                let side = p.constraint.side().unwrap_or(Side::E);
                 out.push(PortRequest {
                     key,
                     node: i,
-                    side: p.constraint.side().unwrap_or(Side::E),
+                    side,
                     spec: p.constraint.clone(),
-                    target: 0.,
+                    target: match side {
+                        Side::N | Side::S => rects[i].x,
+                        Side::E | Side::W => rects[i].y,
+                    },
                 });
             }
         }
     }
     out
+}
+pub(crate) fn uses_port(edge: &Edge, node: &str, name: &str) -> bool {
+    [&edge.source, &edge.target]
+        .iter()
+        .any(|ep| ep.port.as_deref() == Some(name) && ep.node == node)
+}
+pub(crate) fn unused_port(scene: &SceneGraph, key: &str) -> bool {
+    let Some((node, name)) = key.rsplit_once('#') else {
+        return false;
+    };
+    scene
+        .node(node)
+        .and_then(|n| n.ports.get(name))
+        .is_some_and(|p| p.explicit)
+        && !scene.edges.iter().any(|e| uses_port(e, node, name))
 }
 pub fn port_key(edge: &Edge, source: bool) -> String {
     // When a hidden junction contracts into several visible connections,
@@ -5735,6 +5825,14 @@ fn assign_ports<'a>(
         let pitch = len / (count + 1) as f64;
         let inset = (2. * o.corner).max(o.port_spacing);
         if count >= 2
+            && pitch > o.corner
+            && scene.strata.is_empty()
+            && ps.iter().any(|p| peer_at(&p.key).is_none())
+        {
+            // Keep an empty slot clear of the nearest attached line.
+            let margin = o.corner.max(o.port_spacing).min(pitch);
+            (margin, (len - 2. * margin) / (count - 1) as f64)
+        } else if count >= 2
             && pitch > inset
             && matches!(side, Side::E | Side::W)
             && let Some(peer) = peer_at(&ps[0].key)
@@ -6968,11 +7066,8 @@ pub(crate) fn validate_geometry(
     let index = crate::spatial::node_index(scene, l);
     for (i, a) in scene.nodes.iter().enumerate() {
         let ra = l.nodes[&a.id];
-        let query = crate::spatial::envelope(ra);
-        for hit in index
-            .locate_in_envelope_intersecting(&query)
-            .filter(|h| h.id > i)
-        {
+
+        for hit in index.hits(ra).filter(|h| h.id > i) {
             let b = &scene.nodes[hit.id];
             if ra.intersects(l.nodes[&b.id])
                 && !has_ancestor(scene, &a.id, &b.id)

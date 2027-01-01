@@ -226,13 +226,43 @@ fn a_wide_caption_on_a_terminal_run_sits_nearer_its_own_arrow() {
 }
 
 #[test]
-fn a_long_return_centers_its_caption_on_the_open_run() {
+fn the_large_cycle_connects_worker_to_gateway_directly() {
     let d = compile(include_str!("fixtures/quality/5eed1203-cycle.diagram")).unwrap();
+    assert_eq!(crossings(&d), 0);
+    assert!(straight(&d.layout.routes["n9->n10"].points));
     let label = d
         .layout
         .labels
         .iter()
         .find(|l| l.feature == "n9->n10")
+        .unwrap();
+    assert!(!label.callout && (label.slide - 0.5).abs() < 0.02);
+    // The old route took the long way around the cycle. Avoid trading a
+    // shorter wire for a much taller canvas when laying out the new ring.
+    let o = LayoutOptions::default();
+    let energy = d.energy(&o).unwrap();
+    assert!(energy.bends <= 8. * o.weights.bend, "{energy:?}");
+    assert!(render::bounds(&d.scene, &d.layout).h <= 860.);
+}
+
+#[test]
+fn a_long_return_centers_its_caption_on_the_open_run() {
+    // Force a return with the halfway point of the path near the bend.
+    // The unconstrained cycle above no longer needs this detour.
+    let d = compile(
+        "worker: Worker @pin(grid: 0,30)
+service: Service @pin(grid: 30,0)
+middle: Other @pin(grid: 0,0)
+service.W -> middle.E: ack
+middle.S -> worker.N: work
+worker.W -> service.N: send",
+    )
+    .unwrap();
+    let label = d
+        .layout
+        .labels
+        .iter()
+        .find(|l| l.feature == "worker->service")
         .unwrap();
     assert!(!label.callout && label.horizontal);
     let run = d.layout.routes[&label.feature]

@@ -412,8 +412,28 @@ fn cuts(scene: &SceneGraph, o: &LayoutOptions, l: &Layout, horizontal: bool) -> 
     for node in &scene.nodes {
         keep(with_top_extra(node, l.nodes[&node.id]).inflate(room));
     }
-    for p in l.routes.values().flat_map(|r| &r.points) {
-        keep(Rect::new(p.x, p.y, 2. * guard, 2. * guard));
+    // Keep the pitch chosen for a distributed row or column. Collapsing
+    // every gap equally still satisfies the equations but can consume the
+    // space reserved for moving a member out of the group. Free space
+    // outside the group and on the other axis can still contract.
+    for relation in &scene.relations {
+        if relation.distribute
+            && (relation.axis == Axis::Row) == horizontal
+            && let Some(span) = relation
+                .members
+                .iter()
+                .map(|id| l.nodes[id])
+                .reduce(Rect::union)
+        {
+            keep(span);
+        }
+    }
+    // Artificial midpoints on a straight shaft can slide with the
+    // caption. Only changes of direction must keep a rigid clearance.
+    for route in l.routes.values() {
+        for p in crate::routing::coalesced(&route.points) {
+            keep(Rect::new(p.x, p.y, 2. * guard, 2. * guard));
+        }
     }
     for label in &l.labels {
         if !label.callout && l.routes.contains_key(&label.feature) {
@@ -444,7 +464,7 @@ fn cuts(scene: &SceneGraph, o: &LayoutOptions, l: &Layout, horizontal: bool) -> 
     let mut end = -f64::INFINITY;
     let mut cuts = Vec::new();
     for (lo, hi) in occupied {
-        if end.is_finite() && lo - end >= o.grid.max(1e-5) - 1e-6 {
+        if end.is_finite() && lo - end >= (o.grid * 0.5).max(1e-5) - 1e-6 {
             cuts.push((end, lo - end));
         }
         end = end.max(hi);
@@ -508,6 +528,24 @@ fn preserves_clearance(layout: &Layout) -> bool {
     })
 }
 
+// Keep both kinds of edit within the same visibility constraints.
+fn improves(
+    scene: &SceneGraph,
+    trial: &Layout,
+    work: LayoutEnergy,
+    cost: &LayoutEnergy,
+    defects: [usize; 3],
+) -> bool {
+    work.total() < cost.total() - 1e-6
+        && work.crossings <= cost.crossings
+        && work.detours <= cost.detours + 1e-6
+        && crate::labels::caption_defects(trial)
+            .into_iter()
+            .zip(defects)
+            .all(|(a, b)| a <= b)
+        && crate::labels::placements_clear(scene, trial)
+}
+
 /// Bounded coordinate descent with backtracking. Keep the original
 /// drawing whenever a change would cost more than the work it saves.
 pub(super) fn relax(
@@ -543,17 +581,10 @@ pub(super) fn relax(
                 trial.stability = stability(scene, prior, &trial);
             }
             let work = evaluate(scene, o, &trial, false);
-            if work.total() < cost.total() - 1e-6
-                && work.captions <= cost.captions + o.weights.pill * 0.2
-                && work.crossings <= cost.crossings
-                && work.detours <= cost.detours + 1e-6
-                && crate::labels::caption_defects(&trial)
-                    .into_iter()
-                    .zip(defects)
-                    .all(|(a, b)| a <= b)
+            if work.captions <= cost.captions + o.weights.pill * 0.2
+                && improves(scene, &trial, work, cost, defects)
                 && validate_geometry(scene, &trial, o).is_ok()
                 && crate::labels::captions_match(scene, &trial, o)
-                && crate::labels::placements_clear(scene, &trial)
             {
                 winner = Some(trial);
                 *cost = work;
@@ -568,12 +599,132 @@ pub(super) fn relax(
             *out = trial;
         }
     }
+    if prior.is_none() {
+        improve_returns(scene, o, out, best);
+    }
+}
+
+// A return can turn on either end of a clear lane at identical wire and
+// bend cost. Check the caption and fitted frame after routing and packing.
+// Restrict this to fresh drawings to preserve the user's mental map on edits.
+fn improve_returns(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    out: &mut Layout,
+    mut best: Option<LayoutEnergy>,
+) {
+    let mut budget = 3;
+    for edge in &scene.edges {
+        if budget == 0 {
+            break;
+        }
+        if !out
+            .labels
+            .iter()
+            .any(|l| l.feature == edge.id && l.knockout && !l.horizontal && !l.callout)
+        {
+            continue;
+        }
+        let Some(shifted) = crate::routing::extend_return(scene, o, out, edge) else {
+            continue;
+        };
+        // Lane polishing can change which caption slots are available.
+        // Compare a fresh placement on the existing path once, before
+        // accepting any of the proposed lane changes.
+        let current = (budget == 3).then(|| out.clone());
+        budget -= 1;
+        let cost = best.get_or_insert_with(|| evaluate(scene, o, out, false));
+        // An end-to-midpoint slide saves one centeredness weight. Require
+        // more to change a finished drawing, then keep the cheaper trial.
+        let threshold = cost.total() - o.weights.centeredness;
+        for mut trial in [current, Some(shifted)].into_iter().flatten() {
+            trial.labels.clear();
+            if validate_geometry(scene, &trial, o).is_err() {
+                continue;
+            }
+            let Ok(labels) = crate::labels::place(scene, o, &trial) else {
+                continue;
+            };
+            trial.labels = labels;
+            crate::labels::polish_channels(scene, o, &mut trial);
+            let work = evaluate(scene, o, &trial, false);
+            if work.total() < threshold - 1e-6
+                && preserves_clearance(&trial)
+                && improves(
+                    scene,
+                    &trial,
+                    work,
+                    cost,
+                    crate::labels::caption_defects(out),
+                )
+            {
+                *cost = work;
+                *out = trial;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::compile;
+
+    #[test]
+    fn a_return_can_save_frame_space_without_shortening_its_wire() {
+        let o = LayoutOptions::default();
+        let d = compile(include_str!("../../tests/fixtures/a90ab385-dag.diagram")).unwrap();
+        let id = "n2->n7";
+        let mut trial = d.layout.clone();
+        let caption = trial.labels.iter_mut().find(|l| l.feature == id).unwrap();
+        assert!(caption.horizontal && !caption.callout);
+        // Replay the previous feasible choice, a gap on the right-hand
+        // vertical run. Keep every other caption and all geometry fixed.
+        let run = crate::routing::coalesced(&trial.routes[id].points);
+        let vertical = run
+            .windows(2)
+            .find(|p| (p[1].y - p[0].y).abs() > 200.)
+            .unwrap();
+        caption.horizontal = false;
+        caption.knockout = true;
+        // Leave a stub and a margin between the text and the bend.
+        caption.anchor = vertical[1].offset(0., -(o.stub + o.margin + caption.bounds.h / 2.));
+        caption.bounds.x = caption.anchor.x;
+        caption.bounds.y = caption.anchor.y;
+        crate::labels::attach_edges(&mut trial.labels, &trial.routes);
+        assert!(crate::labels::placements_clear(&d.scene, &trial));
+        let before = energy(&d.scene, &trial, &o).unwrap();
+
+        improve_returns(&d.scene, &o, &mut trial, None);
+        let after = energy(&d.scene, &trial, &o).unwrap();
+        assert!(
+            trial
+                .labels
+                .iter()
+                .any(|l| l.feature == id && l.horizontal && !l.callout)
+        );
+        assert!((before.wire - after.wire).abs() < 1e-6);
+        assert_eq!(before.bends, after.bends);
+        assert!(after.total() < before.total() && after.frame < before.frame);
+    }
+
+    #[test]
+    fn straight_shaft_subdivision_does_not_change_the_available_space() {
+        let o = LayoutOptions::default();
+        let d = compile("a @pin(grid: 0,0)\nb @pin(grid: 50,0)\na.E -> b.W: fetch").unwrap();
+        let mut split = d.layout.clone();
+        let p = &mut split.routes.get_mut("a->b").unwrap().points;
+        let a = p[1];
+        let end = p.len() - 2;
+        let b = p[end];
+        p.splice(
+            2..end,
+            (1..32).map(|i| a.offset((b.x - a.x) * i as f64 / 32., 0.)),
+        );
+        let gaps = cuts(&d.scene, &o, &d.layout, true);
+        assert!(!gaps.is_empty());
+        assert_eq!(gaps, cuts(&d.scene, &o, &split, true));
+    }
 
     #[test]
     fn descent_removes_slack_and_respects_the_cost_of_moving_a_previous_drawing() {

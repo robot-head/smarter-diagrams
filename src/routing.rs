@@ -4,7 +4,7 @@ use crate::{
     Error,
     layout::*,
     model::*,
-    spatial::{self, Indexed, RectIndex, envelope},
+    spatial::{self, Indexed, RectIndex},
 };
 use std::{cmp::Ordering, collections::BinaryHeap};
 
@@ -54,8 +54,10 @@ impl Ord for Queue {
         b.priority
             .total_cmp(&self.priority)
             .then_with(|| self.g.total_cmp(&b.g))
-            .then_with(|| b.point.x.to_bits().cmp(&self.point.x.to_bits()))
-            .then_with(|| b.point.y.to_bits().cmp(&self.point.y.to_bits()))
+            // Preserve the tie order across the origin. Float bit patterns
+            // reverse the ordering of negative coordinates.
+            .then_with(|| b.point.x.total_cmp(&self.point.x))
+            .then_with(|| b.point.y.total_cmp(&self.point.y))
             .then_with(|| (b.state % 4).cmp(&(self.state % 4)))
             .then_with(|| b.state.cmp(&self.state))
     }
@@ -182,8 +184,7 @@ fn obstacles_in(
         }
     };
     if let Some((index, bounds)) = near {
-        for entry in index.locate_in_envelope_intersecting(&envelope(bounds.inflate(margin + 1e-6)))
-        {
+        for entry in index.hits(bounds.inflate(margin + 1e-6)) {
             visit(&scene.nodes[entry.id]);
         }
     } else {
@@ -1716,7 +1717,7 @@ fn shift_runs(
                 let end = if j == i { i - 1 } else { i + 2 };
                 let old = normal(pts[j]) - normal(pts[end]);
                 let after = old + shift;
-                if old * after <= 0. || after.abs() < o.stub.min(old.abs()) {
+                if old * after <= 0. || after.abs() + 1e-6 < o.stub.min(old.abs()) {
                     return None;
                 }
                 if horizontal {
@@ -1747,6 +1748,27 @@ fn shift_runs(
         }
     }
     Some(trial)
+}
+
+/// Move the final jog of a return to the target stub. The two
+/// horizontal runs must point the same way so the move trades equal
+/// lengths and preserves the turn count. Recheck both nearby lanes.
+pub(crate) fn extend_return(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &Layout,
+    edge: &Edge,
+) -> Option<Layout> {
+    let points = coalesced(&l.routes[&edge.id].points);
+    let [.., a, b, c, d] = points.as_slice() else {
+        return None;
+    };
+    let dx = l.ports[&port_key(edge, false)].stub.x - c.x;
+    if (c.y - d.y).abs() > 1e-6 || dx * (b.x - a.x) <= 1e-6 {
+        return None;
+    }
+    let jog = points.len() - 3;
+    shift_runs(scene, o, l, false, dx, vec![(edge, points, vec![jog])])
 }
 
 /// Insert an empty strip in an unconstrained layout. A cut through a
@@ -2157,11 +2179,8 @@ pub(crate) fn separated_routes(
     let index = RectIndex::bulk_load(entries);
     let margin = direct_spacing.unwrap_or(0.) + 2e-6;
     for (i, &(owner, a, b)) in segments.iter().enumerate() {
-        let query = envelope(spatial::span(a, b).inflate(margin));
-        for item in index
-            .locate_in_envelope_intersecting(&query)
-            .filter(|e| e.id > i)
-        {
+        let query = spatial::span(a, b).inflate(margin);
+        for item in index.hits(query).filter(|e| e.id > i) {
             let (other, c, d) = segments[item.id];
             if other != owner
                 && (unwanted_overlap(scene, l, owner, other, &[a, b], &[c, d]) > 1e-6
@@ -3811,7 +3830,9 @@ fn shortest_path<const ASTAR: bool>(
             }
             let total =
                 q.g + turns(d, arrival) * o.weights.bend + exit_cross_cost(p, d, arrival, &segs);
-            if total < best {
+            // Match the relaxation tolerance below so roundoff alone
+            // cannot move an elbow to the opposite end of a long run.
+            if total + 1e-8 < best {
                 best = total;
                 finish = Some(q.state);
             }
@@ -5156,6 +5177,14 @@ mod ordering_tests {
             for b in entries {
                 assert_eq!(a == b, a.cmp(&b) == Ordering::Equal);
             }
+        }
+    }
+    #[test]
+    fn tied_states_keep_their_spatial_order_across_the_origin() {
+        let entry = |x, y| Queue::new(12., 3., Point::new(x, y), 2);
+        for c in [-5., -1., 1.] {
+            assert!(entry(c, c) > entry(c + 2., c));
+            assert!(entry(c, c) > entry(c, c + 2.));
         }
     }
     #[test]
