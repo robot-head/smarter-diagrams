@@ -18,7 +18,11 @@ Each node belongs to one layer. A child inherits its parent's layer unless it na
 
 `spatial::strata(scene, options, theta)` lays out each plane independently. It measures the ports for links that will leave the plane before choosing node sizes. Free rows may reverse their reading order to untangle links between layers. The arrows still point from the declared source to the declared target. Tilt ranges from zero to `π/4` radians. Changing it shifts the planes horizontally and leaves the shapes and type upright.
 
-The browser draws inter-plane links as dashed arrows. Read their captions in the gaps between layers. A link that skips a layer can go around the outside of the stack. Numbered flows continue across layers. The browser tries WebGPU for fills and keeps the outlines, arrows and type in SVG. If the adapter or submission fails, SVG also supplies the fills. The tilt control works in both modes.
+The browser draws links between layers as dashed arrows. Each line passes through its own caption. A link that skips a layer can go around the outside of the stack. Numbered flows continue across layers.
+
+Arrows on the same side of a node spread out into separate tracks. Wide fans stagger their turns to keep neighboring lines visible at shallow angles. The router can exchange anonymous slots on the same side. Naming a port keeps the attachment fixed, so two arrows using the same named port still meet at that point. The [stack examples](/reference/audit#following-connections-between-layers) show the tradeoff between separation and path length.
+
+The browser tries WebGPU for fills and keeps the outlines, arrows and type in SVG. If the adapter or submission fails, SVG also supplies the fills. The tilt control works in both modes.
 
 The two source editors update independently. If a source is invalid, the affected panel retains the last drawing it could render. The status above the panels identifies the failed operation.
 

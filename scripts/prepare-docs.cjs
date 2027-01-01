@@ -20,8 +20,11 @@ if (release) for (const file of required) if (!fs.existsSync(path.join(root, fil
 for (const dir of ['demo', 'api', 'evidence', 'examples', 'generated']) fs.rmSync(path.join(publicDir, dir), { recursive: true, force: true });
 copy(path.join(root, 'web'), path.join(publicDir, 'demo'));
 if (fs.existsSync(path.join(root, 'target/doc'))) copy(path.join(root, 'target/doc'), path.join(publicDir, 'api'));
-for (const file of ['benchmarks.csv', 'browser-benchmark.json', 'wasm-size.json', 'github-plan.json', 'layout-audit.json', 'layout-exploration.json', 'layout-quality-review.json']) copy(path.join(root, 'docs', file), path.join(publicDir, 'evidence', file));
-copy(path.join(root, 'docs/layout-comparison.png'), path.join(publicDir, 'evidence/layout-comparison.png'));
+for (const file of ['benchmarks.csv', 'browser-benchmark.json', 'nmts-synthetic.json', 'wasm-size.json', 'github-plan.json', 'layout-audit.json', 'layout-exploration.json', 'layout-quality-review.json', 'layout-energy-notes.json']) copy(path.join(root, 'docs', file), path.join(publicDir, 'evidence', file));
+for (const kind of ['layout', 'label', 'energy', 'stack']) {
+  const file = `${kind}-comparison.png`;
+  copy(path.join(root, 'docs', file), path.join(publicDir, 'evidence', file));
+}
 copy(path.join(root, 'docs/requirements'), path.join(publicDir, 'evidence/requirements'));
 fs.mkdirSync(path.join(root, 'site/reference'), { recursive: true });
 for (const file of ['architecture', 'audit', 'performance', 'verification', 'licensing']) {
@@ -33,7 +36,7 @@ for (const file of ['architecture', 'audit', 'performance', 'verification', 'lic
     if (target === 'requirements/') return '](/evidence/requirements/RFC-001.txt)';
     if (target.startsWith('../')) return `](https://github.com/robot-head/smarter-diagrams/blob/main/${target.slice(3)})`;
     if (target.startsWith('requirements/')) return `](/evidence/${target})`;
-    if (target.endsWith('.md')) return `](/reference/${target.replace(/\.md$/, '')})`;
+    if (/\.md(?:#|$)/.test(target)) return `](/reference/${target.replace(/\.md(?=#|$)/, '')})`;
     return `](/evidence/${target})`;
   });
   fs.writeFileSync(path.join(root, 'site/reference', `${file}.md`), `---\neditLink: false\n---\n\n${text}`);

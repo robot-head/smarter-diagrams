@@ -9,21 +9,34 @@ cargo fmt --check
 cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo test --locked --all-features
 cargo build --locked --all-features
-cargo bench --bench pipeline
+cargo bench --locked --bench pipeline
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
+node scripts/measure-wasm.cjs
 ```
 
-The native suite covers 2,100 generated malformed inputs, exact trivia retention, stale/invalid patches, geometry, cyclic cores, dependent active constraints, mental-map behavior, Unicode, finite-state counterexamples, fluid mass conservation, drift hydration, morphs and visible native-export glyphs. [GitHub CI](../.github/workflows/ci.yml) repeats formatting, Clippy, the all-feature suite, a raw Wasm build, the VS Code JavaScript syntax check and native benchmarks.
+The native run passed 471 tests including doctests. The [energy tests](../tests/energy.rs) check the per-term costs, invariance under translation and subdivision, individual weight overrides and the effect of closing space. [Independent checks](audit.md#checks-on-the-algorithms) cover optimization on small problems, projection, simulation and bounded verification.
+
+The suite covers 2,100 generated malformed inputs, exact trivia retention, stale/invalid patches, geometry, cyclic cores, dependent active constraints, mental-map behavior, Unicode, finite-state counterexamples, fluid mass conservation, drift hydration, morphs and visible native-export glyphs. [GitHub CI](../.github/workflows/ci.yml) repeats formatting, Clippy, the all-feature suite, a raw Wasm build, the VS Code JavaScript syntax check and native benchmarks.
 
 Browser checks require Chromium and Playwright (`npm ci`). `CHROMIUM_PATH` overrides `/usr/bin/chromium`. Build both Wasm bundles and serve the repository on loopback port 8765 before running the browser checks.
 
 ```sh
-node scripts/browser-test.cjs
-node scripts/browser-benchmark.cjs
+npm run test:browser
+npm run bench:browser
 ```
 
-The browser suite exercises Wasm rendering, pointer and touch edits, undo and redo, Unicode source replacement, theme changes, flow playback, simulation load and cuts, error recovery, [stacked layers](../scripts/stack-regression-test.cjs) at three tilt angles and branch morph endpoints. It also tests both source editors after errors and forces a GPU configuration failure to check SVG recovery. It records screenshots under `artifacts/`. Chromium used the SVG fallback for stacked layers on the Linux test machine. Hardware WebGPU rendering still needs a test on a physical GPU.
+The browser suite exercises Wasm rendering, the energy breakdown, pointer and touch edits, undo and redo, Unicode source replacement, theme changes, flow playback, simulation load and cuts, error recovery, [stacked layers](../scripts/stack-regression-test.cjs) at three tilt angles and branch morph endpoints. The touch checks cover the initial canvas position and the secondary toolbar. A tall pinned drawing checks the vertical pan hint before and after Fit. The fan fixtures sample rounded SVG paths every 4 px and check an 8 px gap between distinct links. When a via endpoint has its own reservation, the suite compares the painted tip with the coordinates exposed to the client. It also tests both source editors after errors and forces a GPU configuration failure to check SVG recovery. It records screenshots under `artifacts/`. Chromium used the SVG fallback for stacked layers on the Linux test machine. Hardware WebGPU rendering still needs a test on a physical GPU.
+
+The [integration runner](../scripts/layout-binaries.cjs) uses Cargo's path for the current all-feature build. Set `SMARTER_DIAGRAMS_BIN` to test a specific CLI with PNG support. A newer core-only release build can otherwise mask a working exporter. Run the plugin checks with Hugo and Neovim on `PATH`.
+
+```sh
+npm run test:config
+npm run test:licenses
+npm run test:kroki
+npm run test:neovim
+npm run test:hugo
+```
 
 Neovim 0.13.0 ran headlessly against the real CLI. It received a PNG through its native image API and the language server initialized. The Hugo test checked static rendering, caching and a Wasm embed under a URL prefix. The Kroki test exercised SVG and PNG output, deflated requests, themes, story steps and diagnostics. The VS Code adapter passed syntax and configuration checks. Extension host behavior is unverified.
 
@@ -38,6 +51,7 @@ npm run test:layout-preflight
 npm run test:layout-audit -- --strict
 npm run test:layout-explore -- --strict
 npm run test:layout-samples -- --review-set --output artifacts/layout-samples-1000
+npm run audit:energy -- --review-set
 npm run test:layout-quality
 npm run test:layout-review
 ```
@@ -80,8 +94,8 @@ Each issue retains its acceptance criteria and links to the corresponding implem
 
 ## Scope and algorithm limits
 
-[Architecture notes](architecture.md) identify the exact algorithms: bounded one-hot macro placement, active-set/dual coordinate projection, A*, bounded label conflict search, forward autodiff and explicit container query memoization. These implement the blueprint's capabilities without depending on domus, ELK, Rose or Salsa. A bounded search preserves a feasible incumbent rather than promising global optimality after its budget expires. Geometry is checked separately; infeasible pins and size locks return diagnostics.
+[Architecture notes](architecture.md) cover bounded one-hot macro placement, active-set and dual coordinate projection, A*, bounded label conflict search, forward autodiff and container query memoization. A bounded search keeps the best feasible candidate it finds. It cannot guarantee a global optimum. The engine checks geometry separately and reports infeasible pins and size locks.
 
-Formal verification requires a caller-supplied finite transition system and supports horizons through 12; it does not infer protocol semantics from topology. Telemetry/eBPF collection and VLM transport are embedding-application responsibilities. Phantom Drift consumes observations and code symbols and exposes promotion/boundary enforcement APIs. Simulation is a conservative fluid approximation. Intermediate Spatial Git frames are display interpolation; compiled snapshots are the validated geometry.
+Formal verification requires a caller-supplied finite transition system and supports horizons through 12. The caller defines the protocol semantics. Telemetry/eBPF collection and VLM transport are embedding-application responsibilities. Phantom Drift consumes observations and code symbols and exposes promotion/boundary enforcement APIs. Simulation is a conservative fluid approximation. Spatial Git validates the compiled snapshots and interpolates intermediate frames for display.
 
-[Performance measurements](performance.md) report cold and warm timings separately. They describe specific fixtures on one shared machine; they are not universal frame-time guarantees. This release is source-installable and is not published on crates.io or editor marketplaces.
+[Performance measurements](performance.md) report cold and warm timings separately. They describe specific fixtures on one shared machine. This release is source-installable and is not published on crates.io or editor marketplaces.

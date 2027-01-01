@@ -82,7 +82,7 @@ smarter-diagrams examples/progressive-architecture.diagram --view failover -o fa
 
 ### Library & Wasm APIs
 
-```rust,no_run
+```rust
 use smarter_diagrams::{compile, views};
 
 let src = std::fs::read_to_string("examples/progressive-architecture.diagram")?;
@@ -106,7 +106,7 @@ For custom grids or named layouts, pass the original options to `views::step_svg
 
 In JavaScript, `WasmDocument.steps_json()` lists declared views, steps and scenarios. `WasmDocument.step_svg(name, theme)` renders a selection using the document's layout options.
 
-```rust,no_run
+```rust
 use smarter_diagrams::{compile, LayoutOptions, layout::Point, views};
 
 let d = compile("a -> b -> c -> d\n")?;

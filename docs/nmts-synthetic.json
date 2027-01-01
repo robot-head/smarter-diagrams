@@ -1,0 +1,116 @@
+{
+  "generatedAt": "2027-01-01T00:45:32.930Z",
+  "timeoutMs": 180000,
+  "environment": {
+    "os": "linux",
+    "arch": "x64",
+    "node": "v24.22.1"
+  },
+  "results": [
+    {
+      "id": "synth-24",
+      "label": "Synthetic constellation (3 platforms, 24 entities)",
+      "synthetic": true,
+      "entities": 24,
+      "edges": 18,
+      "lowerMs": 2.2,
+      "sdDefaultMs": 8.45,
+      "sdDims": {
+        "width": 2581,
+        "height": 1848,
+        "aspectRatio": 1.4
+      },
+      "sdFastMs": 10.44
+    },
+    {
+      "id": "synth-64",
+      "label": "Synthetic constellation (8 platforms, 64 entities)",
+      "synthetic": true,
+      "entities": 64,
+      "edges": 48,
+      "lowerMs": 1.45,
+      "sdDefaultMs": 16.27,
+      "sdDims": {
+        "width": 4639,
+        "height": 1848,
+        "aspectRatio": 2.51
+      },
+      "sdFastMs": 23.88
+    },
+    {
+      "id": "synth-160",
+      "label": "Synthetic constellation (20 platforms, 160 entities)",
+      "synthetic": true,
+      "entities": 160,
+      "edges": 120,
+      "lowerMs": 2.16,
+      "sdDefaultMs": 37.83,
+      "sdDims": {
+        "width": 6558,
+        "height": 3712,
+        "aspectRatio": 1.77
+      },
+      "sdFastMs": 78.88
+    },
+    {
+      "id": "synth-320",
+      "label": "Synthetic constellation (40 platforms, 320 entities)",
+      "synthetic": true,
+      "entities": 320,
+      "edges": 240,
+      "lowerMs": 4.74,
+      "sdDefaultMs": 74.32,
+      "sdDims": {
+        "width": 8776,
+        "height": 5576,
+        "aspectRatio": 1.57
+      },
+      "sdFastMs": 346.08
+    },
+    {
+      "id": "synth-640",
+      "label": "Synthetic constellation (80 platforms, 640 entities)",
+      "synthetic": true,
+      "entities": 640,
+      "edges": 480,
+      "lowerMs": 40.31,
+      "sdDefaultMs": 192.9,
+      "sdDims": {
+        "width": 12103,
+        "height": 7440,
+        "aspectRatio": 1.63
+      },
+      "sdFastMs": 675.43
+    },
+    {
+      "id": "synth-1280",
+      "label": "Synthetic constellation (160 platforms, 1280 entities)",
+      "synthetic": true,
+      "entities": 1280,
+      "edges": 960,
+      "lowerMs": 18.49,
+      "sdDefaultMs": 427.49,
+      "sdDims": {
+        "width": 16538,
+        "height": 11168,
+        "aspectRatio": 1.48
+      },
+      "sdFastMs": 3181.94
+    },
+    {
+      "id": "synth-2560",
+      "label": "Synthetic constellation (320 platforms, 2560 entities)",
+      "synthetic": true,
+      "entities": 2560,
+      "edges": 1920,
+      "lowerMs": 63.97,
+      "sdDefaultMs": 1056.94,
+      "sdDims": {
+        "width": 23192,
+        "height": 14896,
+        "aspectRatio": 1.56
+      },
+      "sdFastMs": 12797.9
+    }
+  ]
+}

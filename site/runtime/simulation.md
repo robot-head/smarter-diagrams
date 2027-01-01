@@ -102,7 +102,7 @@ The engine tracks a continuous quantity of work at each service. One `tick()` ad
 
 The retry model estimates wait time as the remaining queue divided by capacity. Above `timeout`, it treats a fraction `1 - exp(-wait / timeout)` of admitted arrivals as timed out. Dropped requests count separately. `retry: exp_backoff(delay, fraction)` retries the given fraction of those two amounts at the same node after the configured delay, in seconds. This fluid approximation uses a fixed delay per pulse and keeps no individual attempt counters. Retries create additional demand.
 
-```rust,no_run
+```rust
 use smarter_diagrams::{compile, simulation::Simulation};
 
 let d = compile(

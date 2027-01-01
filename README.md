@@ -84,6 +84,8 @@ smarter-diagrams tests/fixtures/5d96c045-dag.diagram --format energy
 
 Open **Layout energy** below the Playground canvas to see which terms contribute most to the current score. In Rust, call `diagram.energy(&options)?` with the options used to compile it. In the browser, `JSON.parse(doc.energy_json())` reads a `WasmDocument` without changing its undo history.
 
+For a side-by-side comparison, run `npm run audit:energy` and open `artifacts/layout-energy/index.html`. The [full review](docs/audit.md#reproduce-the-review) covers 1,624 pairs, including cases where keeping the branches in order costs extra bends.
+
 ## CLI and editors
 
 ```sh

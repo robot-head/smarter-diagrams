@@ -12,17 +12,96 @@ I started from revision `9fe3988`, generated diagrams with fixed random seeds an
 | --- | --- | --- |
 | `93bacd15-grid` | Staggered rows hid the grid. Even adjacent cells needed turns. | The grid has three columns and four rows. All 18 bends disappear and total connector length falls from 3,468 to 970 px. |
 | `28098c74-state` | Eight crossings and four caption leaders competed for space in the middle. | The route from Checkout to Ledger and API gives the eye a straight line to follow. No crossings or leaders remain. The drawing has 16 bends, down from 49. |
-| `8ab4ffe5-scoped` | A 1,941 × 256 strip forced the reader to zoom out to see all three groups. | The groups occupy 1,040 × 467. Three extra bends remove a crossing and make the captions larger at page width. |
+| `8ab4ffe5-scoped` | A 1,941 × 256 strip forced the reader to zoom out to see all three groups. | The groups occupy 1,024 × 467. Three extra bends remove a crossing and make the captions larger at page width. |
 | `1d47b158-fans` | Ten destinations stacked in a single column made it hard to see both ends on screen. | Five destinations fit on each side of the source. The two middle arrows run straight. |
 | `5c134da6-spider` | In a compact arrangement around the hub, “update metadata” looked close to a neighboring connection. | Putting incoming arrows on the left and outgoing arrows on the right costs some extra line length. The two incoming arrows run straight and each output caption lines up with the others. |
-| `9cb86f33-tree` | The drawing was compact, but the position of each parent gave little indication of the span of its children. | Parents sit over their own branches, with API 9 and API 10 in declaration order. This example grows in both dimensions and takes two extra bends. |
+| `9cb86f33-tree` | The drawing was compact, but the position of each parent gave little indication of the span of its children. | Parents sit over their own branches, with API 9 and API 10 in declaration order. The tree uses 152 px of extra width and takes two more bends. |
 | `145f81bd-dag` | Crossing lines obscured a dense group of shortcuts. | Crossings fall from ten to five and the leader disappears. This remains the hardest drawing to read in the set. |
 
 A late pass used a separate mix of service diagrams with feedback and varying caption lengths. Some captions cleared every collision check yet still looked attached to a nearby vertical line. Measuring distances from the letters, then adjusting the available space and checking each caption again, caught these cases. Another pass checked whether a reply could take a free attachment on the facing side of a node. In one example this reduced a five-turn return to two turns.
 
 I then generated 120 hubs with different terminal shapes, text widths and numbers of branches. Centering each label independently left a visibly uneven column of repeated captions. Now the engine centers them on the span their straight segments have in common, subject to clearance. The [regression](../tests/audit.rs) uses a wider middle worker and a shorter caption. It also checks that two incoming lines stay straight when the opposite side has four to eight branches.
 
-## Measurements
+## Which line owns a caption?
+
+![Three examples of short marks and inline captions linking words to arrows](label-comparison.png)
+
+Look at the requests and replies in the second row. Their captions used to float between lines, and the nearest line could be the wrong one. The revised [renderer](../src/render.rs) puts the caption **in** the line when enough shaft remains visible on both sides. Beside a line, a short stem and a dot mark the attachment. The stem points toward the text. It stays short even when a long label spans several words. Closely spaced vertical lines can stagger their captions. In the editor, pointing to a label or focusing its connection highlights the complete path.
+
+I also generated 320 cases with pinned crossings, repeated edges, cycles, fans, manual moves and authored positions. Among the 772 captions beside lines in this check, no unrelated line was more than a pixel closer to the caption box than its own line. The same distance check on the larger review set still flags “retry” in `1c1a65ea-mixer`. The mark and the visible letters disambiguate it at reading size. Distance to a padded rectangle is a useful warning, but following the rendered path remains part of the review.
+
+Unused ports raised a different question. When a line and several spare ports shared a wall, moving the entire diagram across the page origin could pull the line across all the spare exits. The [port solver](../src/layout.rs) now orders those exits relative to the wall. I generated 96 pairs of translated drawings using seed `0x51de2bf3`, all four faces and one to three spare ports. After rounding to 0.0001 px the two copies of every drawing had the same relative route points and caption centers. All 193 spare names lined up with their own markers to within 1 px. Moving the pinned boxes closer made 21 drawings fail when the extra width was mandatory. Making it optional kept all 95 previously feasible drawings valid. One pair of pinned boxes was too close even at minimum size. The [regressions](../tests/audit.rs) include the tight case.
+
+## How much work does a drawing take?
+
+![Three diagrams and their energy scores with candidate exploration off and on](energy-comparison.png)
+
+Long paths, repeated turns, crossings, cramped captions and a large canvas all make a drawing harder to read. The [layout energy](architecture.md#layout-energy) expresses those costs in a common unit. Moving a previous drawing adds a cost during editing. The solver compares the **whole drawing** after a change. A shorter path can still lose if a caption becomes ambiguous, or if it forces another path through a crowded junction. A low score never grants permission to violate a pin or run through a box.
+
+Try the first row of the figure with a local build.
+
+```sh
+cargo run --locked --release --bin smarter-diagrams -- tests/fixtures/5d96c045-dag.diagram --format energy --no-explore-candidates
+cargo run --locked --release --bin smarter-diagrams -- tests/fixtures/5d96c045-dag.diagram --format energy
+```
+
+With exploration enabled, eight straight arrows replace a drawing with seven turns. The score falls from 1,637.4 to 395.4. Both runs use the current evaluator. The switch controls multiple search stages, so these results include the planner's choice of arrangement as well as the final tightening pass.
+
+In [another example](../tests/fixtures/a90ab385-dag.diagram) the long return from Event journal 2 to API 7 can turn in two different places with the same length and number of bends. Once the routing lanes have settled, the solver can move “ack” onto a horizontal run even if the turn stays put. Here that brings the word in from the right margin, separates it from the other “ack” on the left and narrows the drawing by 29 px. The [test](../src/layout/energy.rs) replays the gap on the vertical line and compares the results at equal wire length and turn count.
+
+To isolate the change in search, I scored drawings from revision `71a3002`, just before the energy work, and from the revised compiler with the same evaluator. Across 1,000 inputs, 512 scores fell by more than 0.01 and the rest were unchanged within that tolerance. Across another 192 generated cases, 128 improved and the rest were unchanged.
+
+I then tried eight new seeds. In [one drawing](../tests/fixtures/a82438a2-dag.diagram) the search discarded a shorter return because a crossing was close to an elbow. Giving both finalists the chance to open that gap reduced the width from 1,028 to 808 px while keeping 13 bends. In [another](../tests/fixtures/88e10aec-mixer.diagram) a dogleg from Events to Billing remained after the search stopped early. Spending the savings from skipped swaps on the last descent straightened that arrow and saved three turns overall. It took 4,086 of the 4,096 available states.
+
+Across these 144 inputs, 71 scores fell and the other 73 stayed within tolerance of `71a3002`. Five drawings retained six crossings in total. There were no overlapping shafts, remote callouts or short interior jogs. `21430fad-split` shows a practical limit. Its eleven branches have distinct tracks, but fitting the whole diagram in a 730 × 450 px thumbnail shrinks the smallest text to 6.8 px. Use the editor’s initial zoom or enlarge the SVG to read it.
+
+The separate five-round review includes a counterexample. In `E-13579bdf-dag`, the minimum distance from a crossing to the next bend or endpoint increased from 12.6 to 16 px. The larger frame raised the total from 16,030 to 16,064. The planner can prioritize clearance. The final descent only accepts improvements. Neither stage guarantees a global minimum.
+
+### What if the search is switched off?
+
+I ran both settings on the same compiler with the same weights. These inputs combine the 1,000-case review set, 192 stress cases, 144 fresh examples and two further batches of 144 workflows. The comparison includes 1,418 distinct sources. Repeated sources retain their original place in the count.
+
+| Input set | Lower energy with search | Within 0.01 | Higher energy with search |
+| --- | ---: | ---: | ---: |
+| Main set | 885 | 11 | 104 |
+| Stress cases | 183 | 2 | 7 |
+| Fresh examples | 130 | 0 | 14 |
+| Workflows | 285 | 2 | 1 |
+| **All 1,624** | **1,483** | **15** | **126** |
+
+The higher scores mostly came from arrangements with many inputs or outputs. In `63e84d1f-ingest`, four inputs reach Ledger on three sides when search is off. With search on, all the arrivals enter from the left and the four outputs from Worker leave to the right. The diagram is 120 px shorter but 107 px wider. The additional bends raise its energy from 1,746.1 to 2,984.5. I kept the consistent direction. The [paired review](#reproduce-the-review) includes that example and a filter for every higher score.
+
+The last 288 workflows exposed three issues during development.
+
+- In [two linked forks](../tests/fixtures/paired-forks.diagram), centering Review in the space between the branches forced both groups to turn. Comparing an ordinary rank order with the structured arrangement allows Review to take the corner itself. This cut 12 turns to five and dropped the score from 1,890.3 to 1,079.3.
+- In [a group of adjacent branches](../tests/fixtures/adjacent-branches.diagram) the arrow from Issue token to Open case made a 7 px detour under “needs review”. A small change to the position of a box gives the caption a straight line to sit on.
+- In [a mesh](../tests/fixtures/mesh-stubs.diagram), the preferred route crossed its own arrow stub. A retry ignoring other routes overlapped an existing line. Protecting both end segments during a second retry found room for all 20 arrows and 14 captions. One crossing remains at the left of the diagram.
+
+Compared with revision `f850eb0`, just before those fixes, 12 of the 287 previously feasible workflows had lower energy and the rest were unchanged within tolerance. The mesh now renders too. The final 288 drawings contain 29 crossings in 22 diagrams, with no shared shafts, remote leaders, short interior jogs or painted collisions.
+
+## Following connections between layers
+
+![Stacked views with a long bypass and several arrows into one queue](stack-comparison.png)
+
+In the first pair, trace the dashed route from Search through Session store to Host A. Reversing the order of the middle layer lets the eye follow four separate chains. The long bypass has room on the outside. In the second pair, Billing and Accounts both make a read request. The two arrowheads used to coincide and one caption disappeared. The revised drawing separates all three tips at Queue.
+
+I generated 56 small examples and 80 with up to five layers, including long operation names, links that skip a layer, return arrows and fixed port sides. I rendered each straight on and at tilts of 0.4 and approximately π/4 radians. Comparing the same 408 views to revision `9fe3988` gave these results.
+
+| Measure | Original | Revised |
+| --- | ---: | ---: |
+| Missing captions among 2,787 links between layers | 40 | 0 |
+| Views with painted collisions or clipping | 254 | 0 |
+| Endpoints within 6 px of a preceding endpoint on a link between layers | 812 | 0 |
+| Estimated intersections involving a link between layers | 2,738 | 525 |
+| Views with at least one such intersection | 353 | 163 |
+| Bends on links between layers | 4,116 | 7,030 |
+| Combined length of these paths in px | 1,245,733 | 1,330,858 |
+
+For each link between layers I checked both ends against previously drawn links between layers, counting each crowded tip once. I estimated path lengths and intersections from the SVG, approximating each rounded corner with three straight segments. The count excludes endpoints and follows centerlines across dashes and masked text. It can differ from the number of visible crossings. Intersections decreased in 332 views and increased in nine. The [nested bypasses](../tests/fixtures/stack-nested.diagram) illustrate the benefit of testing a second routing order. The outside route to Host A takes more space but clears the inner one. Fixed ports can leave a tangle near an endpoint even when every caption has room.
+
+A close-up of [three requests at Fleet dispatcher](../tests/fixtures/stack-corners.diagram) caught a problem that counting intersections missed. The dashed lines for “reindex” and “retry if the request times out” ran less than half a pixel apart at the turn. Shifting both bends of each path gives them separate tracks. The [browser test](../scripts/stack-regression-test.cjs) checks the rounded paths and the [native tests](../src/spatial/vias.rs) check the straight segments. A repeated **named** port still represents a shared attachment. The tests for separation use independent slots.
+
+## Measurements for ordinary diagrams
 
 The [1,000-case set](../scripts/layout-sample-cases.cjs) covers 834 distinct sources. Several seeds generate identical grids or other fixed structures. The first batch has 648 examples. I added 288 with fresh seeds and 64 from a [second generator](../scripts/layout-exploration-cases.cjs). I used the later examples to find further problems, so these results describe a regression set. They cannot estimate performance on a random population of user diagrams.
 
@@ -32,16 +111,16 @@ The comparison uses the 999 sources both compilers rendered. One source, [8d2387
 | --- | ---: | ---: |
 | Diagrams with a proper crossing | 148 | 23 |
 | Proper crossings | 494 | 30 |
-| Bends | 10,972 | 8,567 |
-| Total connector length in px | 3,185,895 | 2,180,317 |
+| Bends | 10,972 | 8,512 |
+| Total connector length in px | 3,185,895 | 2,126,357 |
 | Captions needing a leader | 107 | 0 |
 | Short interior runs between turns | 183 | 0 |
-| Median ratio of longer to shorter side | 2.43 | 1.73 |
-| 95th percentile of that ratio | 7.59 | 3.05 |
+| Median ratio of longer to shorter side | 2.43 | 1.70 |
+| 95th percentile of that ratio | 7.58 | 3.03 |
 
-Crossings declined on 148 matching inputs and increased on none. Bends increased on 295, and 70 used both more bends and more line. The reader benefits when those turns separate crowded branches or bring a long row back into view. The tree above illustrates the cost.
+Crossings declined on 148 matching inputs and increased on none. Bends increased on 295, and 64 used both more bends and more line. The reader benefits when those turns separate crowded branches or bring a long row back into view. The tree above illustrates the cost.
 
-The [measurements](../scripts/layout-audit-metrics.cjs) merge consecutive straight segments before counting intersections. A proper crossing passes through the interior of both strokes. A shared shaft, a pair of elbows meeting like a junction and two branches leaving a common named port are separate cases. A short run measures less than 12 px between two turns. Length is the sum of the distances between route points, rounded per diagram. The comparison includes neither the box outlines nor the curves that round off the corners.
+The [measurements](../scripts/layout-audit-metrics.cjs) merge consecutive straight segments before counting intersections. A proper crossing passes through the interior of both strokes. A shared shaft, a pair of elbows meeting like a junction and two branches leaving a common named port are separate cases. A short run measures less than 12 px between two turns. Length is the sum of the distances between route points, rounded per diagram. The aspect ratios use the rounded SVG width and height. The measurement uses centerlines before corner rounding and excludes box outlines.
 
 Of the 24 drawings with crossings, 22 have a nonplanar graph even after dropping directions, loops and duplicate edges. I checked this with NetworkX on the endpoints of the emitted routes. For the two planar cases, `63e84d1f-state` and `ff392d79-dag`, each drawing retains a crossing. Sending a short connection around the perimeter would make it harder to follow. The search can miss a better arrangement, including one with no crossings.
 
@@ -68,10 +147,19 @@ npm run test:layout-quality
 npm run test:layout-review
 ```
 
-Open `artifacts/layout-samples-1000/index.html` to see the gallery and the source files. For a new batch, choose distinct nonzero 32-bit seeds and a separate directory.
+To compare search settings and examine the seven cost terms, run `npm run audit:energy`. This quick sample generates 54 pairs. Open `artifacts/layout-energy/index.html` in a current browser. The HTML file includes the drawings, sources and matching review notes and works offline. The adjacent `results.json` contains the measurements. Use the arrow keys to move between examples. Select a drawing to inspect at its original size. The full run and a custom sample use the following commands.
 
 ```sh
-npm run test:layout-samples -- --seeds 0x413d25ab,0x942bbc09 --output artifacts/new-examples
+npm run audit:energy -- --review-set
+npm run audit:energy -- --seeds 0x5d96c045,0x63e84d1f --output artifacts/custom-energy
+```
+
+The [case generator](../scripts/layout-energy-cases.cjs) records all the seeds, including `0x7164abcd` and `0x917dc0de` for the additional workflows. A [review note](layout-energy-notes.json) appears only when the SHA-256 of the two exact SVGs separated by a zero byte still matches the inspected pair.
+
+Open `artifacts/layout-samples-1000/index.html` to see the gallery and the source files. To repeat the additional 144 cases, use the eight seeds below. For another batch, choose distinct nonzero 32-bit seeds and a separate directory.
+
+```sh
+npm run test:layout-samples -- --seeds 0xc4788dfd,0x95f2184e,0xf07ed4da,0xa82438a2,0x13290f11,0x284994f5,0x21430fad,0x88e10aec --output artifacts/new-examples
 ```
 
 The five-round review has a separate baseline and exploration set. I inspected all 220 distinct images in that review and a selection of the larger generated set. I checked the structure at page fit and inspected difficult captions and crossings at readable zoom. The [recorded critiques](layout-quality-review.json) refer to individual SVG hashes. If a hash changes, inspect the actual drawing before updating its review. The confirmation passes establish repeatability. They do not supply aesthetic judgments.
