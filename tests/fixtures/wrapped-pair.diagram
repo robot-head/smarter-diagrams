@@ -1,0 +1,23 @@
+n0: "API 0" [shape: rect]
+n1: "東京 API 1" [shape: cache]
+n2: "API 2" [shape: queue]
+n3: "Organization membership service 3" [shape: cache]
+n4: "東京 API 4" [shape: cache]
+n5: "API 5" [shape: diamond]
+n6: "Event journal 6" [shape: rect]
+n7: "API 7" [shape: cache]
+n8: "Event journal 8" [shape: database]
+n0 -> n1: read through
+n1 -> n2: read through
+n2 -> n3: send
+n3 -> n4: validate organization access
+n4 -> n5: read through
+n5 -> n6: send
+n6 -> n7: send
+n7 -> n8: validate organization access
+n2 -> n8: read through
+n5 -> n8: ack
+n1 -> n8: validate organization access
+n5 -> n8: read through
+n0 -> n8: validate organization access
+n2 -> n8: ack

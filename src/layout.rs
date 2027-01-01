@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 mod corridors;
 mod energy;
 mod fans;
+mod parallel;
 mod typography;
 use corridors::Corridors;
 use energy::leader_cost;
 pub use energy::{LayoutEnergy, energy};
-pub(crate) use energy::{fixed_energy, path_energy, total_energy};
+pub(crate) use energy::{fixed_energy, path_energy, routing_cost};
 pub use typography::{CaptionWrap, Typography};
 pub const GRID: f64 = 16.;
 // Compare page fit on a frame thirty lines of normal caption text high.
@@ -304,6 +305,27 @@ pub struct LayoutOptions {
     #[serde(default = "default_explore_candidates")]
     pub explore_candidates: bool,
 }
+impl LayoutOptions {
+    fn page_extent(&self, frame: Rect) -> f64 {
+        frame.h.max(frame.w / self.target_aspect_ratio)
+    }
+
+    fn page_scale(&self, frame: Rect) -> f64 {
+        (PAGE_HEIGHT / self.page_extent(frame)).min(1.)
+    }
+
+    /// Shortest run between two turns that reads as a deliberate step.
+    pub(crate) fn minimum_jog(&self) -> f64 {
+        (self.stub * 0.75).min(self.lane_spacing * 1.5)
+    }
+}
+
+// Only buy extra bends when the original fits at a third of its
+// natural scale or less and the long dimension shrinks substantially.
+fn large_fit_gain(before: f64, after: f64) -> bool {
+    before >= 3. * PAGE_HEIGHT && after <= 0.7 * before
+}
+
 impl Default for LayoutOptions {
     fn default() -> Self {
         Self {
@@ -2823,7 +2845,7 @@ fn score_candidate_preview(
         })
         .count();
 
-    total_energy(scene, o, layout) + 1600. * port_axis_mismatches as f64 + axis_tiebreak
+    routing_cost(scene, o, layout) + 1600. * port_axis_mismatches as f64 + axis_tiebreak
 }
 
 pub fn layout(
@@ -2872,6 +2894,7 @@ pub(crate) fn layout_plane(
 enum Sizing<'a> {
     Roomy,
     Minimum,
+    Automatic,
     // Preserve a coherent branch direction while comparing new line
     // breaks. A disqualified finalist should not displace a usable one.
     Reflow { direction_limit: f64 },
@@ -3405,6 +3428,11 @@ fn project_candidate(
                 };
                 solve_stage1b(&env2, &mut rects, &min_spans, free_gap)?;
             }
+        } else if branches && scene.edges.len() >= n {
+            // Fitting a second lane can reorder adjacent leaves
+            // without changing sides. Follow the projected rows so
+            // the nested turns stay disjoint.
+            requests = requests2;
         }
     }
 
@@ -3482,7 +3510,7 @@ pub(crate) fn intrinsic_sizes(scene: &SceneGraph, o: &LayoutOptions) -> Result<V
 fn drawing_defects(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> [usize; 6] {
     let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, l);
     let [interrupted, leaders, detached] = crate::labels::caption_defects(l);
-    let minimum = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+    let minimum = o.minimum_jog() - 1e-6;
     let jogs = l
         .routes
         .values()
@@ -3708,7 +3736,7 @@ fn layout_pass(
             return f64::INFINITY;
         };
         layout.labels = labels;
-        let cost = total_energy(scene, o, layout);
+        let cost = routing_cost(scene, o, layout);
         // Opening a crowded lane can remove both the obstruction and
         // the leader it forced. Credit both when deciding whether the
         // trial is close enough to warrant reflow.
@@ -3728,7 +3756,7 @@ fn layout_pass(
         }
         if fresh && recoverable > 0. && cost - recoverable < incumbent {
             fit_short_captions(scene, o, layout, true);
-            total_energy(scene, o, layout)
+            routing_cost(scene, o, layout)
         } else {
             cost
         }
@@ -3736,7 +3764,7 @@ fn layout_pass(
     let align = |drawing: &mut Layout, cost| {
         if let Some(mut trial) = crate::routing::separate_facing_turns(scene, o, drawing)
             && validate_geometry(scene, &trial, o).is_ok()
-            && score(&mut trial, cost, 0) < total_energy(scene, o, drawing) - 1e-6
+            && score(&mut trial, cost, 0) < routing_cost(scene, o, drawing) - 1e-6
             && trial.labels.iter().filter(|lb| lb.callout).count()
                 <= drawing.labels.iter().filter(|lb| lb.callout).count()
             && crate::labels::placements_clear(scene, &trial)
@@ -3853,7 +3881,7 @@ fn layout_pass(
         if best.is_finite() {
             let initial = best;
             finish(&mut out, best);
-            best = total_energy(scene, o, &out);
+            best = routing_cost(scene, o, &out);
             if let Some((cost, mut trial, fan, loops)) = alternate
                 && cost <= initial + 2. * o.weights.bend
             {
@@ -3863,9 +3891,9 @@ fn layout_pass(
                 if crate::routing::route_crossings_and_overlaps(scene, &trial).0 > 0 {
                     crate::routing::space_crossings(scene, o, &mut trial);
                     crate::routing::space_crossings(scene, o, &mut out);
-                    best = total_energy(scene, o, &out);
+                    best = routing_cost(scene, o, &out);
                 }
-                let energy = total_energy(scene, o, &trial);
+                let energy = routing_cost(scene, o, &trial);
                 if energy < best - 1e-6
                     && defects(&trial)
                         .into_iter()
@@ -3893,7 +3921,34 @@ fn layout_pass(
         // still turns at least once.
         let settled = |drawing: &Layout| turns(drawing) < scene.edges.len();
         let mut tried_repair = false;
-        for round in [SearchRound::Refine, SearchRound::Restart, SearchRound::Walk] {
+        let mut shuffled = 0;
+        for round in [
+            SearchRound::Refine,
+            SearchRound::Restart,
+            SearchRound::Shuffle,
+            SearchRound::Banks,
+            SearchRound::Walk,
+        ] {
+            // Repeated arrivals can leave every branch in one tall column.
+            // Only spend spare states on another order if the column is
+            // still taller than two pages and has room to grow sideways.
+            // Near the target aspect ratio, keep the states for reflow.
+            let reorder = matches!(round, SearchRound::Shuffle | SearchRound::Banks);
+            let min_scale = if reorder {
+                if !matches!(sizing, Sizing::Automatic) || fans::hub(scene).is_none() {
+                    continue;
+                }
+                let b = crate::render::bounds(scene, &out);
+                if b.h <= 2. * PAGE_HEIGHT || b.h <= 1.25 * b.w / o.target_aspect_ratio {
+                    continue;
+                }
+                // A third column can remove many bends at the expense
+                // of already small type. Give every proposal the same
+                // page-fit threshold, even if an early one beats it.
+                o.page_scale(b)
+            } else {
+                0.
+            };
             // Where attachment alone left an expensive drawing, try
             // the unused walk only after the ordinary refinement.
             if round == SearchRound::Walk {
@@ -3910,14 +3965,25 @@ fn layout_pass(
             // Preserve the planned cooling schedule just as in the first
             // walk. The descent still has to pay for every unpruned swap
             // from the remaining budget. Restarts use only actual savings.
-            let reserve = if round == SearchRound::Refine {
-                other_states
-            } else {
-                0
+            let reserve = match round {
+                SearchRound::Refine => other_states,
+                SearchRound::Banks => shuffled,
+                _ => 0,
             };
             let (extra, _) = g.compact(o.shape_budget.saturating_sub(prior), round, reserve);
             let examined = extra.first().map_or(0, |a| a.search_states);
-            for seed in extra {
+            if round == SearchRound::Shuffle {
+                shuffled = examined;
+            }
+            for mut seed in extra {
+                if round == SearchRound::Banks {
+                    // On a three-column plan incoming stems can occupy
+                    // both sides of a vertical pair. Open up the rows
+                    // before projecting ports and placing their captions.
+                    for r in &mut seed.rects {
+                        r.y *= 4. / 3.;
+                    }
+                }
                 let Some((mut trial, fan, loops)) = project(seed) else {
                     continue;
                 };
@@ -3942,19 +4008,33 @@ fn layout_pass(
                     crate::routing::space_crossings(scene, o, &mut trial);
                     crate::routing::reduce_crossings(scene, o, &mut trial);
                 }
-                let cost = total_energy(scene, o, &trial);
+                let cost = routing_cost(scene, o, &trial);
                 let after = defects(&trial);
                 // Extra rounds are for resolving visible problems. A
                 // narrower frame alone need not justify extra corners.
-                if round != SearchRound::Refine
+                if !reorder
+                    && round != SearchRound::Refine
                     && after == current
                     && best.is_finite()
                     && turns(&trial) >= turns(&out)
                 {
                     continue;
                 }
+                // Reflow can repair a crowded label once there are two
+                // banks. Require a large gain and simpler routes. If a
+                // caption is obstructed, leave at most one leader to
+                // repair before carrying the plan into that pass.
+                let reflow = round == SearchRound::Shuffle
+                    && cost < best * 0.75
+                    && after[..2] == [0, 0]
+                    && (after[2] == 0 || after[3] <= 1)
+                    && after[5] <= current[5]
+                    && turns(&trial) < turns(&out);
                 if cost < best - 1e-6
-                    && (!best.is_finite() || after.iter().zip(current).all(|(&a, b)| a <= b))
+                    && (!reorder || o.page_scale(crate::render::bounds(scene, &trial)) >= min_scale)
+                    && (!best.is_finite()
+                        || reflow
+                        || after.iter().zip(current).all(|(&a, b)| a <= b))
                 {
                     (out, coordinated_fan, coordinated_loops) = (trial, fan, loops);
                     current = after;
@@ -3970,14 +4050,14 @@ fn layout_pass(
     if compact.is_some() || matches!(comparison, Comparison::CoupledBranches) {
         let current = defects(&out);
         if current[5] > 0 {
-            let mut best = total_energy(scene, o, &out);
+            let mut best = routing_cost(scene, o, &out);
             // Both port faces can be full. Try either endpoint of the
             // first short dogleg, starting each move on the same drawing.
             for e in &scene.edges {
                 let p = crate::routing::coalesced(&out.routes[&e.id].points);
                 if e.source.node == e.target.node
                     || p.len() != 4
-                    || p[1].distance(p[2]) >= (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6
+                    || p[1].distance(p[2]) >= o.minimum_jog() - 1e-6
                 {
                     continue;
                 }
@@ -4059,11 +4139,11 @@ fn layout_pass(
     let grouped = adjust && fresh && !has_hard_geometry && scene.nodes.iter().any(|n| n.container);
     if grouped && n <= 64 {
         let mut trial = out.clone();
-        let cost = total_energy(scene, o, &out);
+        let cost = routing_cost(scene, o, &out);
         crate::routing::improve_attachments(scene, o, &mut trial, Some(cost));
         fit_short_captions(scene, o, &mut trial, false);
         if crate::labels::caption_defects(&trial) <= crate::labels::caption_defects(&out)
-            && total_energy(scene, o, &trial) < cost - 1e-6
+            && routing_cost(scene, o, &trial) < cost - 1e-6
             && crate::labels::placements_clear(scene, &trial)
             && validate_geometry(scene, &trial, o).is_ok()
         {
@@ -4105,7 +4185,7 @@ fn layout_pass(
                 if after == current || after.iter().zip(current).any(|(&a, b)| a > b) {
                     continue;
                 }
-                let cost = total_energy(scene, o, &out);
+                let cost = energy::evaluate(scene, o, &out).total();
                 // Give a clear drawing a little more room. The viewport
                 // penalty rises sharply at small text sizes and can
                 // otherwise prefer a label beside the wrong arrow.
@@ -4114,7 +4194,7 @@ fn layout_pass(
                 } else {
                     0.
                 };
-                if total_energy(scene, o, &trial) < cost + allowance {
+                if energy::evaluate(scene, o, &trial).total() < cost + allowance {
                     current = after;
                     out = trial;
                 }
@@ -4124,6 +4204,14 @@ fn layout_pass(
     if let Some(prior) = previous {
         out.stability = stability(scene, prior, &out);
     }
+    // Compare finished drawings at the type scale the export will use.
+    // A one-pixel increase can move a candidate over a fit threshold.
+    let fit_type = |l: &mut Layout| {
+        if matches!(sizing, Sizing::Automatic | Sizing::Reflow { .. }) {
+            typography::fit(scene, o, l);
+        }
+    };
+    fit_type(&mut out);
     // Keep authored geometry and the cache's clean components fixed.
     // Stacked planes reserve corridors for links that do not exist yet.
     if o.explore_candidates
@@ -4138,14 +4226,19 @@ fn layout_pass(
         && previous.is_none_or(|_| out.stability.squared_drift > 1e-6)
     {
         energy::relax(scene, o, previous, &mut out);
+        fit_type(&mut out);
     }
     // Price fully routed alternatives, including their actual caption and
     // port positions. Protect page fit when shortening a tree or a bundle.
+    // Compare type against the same starting layout for every proposal.
+    // An intermediate winner may switch between normal and enlarged type.
+    let fitted = |l: &Layout| l.reading_size() * o.page_scale(crate::render::bounds(scene, l));
+    let initial_size = fitted(&out);
     let consider = |out: &mut Layout, mut trial: Layout| {
-        let best = energy::evaluate(scene, o, out, false);
-        let cost = score(&mut trial, best.total(), 0);
+        let current = routing_cost(scene, o, out);
+        let cost = score(&mut trial, current, 0);
         // Try attachment repair within one crossing of the incumbent.
-        if cost >= best.total() + o.weights.crossing {
+        if cost >= current + o.weights.crossing {
             return;
         }
         finish(&mut trial, cost);
@@ -4154,7 +4247,7 @@ fn layout_pass(
         // before discarding an otherwise cleaner drawing.
         if let Some(mut opened) = open_vertical_caption(scene, &trial)
             && validate_geometry(scene, &opened, o).is_ok()
-            && score(&mut opened, best.total(), 0) < total_energy(scene, o, &trial) - 1e-6
+            && score(&mut opened, current, 0) < routing_cost(scene, o, &trial) - 1e-6
         {
             let [interruptions, leaders, detached] = crate::labels::caption_defects(&trial);
             let [i, l, d] = crate::labels::caption_defects(&opened);
@@ -4162,10 +4255,13 @@ fn layout_pass(
                 trial = opened;
             }
         }
+        fit_type(&mut trial);
         if o.polish_steps != 0 {
             energy::relax(scene, o, None, &mut trial);
+            fit_type(&mut trial);
         }
-        let work = energy::evaluate(scene, o, &trial, false);
+        let best = energy::evaluate(scene, o, out);
+        let work = energy::evaluate(scene, o, &trial);
         if let Sizing::Reflow { direction_limit } = sizing
             && work.direction > direction_limit
         {
@@ -4173,7 +4269,8 @@ fn layout_pass(
         }
         if work.total() < best.total() - 1e-6
             && (matches!(comparison, Comparison::CoupledBranches)
-                || work.frame <= best.frame + 1e-6)
+                || work.frame <= best.frame + 1e-6
+                || fitted(&trial) >= initial_size - 1e-6)
             && defects(&trial)
                 .into_iter()
                 .zip(defects(out))
@@ -4214,6 +4311,12 @@ fn layout_pass(
                 consider(&mut out, trial);
             }
         }
+        // Give a wider hierarchy the same chance as the vertical one.
+        // Only spend the last bit of row spacing after choosing the plan.
+        if fresh && matches!(comparison, Comparison::DeepTree) && o.polish_steps > 0 {
+            energy::tighten_ranks(scene, o, &mut out);
+            fit_type(&mut out);
+        }
     } else if let (Comparison::Pipeline(pipeline), Some(g)) = (&comparison, &graph) {
         for balanced in [false, true] {
             if out.shape_search_states >= o.shape_budget {
@@ -4240,9 +4343,14 @@ fn layout_pass(
             && let Some(seed) = g.grouped_arms(
                 fans::direction_cost(scene, &out, o) > 0.
                     || (coordinated_fan && out.ports.values().any(|p| p.side == Side::N)),
-                coordinated_fan && {
+                (coordinated_fan || scene.edges.len() >= n) && {
                     let b = crate::render::bounds(scene, &out);
-                    b.w / o.target_aspect_ratio > b.h.max(PAGE_HEIGHT)
+                    let w = b.w / o.target_aspect_ratio;
+                    if scene.edges.len() >= n {
+                        w > (1.6 * b.h).max(3. * PAGE_HEIGHT)
+                    } else {
+                        w > b.h.max(PAGE_HEIGHT)
+                    }
                 },
             )
         {
@@ -4252,6 +4360,7 @@ fn layout_pass(
             {
                 trial.shape_search_states = out.shape_search_states;
                 fit_short_captions(scene, o, &mut trial, true);
+                fit_type(&mut trial);
                 if o.polish_steps != 0 {
                     energy::relax(scene, o, None, &mut trial);
                 }
@@ -4340,7 +4449,7 @@ pub(crate) fn fit_short_captions(
                 && after < before
                 && crate::labels::placements_clear(scene, trial)
                 && (fit(trial) <= 1.08 * fit(out)
-                    || total_energy(scene, o, trial) < total_energy(scene, o, out) - 1e-6)
+                    || routing_cost(scene, o, trial) < routing_cost(scene, o, out) - 1e-6)
         };
         // A guard on one of two opposing transitions can be crowded
         // by a third wire. Try the other outside band without moving
@@ -4375,6 +4484,20 @@ pub(crate) fn fit_short_captions(
                 *out = trial;
                 continue;
             }
+            // After a swap the shorter caption can still face the last
+            // leg of a third arrow. Slide that elbow up to its stub and
+            // try the same port assignment again.
+            if !horizontal
+                && let Some(e) = scene
+                    .edges
+                    .iter()
+                    .find(|e| crate::labels::blocks_mark(&out.routes[&e.id], label))
+                && let Some(mut shifted) = crate::routing::extend_return(scene, o, &trial, e, true)
+                && acceptable(&mut shifted)
+            {
+                *out = shifted;
+                continue;
+            }
             // A neighboring label may fill the space on the far side.
             // Open a strip just inside one port so the two arrows have
             // space for both labels without splitting a nearby box.
@@ -4384,7 +4507,7 @@ pub(crate) fn fit_short_captions(
                     if let Some(mut wider) =
                         crate::routing::stretch_band(scene, &trial, false, cut, 2. * o.stub)
                         && acceptable(&mut wider)
-                        && total_energy(scene, o, &wider) < total_energy(scene, o, out)
+                        && routing_cost(scene, o, &wider) < routing_cost(scene, o, out)
                     {
                         *out = wider;
                         continue 'caption;
@@ -4392,9 +4515,12 @@ pub(crate) fn fit_short_captions(
                 }
             }
         }
-        for opposite in [false, true] {
+        // If a narrow gap clears the dot but leaves the stem obstructed,
+        // still try moving the entire caption to the opposite side.
+        use crate::routing::CaptionBand::{BehindMark, Inline, Opposite, Same};
+        for band in [Same, BehindMark, Opposite] {
             if let Some(mut trial) =
-                crate::routing::open_caption_band(scene, o, out, label, horizontal, opposite, None)
+                crate::routing::open_caption_band(scene, o, out, label, horizontal, band)
                 && acceptable(&mut trial)
             {
                 *out = trial;
@@ -4410,11 +4536,14 @@ pub(crate) fn fit_short_captions(
             && (a.x - b.x) * (d.x - c.x) > 0.
             && b.distance(*c) >= label.bounds.h + 2. * o.stub
         {
-            let mid = Point::new(b.x, (b.y + c.y) / 2.);
+            let band = Inline {
+                at: Point::new(b.x, (b.y + c.y) / 2.),
+                reverse: a.x > b.x,
+            };
             if let Some(mut trial) =
-                crate::routing::open_caption_band(scene, o, out, label, false, a.x > b.x, Some(mid))
+                crate::routing::open_caption_band(scene, o, out, label, false, band)
                 && acceptable(&mut trial)
-                && total_energy(scene, o, &trial) < total_energy(scene, o, out)
+                && routing_cost(scene, o, &trial) < routing_cost(scene, o, out)
             {
                 *out = trial;
                 continue 'caption;

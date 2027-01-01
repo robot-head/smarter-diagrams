@@ -47,7 +47,7 @@ fn alternatives(
         }
         ports
     };
-    let threshold = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+    let threshold = o.minimum_jog() - 1e-6;
     let mut routes = Vec::new();
     let targets = ends(false);
     for a in ends(true) {
@@ -137,7 +137,7 @@ pub(crate) fn shorten_pair(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout
     let first = alternatives(scene, o, l, &mut draft, edge);
     draft.ports = fixed;
     let second = alternatives(scene, o, l, &mut draft, peer);
-    let mut best = total_energy(scene, o, l);
+    let mut best = routing_cost(scene, o, l);
     for a in first {
         for b in &second {
             // A longer path can still win by clearing a label or a detour.
@@ -155,7 +155,7 @@ pub(crate) fn shorten_pair(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout
             draft.labels.clear();
             if let Ok(labels) = crate::labels::place(scene, o, &draft) {
                 draft.labels = labels;
-                let score = total_energy(scene, o, &draft);
+                let score = routing_cost(scene, o, &draft);
                 if score < best - 1e-6
                     && crate::labels::caption_defects(&draft) == [0; 3]
                     && crate::labels::placements_clear(scene, &draft)
@@ -214,7 +214,7 @@ pub(crate) fn space_walls(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout)
     let gap = o.stub.min(2. * o.margin);
     let margin = gap.min(o.margin);
     let mut budget = 12;
-    let threshold = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+    let threshold = o.minimum_jog() - 1e-6;
     // The first sweep can open a lane for a strand that was boxed in
     // by an outer return. Revisit tight gaps at the normal margin.
     for gap in [gap, margin] {
@@ -272,8 +272,8 @@ pub(crate) fn space_walls(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout)
                         if crate::labels::caption_defects(&trial)
                             <= crate::labels::caption_defects(l)
                             && crate::labels::placements_clear(scene, &trial)
-                            && total_energy(scene, o, &trial)
-                                <= total_energy(scene, o, l) + o.weights.bend
+                            && routing_cost(scene, o, &trial)
+                                <= routing_cost(scene, o, l) + o.weights.bend
                             && validate_geometry(scene, &trial, o).is_ok()
                         {
                             run = next;

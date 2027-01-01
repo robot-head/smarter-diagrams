@@ -20,6 +20,7 @@ pub mod edit;
 pub mod export;
 pub mod formal;
 pub mod highlight;
+mod json;
 pub mod labels;
 pub mod layout;
 pub mod lint;

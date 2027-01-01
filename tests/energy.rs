@@ -168,11 +168,15 @@ fn compact_finalists_get_room_for_a_crossing_and_finish_within_budget() {
     let crossing_limit = o.weights.crossing * (1. + (0.01 / clearance).powi(2));
     for (source, turns, ceiling) in [
         // The closer crossing can be opened without the wide return.
-        (include_str!("fixtures/a82438a2-dag.diagram"), 13., 4340.),
+        // The full SVG margins add 16.67 to this drawing’s frame cost.
+        (include_str!("fixtures/a82438a2-dag.diagram"), 13., 4350.),
         // Pruned swaps leave enough work to straighten Events → Billing.
         (include_str!("fixtures/88e10aec-mixer.diagram"), 19., 5400.),
         // An additional shuffled start used to displace an 11-bend solution.
         (include_str!("fixtures/ff61d03c-state.diagram"), 11., 4400.),
+        // A gap behind the dot is too narrow to move “update metadata”
+        // to the right of Browser → Gateway. Try the full width as well.
+        (include_str!("fixtures/fcd657a0-state.diagram"), 11., 4700.),
     ] {
         let d = compile(source).unwrap();
         let e = d.energy(&o).unwrap();
@@ -370,6 +374,32 @@ fn straight_run_and_crossing_are_independent_of_route_subdivision() {
     let i = r.points.partition_point(|p| p.x < caption.anchor.x - 1.);
     r.points.insert(i, caption.anchor.offset(-1., 0.));
     assert_eq!(cost, inline.energy(&o).unwrap());
+}
+
+#[test]
+fn parallel_arrows_charge_for_the_full_svg_mask() {
+    let o = LayoutOptions::default();
+    let d = compile(
+        "a @pin(grid: 0, 0)\nb @pin(grid: 32, 0)\n\
+         a.E -> b.W: keep @label(slot: inline, slide: 0.5)\n\
+         a.E -> b.W: send @label(slot: inline, slide: 0.5)\n",
+    )
+    .unwrap();
+    let svg = d.to_svg();
+    let mut cost = 0.;
+    assert_eq!(d.layout.labels.len(), 2);
+    for p in &d.layout.labels {
+        assert!(p.horizontal && p.knockout && !p.callout);
+        let points = &d.layout.routes[&p.feature].points;
+        let length = points[0].distance(*points.last().unwrap());
+        let width = p.bounds.w + 8.;
+        assert!(svg.contains(&format!(
+            r#"width="{width:.2}" height="{:.2}" rx="5" fill="black""#,
+            p.bounds.h + 8.
+        )));
+        cost += o.weights.pill * width / length;
+    }
+    near(d.energy(&o).unwrap().captions, cost);
 }
 
 #[test]

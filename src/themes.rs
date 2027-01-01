@@ -111,8 +111,7 @@ impl ThemePalette {
             }
         };
 
-        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(spec)
-        {
+        if let Ok(serde_json::Value::Object(map)) = crate::json::value(spec) {
             if let Some(s) = map.get("scheme").and_then(|v| v.as_str()) {
                 scheme = Some(s.to_string());
             } else if let Some(s) = map.get("name").and_then(|v| v.as_str()) {

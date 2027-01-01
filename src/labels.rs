@@ -30,6 +30,8 @@ struct Candidate {
 }
 
 pub(crate) const INLINE_CLEARANCE: f64 = 3.;
+// Dot radius (2.7), half the adjacent stroke and a pixel between.
+pub(crate) const MARK_CLEARANCE: f64 = 5.;
 
 fn clearance(label: &LabelPlacement) -> Rect {
     label.bounds.inflate(if label.knockout && !label.callout {
@@ -384,6 +386,46 @@ pub(crate) fn placements_clear(scene: &SceneGraph, layout: &Layout) -> bool {
         }
     }
     true
+}
+
+// Use the midpoint of the whole visible edge. The two explicit port
+// stubs are part of the same straight run. Keep a little more space
+// to the next line than the six pixels to the caption's own shaft.
+pub(crate) fn place_beside(l: &mut Layout, edge: &Edge, side: f64, column: Option<f64>) -> bool {
+    let Some(p) = l.labels.iter_mut().find(|p| p.feature == edge.id) else {
+        return true;
+    };
+    let points = crate::routing::coalesced(&l.routes[&edge.id].points);
+    let [a, b] = points.as_slice() else {
+        return false;
+    };
+    p.anchor = Point::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    p.horizontal = (a.y - b.y).abs() < 1e-6;
+    p.slide = 0.5;
+    if let Some(x) = column {
+        if !p.horizontal || (b.x - a.x).abs() < 1e-6 {
+            return false;
+        }
+        p.slide = (x - a.x) / (b.x - a.x);
+        if !(0.0..=1.0).contains(&p.slide) {
+            return false;
+        }
+        p.anchor.x = x;
+    }
+    p.bounds.x = p.anchor.x;
+    p.bounds.y = p.anchor.y;
+    if p.horizontal {
+        p.bounds.y += side * (p.bounds.h * 0.5 + 6.);
+    } else {
+        p.bounds.x += side * (p.bounds.w * 0.5 + 6.);
+    }
+    p.callout = false;
+    p.orthogonal_leader = false;
+    p.knockout = false;
+    let keep = p.bounds.inflate(8.);
+    l.routes
+        .values()
+        .all(|r| r.edge == edge.id || !r.points.windows(2).any(|s| keep.blocks(s[0], s[1])))
 }
 
 /// Store the true arc fraction, including when a pointer frame retained
@@ -2447,8 +2489,12 @@ pub(crate) fn blocks_mark(r: &Route, label: &LabelPlacement) -> bool {
     if label.callout {
         return intervenes(r, &label.feature, &leader_path(label));
     }
+    // Include the side of the dot facing away from the words.
+    let mark = Rect::new(label.anchor.x, label.anchor.y, 0., 0.).inflate(MARK_CLEARANCE);
     intervenes(r, &label.feature, &[label.anchor, label.bounds.center()])
-        || r.points.windows(2).any(|p| separates(label, p[0], p[1]))
+        || r.points
+            .windows(2)
+            .any(|p| mark.blocks(p[0], p[1]) || separates(label, p[0], p[1]))
 }
 
 /// A label can clear every line and still appear to belong to the wrong
@@ -3968,6 +4014,12 @@ mod tests {
             // A perpendicular crossing alone does not change ownership.
             layout.routes.get_mut("other").unwrap().points = vec![point(7., -40.), point(7., 12.)];
             assert!(!interrupted(&layout, &label));
+            // A parallel shaft behind the dot must clear its ink.
+            for (gap, blocked) in [(3.5, true), (8., false)] {
+                layout.routes.get_mut("other").unwrap().points =
+                    vec![point(-40., -gap), point(40., -gap)];
+                assert_eq!(interrupted(&layout, &label), blocked);
+            }
         }
     }
 

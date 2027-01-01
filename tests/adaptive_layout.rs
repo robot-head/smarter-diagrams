@@ -74,6 +74,38 @@ fn middle_lanes_align_without_growing_the_hub_to_the_size_of_its_column() {
 }
 
 #[test]
+fn a_fold_can_drop_the_middle_step_between_the_two_banks() {
+    let o = LayoutOptions {
+        target_aspect_ratio: 360. / 640.,
+        ..Default::default()
+    };
+    let d = compile_with(TRANSFER, &o, None).unwrap();
+    let l = &d.layout;
+    let column = l.nodes["API"].x;
+    assert!(l.nodes["Ledger"].bottom() < l.nodes["API"].top());
+    assert!(l.nodes["API"].bottom() < l.nodes["Worker"].top());
+    let mut sides = Vec::new();
+    for id in ["Ledger->API", "API->Worker"] {
+        let points = &l.routes[id].points;
+        assert!(points.iter().all(|p| (p.x - column).abs() < 1e-6));
+        let label = l.labels.iter().find(|p| p.feature == id).unwrap();
+        assert!(!label.horizontal && !label.knockout && !label.callout);
+        assert!((label.slide - 0.5).abs() < 1e-6);
+        assert!((label.bounds.y - label.anchor.y).abs() < 1e-6);
+        sides.push((label.bounds.x - column).signum());
+    }
+    assert_eq!(sides[0], sides[1]);
+    let frame = render::bounds(&d.scene, l);
+    let fit = (360. / frame.w).min(640. / frame.h);
+    assert!(fit * l.typography.caption_size() > 11.);
+    assert!(l.shape_search_states <= o.shape_budget);
+    assert_eq!(common::crossings(&d), 0);
+    let warm = compile_with(TRANSFER, &o, Some(l)).unwrap();
+    assert_eq!(warm.layout.solved_nodes, 0);
+    assert_eq!(d.to_svg(), warm.to_svg());
+}
+
+#[test]
 fn a_small_width_change_lets_both_middle_inputs_land_vertically() {
     let source = "p0: Портал
 p1: Запись
@@ -589,20 +621,480 @@ fn a_long_reply_fits_between_the_two_boxes_without_a_crossing_leader() {
 }
 
 #[test]
-fn parallel_arrows_share_the_clearance_needed_for_two_inline_captions() {
-    let d = compile(include_str!("fixtures/parallel-captions.diagram")).unwrap();
+fn repeated_messages_use_the_outer_bands_of_two_intact_arrows() {
+    let source = include_str!("fixtures/parallel-captions.diagram");
+    let d = compile(source).unwrap();
+    let o = LayoutOptions::default();
     let labels = &d.layout.labels;
     assert!(labels.iter().all(|p| !p.callout));
     let label = |edge| labels.iter().find(|p| p.feature == edge).unwrap();
-    let a = label("hub->dest1");
-    let b = label("hub->dest1~1");
-    for p in [a, b] {
-        assert_eq!(p.text, "move to queue");
-        assert!(p.knockout && is_straight(&d, &p.feature));
-        assert!((p.bounds.center().y - p.anchor.y).abs() < 1e-6);
+    assert_eq!(label("hub->dest1").text, "move to queue");
+    assert_eq!(label("hub->dest1~1").text, "move to queue");
+    assert_eq!(label("hub->dest4").text, "synchronize\ndetails");
+    for (top, bottom) in [
+        ("hub->dest1", "hub->dest1~1"),
+        ("hub->dest4", "hub->dest4~1"),
+    ] {
+        let (a, b) = (label(top), label(bottom));
+        assert!(is_straight(&d, top) && is_straight(&d, bottom));
+        assert!(!a.knockout && !b.knockout);
+        assert!(a.bounds.bottom() + 6. <= a.anchor.y + 1e-6);
+        assert!(b.anchor.y + 6. <= b.bounds.top() + 1e-6);
+        assert!(a.anchor.y + o.port_spacing <= b.anchor.y + 1e-6);
+        assert!((a.anchor.x - b.anchor.x).abs() < 1e-6);
+        assert!((a.slide - 0.5).abs() < 1e-6 && (b.slide - 0.5).abs() < 1e-6);
     }
-    assert!(a.bounds.bottom() + 6. <= b.bounds.top() + 1e-6);
     assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+    assert_eq!(
+        d.to_svg(),
+        compile_with(source, &o, Some(&d.layout)).unwrap().to_svg()
+    );
+}
+
+#[test]
+fn two_captions_slide_together_to_clear_a_neighboring_translation() {
+    let source = include_str!("fixtures/multilingual-pairs.diagram");
+    let d = compile(source).unwrap();
+    let o = LayoutOptions::default();
+    let label = |id| d.layout.labels.iter().find(|p| p.feature == id).unwrap();
+    let (a, b) = (label("hub->dest8"), label("hub->dest8~1"));
+    let next = label("hub->dest9");
+
+    // Centering on these shafts would run the lower caption into
+    // the Arabic caption. The two attachment points should move as one.
+    assert!(is_straight(&d, &a.feature) && is_straight(&d, &b.feature));
+    assert!(a.slide < 0.5 && (a.anchor.x - b.anchor.x).abs() < 1e-6);
+    assert!(a.bounds.bottom() < a.anchor.y && b.bounds.top() > b.anchor.y);
+    assert!(b.bounds.right() + 6. <= next.bounds.left() + 1e-6);
+    assert!(d.layout.labels.iter().all(|p| !p.knockout && !p.callout));
+    let frame = render::bounds(&d.scene, &d.layout);
+    assert!(d.layout.typography.caption_size() * (720. / frame.w).min(450. / frame.h) >= 8.6);
+    assert_eq!(common::crossings(&d), 0);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn two_pairs_can_clear_their_labels_with_the_last_few_search_states() {
+    let d = compile(include_str!("fixtures/two-parallel-pairs.diagram")).unwrap();
+    let o = LayoutOptions::default();
+    for edge in ["hub->dest1", "hub->dest1~1", "hub->dest7", "hub->dest7~1"] {
+        let p = d.layout.labels.iter().find(|p| p.feature == edge).unwrap();
+        assert!(is_straight(&d, edge));
+        assert!(!p.knockout && !p.callout, "{edge}");
+    }
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn a_final_reflow_leaves_time_to_separate_an_opposing_pair() {
+    let source = include_str!("fixtures/last-reply.diagram");
+    let o = LayoutOptions::default();
+    let d = compile_with(source, &o, None).unwrap();
+    let label = |id| d.layout.labels.iter().find(|p| p.feature == id).unwrap();
+    let (reply, send) = (label("dest7->hub"), label("hub->dest7"));
+    for p in [reply, send] {
+        assert!(!p.knockout && !p.callout && p.horizontal);
+        assert!(is_straight(&d, &p.feature));
+    }
+    assert!(reply.bounds.bottom() < reply.anchor.y);
+    assert!(reply.anchor.y < send.anchor.y);
+    assert!(send.anchor.y < send.bounds.top());
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    assert_eq!(
+        d.to_svg(),
+        compile_with(source, &o, Some(&d.layout)).unwrap().to_svg()
+    );
+}
+
+#[test]
+fn repeated_arrivals_can_use_both_sides_of_the_page() {
+    // The first order for this fan is free of crossings but needs
+    // 27 turns and makes the fitted captions smaller than 5 px.
+    let source = include_str!("fixtures/parallel-arrivals.diagram");
+    let o = LayoutOptions::default();
+    let d = compile(source).unwrap();
+    let frame = render::bounds(&d.scene, &d.layout);
+    let fit = (720. / frame.w).min(450. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() > 11.);
+    assert!(d.energy(&o).unwrap().bends <= 14. * o.weights.bend);
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.labels.iter().all(|p| !p.callout));
+    for feature in ["dest1->hub", "dest1->hub~1", "dest7->hub", "dest7->hub~1"] {
+        let label = d
+            .layout
+            .labels
+            .iter()
+            .find(|p| p.feature == feature)
+            .unwrap();
+        assert!(is_straight(&d, feature) && !label.knockout, "{feature}");
+    }
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    assert_eq!(
+        d.to_svg(),
+        compile_with(source, &o, Some(&d.layout)).unwrap().to_svg()
+    );
+}
+
+#[test]
+fn four_repeated_arrivals_leave_room_beside_the_vertical_arrows() {
+    let d = compile(include_str!("fixtures/crowded-arrivals.diagram")).unwrap();
+    let o = LayoutOptions::default();
+    let frame = render::bounds(&d.scene, &d.layout);
+    let fit = (720. / frame.w).min(450. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() >= 9.);
+    assert!(d.energy(&o).unwrap().bends <= 14. * o.weights.bend);
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.labels.iter().all(|p| !p.callout));
+    assert!(d.layout.labels.iter().filter(|p| p.knockout).count() <= 1);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn a_row_of_replies_can_fold_into_a_column_on_a_phone() {
+    let source = include_str!("fixtures/portrait-replies.diagram");
+    let o = LayoutOptions {
+        target_aspect_ratio: 360. / 640.,
+        ..Default::default()
+    };
+    let d = compile_with(source, &o, None).unwrap();
+    let frame = render::bounds(&d.scene, &d.layout);
+    // The wide order needed fewer turns but left 3.31 px type.
+    let fit = (360. / frame.w).min(640. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() >= 8.);
+    for edge in ["dest4->hub", "hub->dest4"] {
+        let p = d.layout.labels.iter().find(|p| p.feature == edge).unwrap();
+        assert!(is_straight(&d, edge));
+        assert!(p.horizontal && !p.knockout && !p.callout);
+    }
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+    assert_eq!(
+        d.to_svg(),
+        compile_with(source, &o, Some(&d.layout)).unwrap().to_svg()
+    );
+}
+
+#[test]
+fn a_junction_and_a_two_arrow_neighbor_do_not_swap_their_rows() {
+    let source = include_str!("fixtures/portrait-double-input.diagram");
+    let o = LayoutOptions {
+        target_aspect_ratio: 360. / 640.,
+        ..Default::default()
+    };
+    let d = compile_with(source, &o, None).unwrap();
+    let frame = render::bounds(&d.scene, &d.layout);
+    // Moving both ends to the other's old position left a five-pixel
+    // jog on the second line and disqualified the narrow layout.
+    let fit = (360. / frame.w).min(640. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() > 6.);
+    for id in ["dest6->hub", "dest6->hub~1"] {
+        assert!(is_straight(&d, id));
+        let label = d.layout.labels.iter().find(|p| p.feature == id).unwrap();
+        assert!(label.horizontal && !label.callout && !label.knockout);
+    }
+    assert_eq!(common::crossings(&d), 0);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn the_order_of_the_ports_follows_the_projected_rows() {
+    let source = include_str!("fixtures/portrait-port-order.diagram");
+    let o = LayoutOptions {
+        target_aspect_ratio: 360. / 640.,
+        ..Default::default()
+    };
+    let d = compile_with(source, &o, None).unwrap();
+    let frame = render::bounds(&d.scene, &d.layout);
+    // An extra return at Approve 8 changes the spacing next to Verify 7.
+    // Keeping the initial port order forced a 2.67 px landscape fallback.
+    let fit = (360. / frame.w).min(640. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() > 7.5);
+    let mut rows = Vec::new();
+    for edge in &d.scene.edges {
+        let points = &d.layout.routes[&edge.id].points;
+        let (a, b) = (points.first().unwrap().y, points.last().unwrap().y);
+        rows.push(if edge.source.node == "hub" {
+            (a, b)
+        } else {
+            (b, a)
+        });
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(rows.windows(2).all(|w| w[0].1 < w[1].1));
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn fewer_bends_must_not_shrink_a_crowded_junction_on_a_phone() {
+    // Three columns remove 18 bends but reduce the fitted size from
+    // 6.35 to 5.16 px and place five captions in the middle of lines.
+    let o = LayoutOptions {
+        target_aspect_ratio: 360. / 640.,
+        ..Default::default()
+    };
+    let source = include_str!("fixtures/portrait-junction.diagram");
+    let d = compile_with(source, &o, None).unwrap();
+    let frame = render::bounds(&d.scene, &d.layout);
+    let scale = (360. / frame.w).min(640. / frame.h).min(1.);
+    assert!(scale * d.layout.typography.caption_size() >= 6.3);
+    assert!(d.layout.labels.iter().filter(|p| p.knockout).count() <= 1);
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+}
+
+#[test]
+fn a_return_can_use_another_fold_when_the_page_would_be_unreadable() {
+    let source = include_str!("fixtures/return-stem.diagram");
+    let o = LayoutOptions {
+        target_aspect_ratio: 360. / 640.,
+        ..Default::default()
+    };
+    let d = compile_with(source, &o, None).unwrap();
+    let frame = render::bounds(&d.scene, &d.layout);
+    // The wide version needed 17 bends but left 4.47 px lettering.
+    let fit = (360. / frame.w).min(640. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() >= 7.9);
+    assert!(d.energy(&o).unwrap().bends <= 21. * o.weights.bend);
+    assert!(d.layout.labels.iter().filter(|p| p.knockout).count() <= 4);
+    let id = "src->stage0";
+    let label = d.layout.labels.iter().find(|p| p.feature == id).unwrap();
+    let points = &d.layout.routes[id].points;
+    assert!(!label.callout);
+    if label.knockout {
+        let keep = label.bounds.inflate(4. + o.stub);
+        assert!(!keep.contains(points[0]) && !keep.contains(*points.last().unwrap()));
+    }
+    for route in d.layout.routes.values().filter(|r| r.edge != id) {
+        let area = label.bounds.inflate(5.);
+        assert!(route.points.windows(2).all(|s| !area.blocks(s[0], s[1])));
+    }
+    assert_eq!(common::crossings(&d), 0);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn a_caption_needs_a_clear_path_to_its_shaft_and_room_behind_its_dot() {
+    for (source, feature, o) in [
+        // On a shorter search the caption sits beside the line. It
+        // still needs to clear the returning arrow.
+        (
+            include_str!("fixtures/return-stem.diagram"),
+            "src->stage0",
+            LayoutOptions {
+                target_aspect_ratio: 360. / 640.,
+                shape_budget: 640,
+                ..Default::default()
+            },
+        ),
+        // The neighboring return can move away from the dot.
+        (
+            include_str!("fixtures/return-dot.diagram"),
+            "stage0->hub",
+            LayoutOptions {
+                target_aspect_ratio: 360. / 640.,
+                ..Default::default()
+            },
+        ),
+        // Two neighbors are pinned against their stubs. Only the
+        // labeled shaft has enough room to move.
+        (
+            include_str!("fixtures/crowded-attachment.diagram"),
+            "dest2->hub",
+            LayoutOptions {
+                shape_budget: 3072,
+                ..Default::default()
+            },
+        ),
+        // A third arrow turns between the label and its line.
+        (
+            include_str!("fixtures/crowded-reply.diagram"),
+            "n8->n4",
+            LayoutOptions::default(),
+        ),
+    ] {
+        let d = compile_with(source, &o, None).unwrap();
+        let p = d
+            .layout
+            .labels
+            .iter()
+            .find(|p| p.feature == feature)
+            .unwrap();
+        assert!(!p.knockout && !p.callout, "{feature}");
+        let clear = layout::Rect::new(p.anchor.x, p.anchor.y, 10., 10.).union(p.bounds);
+        for r in d.layout.routes.values().filter(|r| r.edge != feature) {
+            assert!(
+                r.points.windows(2).all(|s| !clear.blocks(s[0], s[1])),
+                "{feature} blocked by {}",
+                r.edge
+            );
+        }
+        assert_eq!(common::crossings(&d), 0);
+        assert!(d.layout.shape_search_states <= o.shape_budget);
+    }
+}
+
+#[test]
+fn an_intermediate_wrap_must_not_hide_the_clearer_portrait_solution() {
+    let source = include_str!("fixtures/portrait-arrivals.diagram");
+    let o = LayoutOptions {
+        target_aspect_ratio: 360. / 640.,
+        ..Default::default()
+    };
+    let d = compile_with(source, &o, None).unwrap();
+    let frame = render::bounds(&d.scene, &d.layout);
+    let fit = (360. / frame.w).min(640. / frame.h);
+    // The intermediate wrap saves two bends, but has four broken
+    // shafts and reduces fitted text from 8.44 px to 7.40 px.
+    assert!(fit * d.layout.typography.caption_size() >= 8.4);
+    assert!(d.layout.labels.iter().all(|p| !p.knockout && !p.callout));
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn a_narrower_wrap_can_move_both_captions_outside_before_it_is_scored() {
+    let o = LayoutOptions::default();
+    for (source, first, second, minimum) in [
+        (
+            include_str!("fixtures/wrapped-acknowledgments.diagram"),
+            "n9->n10",
+            "n9->n10~1",
+            9.7,
+        ),
+        (
+            include_str!("fixtures/wrapped-pair.diagram"),
+            "n5->n8",
+            "n5->n8~1",
+            9.95,
+        ),
+    ] {
+        let d = compile(source).unwrap();
+        let frame = render::bounds(&d.scene, &d.layout);
+        let fit = (720. / frame.w).min(450. / frame.h);
+        // Rejecting the wrap before placing the two captions leaves
+        // these at 8.67 and 9.40 px respectively.
+        assert!(fit * d.layout.typography.caption_size() >= minimum);
+        let label = |id| d.layout.labels.iter().find(|p| p.feature == id).unwrap();
+        let (a, b) = (label(first), label(second));
+        assert!(is_straight(&d, first) && is_straight(&d, second));
+        assert!(!a.knockout && !b.knockout && !a.callout && !b.callout);
+        assert!((a.anchor.x - b.anchor.x).abs() < 1e-6);
+        assert!(a.bounds.bottom() < a.anchor.y && b.bounds.top() > b.anchor.y);
+        assert_eq!(common::crossings(&d), 0);
+        assert!(d.energy(&o).unwrap().bends <= 7. * o.weights.bend);
+        assert!(d.layout.shape_search_states <= o.shape_budget);
+        layout::validate(&d.scene, &d.layout, &o).unwrap();
+    }
+}
+
+#[test]
+fn clearing_two_pairs_can_reuse_height_from_another_row() {
+    let d = compile(include_str!("fixtures/parallel-rows.diagram")).unwrap();
+    let o = LayoutOptions::default();
+    let frame = render::bounds(&d.scene, &d.layout);
+    let fit = (720. / frame.w).min(450. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() >= 12.54);
+    for feature in ["dest1->hub", "dest1->hub~1", "dest4->hub", "dest4->hub~1"] {
+        let label = d
+            .layout
+            .labels
+            .iter()
+            .find(|p| p.feature == feature)
+            .unwrap();
+        assert!(is_straight(&d, feature));
+        assert!(!label.knockout && !label.callout, "{feature}");
+    }
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn a_saved_label_keeps_its_port_row_even_without_a_font_change() {
+    let mut doc = Document::new(include_str!("fixtures/parallel-drag.diagram")).unwrap();
+    let before = doc.snapshot();
+    assert_eq!(before.layout.typography, Typography::default());
+    let p = before
+        .layout
+        .labels
+        .iter()
+        .find(|p| p.feature == "hub->dest1")
+        .unwrap();
+    let target = p.bounds.center().offset(-0.25, 0.);
+    let mut drag = doc.begin_drag().unwrap();
+    drag.update_label(&p.feature, target).unwrap();
+    drag.settle().unwrap();
+    doc.commit_drag(&drag).unwrap();
+    let saved = doc.snapshot().to_svg();
+    let opened = compile(doc.source()).unwrap();
+    let label = opened
+        .layout
+        .labels
+        .iter()
+        .find(|q| q.feature == p.feature)
+        .unwrap();
+    assert!(label.bounds.center().distance(target) < 1e-6);
+    assert_eq!(saved, opened.to_svg());
+    assert!(doc.undo());
+    assert_eq!(before.to_svg(), doc.snapshot().to_svg());
+    assert!(doc.redo());
+    assert_eq!(saved, doc.snapshot().to_svg());
+}
+
+#[test]
+fn a_deep_tree_can_straighten_without_shrinking_its_text() {
+    let d = compile(include_str!("fixtures/deep-branches.diagram")).unwrap();
+    let o = LayoutOptions::default();
+    let frame = render::bounds(&d.scene, &d.layout);
+    let fit = (720. / frame.w).min(450. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() >= 10.55);
+    assert!(d.energy(&o).unwrap().bends <= 4. * o.weights.bend);
+    assert!(d.layout.labels.iter().all(|p| !p.knockout && !p.callout));
+    assert_eq!(common::crossings(&d), 0);
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+}
+
+#[test]
+fn a_narrow_page_can_benefit_from_less_than_half_a_pixel_of_type() {
+    let o = LayoutOptions {
+        target_aspect_ratio: 360. / 640.,
+        ..Default::default()
+    };
+    let source = include_str!("fixtures/portrait-transfer.diagram");
+    let d = compile_with(source, &o, None).unwrap();
+    let frame = render::bounds(&d.scene, &d.layout);
+    let fit = (360. / frame.w).min(640. / frame.h);
+    assert!(fit * d.layout.typography.caption_size() >= 5.);
+    assert!(d.layout.labels.iter().all(|p| !p.callout && !p.knockout));
+    for p in &d.layout.labels {
+        assert_eq!(
+            p.text.replace('\n', " "),
+            d.scene.edge(&p.feature).unwrap().label
+        );
+    }
+    assert!(d.layout.shape_search_states <= o.shape_budget);
+    assert_eq!(common::crossings(&d), 0);
+}
+
+#[test]
+fn authored_inline_slots_on_parallel_arrows_are_preserved() {
+    let source = "a @pin(grid: 0,0)\nb @pin(grid: 24,0)\na -> b: dispatch @label(slot:inline)\na -> b: retry @label(slot:inline)";
+    let d = compile(source).unwrap();
+    assert_eq!(d.layout.labels.len(), 2);
+    assert!(d.layout.labels.iter().all(|p| p.knockout && !p.callout));
+    assert_eq!(d.layout.nodes["a"].x, 0.);
+    assert_eq!(d.layout.nodes["b"].x, 24. * layout::GRID);
+    layout::validate(&d.scene, &d.layout, &Default::default()).unwrap();
 }
 
 #[test]

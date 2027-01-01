@@ -86,6 +86,14 @@ impl Typography {
     }
 }
 
+impl Layout {
+    // Ordinary node titles are set one pixel larger than captions. On
+    // an unlabelled graph they determine the size of the visible type.
+    pub(super) fn reading_size(&self) -> f64 {
+        self.typography.caption_size() + if self.labels.is_empty() { 1. } else { 0. }
+    }
+}
+
 /// Keep names intact unless even the normal 180px line is too narrow.
 /// At a field separator or a lower-to-upper case change the two spans
 /// can concatenate exactly, with no inserted space or hyphen.
@@ -150,13 +158,13 @@ pub(super) fn room_for_type(scene: &SceneGraph, l: &Layout) -> bool {
         })
 }
 
-fn fit(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> (f64, bool) {
+pub(super) fn fit(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> (f64, bool) {
     let frame = crate::render::bounds(scene, l);
     let height = frame.w / o.target_aspect_ratio;
-    let scale = (PAGE_HEIGHT / frame.h.max(height)).min(1.);
+    let scale = o.page_scale(frame);
     let size = if l.labels.is_empty() { 16. } else { 15. };
     l.typography.enlarged = size * scale < ENLARGE_BELOW && room_for_type(scene, l);
-    (l.typography.caption_size() * scale, height > frame.h)
+    (l.reading_size() * scale, height > frame.h)
 }
 
 fn short_gap(l: &Layout, p: &crate::labels::LabelPlacement) -> bool {
@@ -236,7 +244,8 @@ fn rejoin(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
     }
     if !trial.typography.single_line.is_empty()
         && validate(scene, &trial, o).is_ok()
-        && total_energy(scene, o, &trial) <= total_energy(scene, o, l) + 1e-6
+        && energy::evaluate(scene, o, &trial).total()
+            <= energy::evaluate(scene, o, l).total() + 1e-6
     {
         let copy = trial.typography.reflow(scene);
         if copy.is_none() {
@@ -248,24 +257,24 @@ fn rejoin(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
     }
 }
 
+fn gaps(l: &Layout) -> usize {
+    l.labels.iter().filter(|p| p.knockout).count()
+}
+
 fn prefer(
     scene: &SceneGraph,
     o: &LayoutOptions,
     best: &Layout,
     trial: &Layout,
-    gain: f64,
+    marginal: bool,
     focused: bool,
 ) -> bool {
-    if gain < 0. {
-        return false;
-    }
-    let cost = energy::evaluate(scene, o, best, false);
-    let work = energy::evaluate(scene, o, trial, false);
+    let cost = energy::evaluate(scene, o, best);
+    let work = energy::evaluate(scene, o, trial);
     // For a marginal size gain, require a clearer attachment. Breaking
     // words throughout the diagram to clear one short inline gap is
     // worthwhile only if the new arrangement also removes turns.
-    let gaps = |l: &Layout| l.labels.iter().filter(|p| p.knockout).count();
-    if gain < 0.4
+    if marginal
         && crate::labels::caption_defects(trial) >= crate::labels::caption_defects(best)
         && (!focused && work.bends >= cost.bends
             || gaps(trial) >= gaps(best)
@@ -273,11 +282,35 @@ fn prefer(
     {
         return false;
     }
-    work.bends <= cost.bends
+    // On an interrupted pair allow both captions to slide along their
+    // lines. Don't pay for more lost ink just to save a bend on the
+    // first wrap. A tighter wrap may clear both lines.
+    let mut slack = 0.5 * o.weights.pill;
+    if parallel::has_gap(scene, trial) {
+        slack = slack.min(2. * o.weights.centeredness);
+    }
+    // A shorter distance between endpoints can increase relative
+    // stretch. The savings on captions must cover the entire detour.
+    let paid =
+        work.detours + work.captions < cost.detours + cost.captions && gaps(trial) <= gaps(best);
+    let route_ok = if work.bends <= cost.bends {
+        work.detours <= cost.detours + 1e-6
+            || (paid
+                && crate::labels::caption_defects(trial)[0]
+                    < crate::labels::caption_defects(best)[0])
+    } else {
+        // A long, narrow page can fit another fold. Require a large
+        // improvement at export size and keep all the original gaps
+        // and defects as upper bounds.
+        let extent = |l: &Layout| o.page_extent(crate::render::bounds(scene, l));
+        paid && large_fit_gain(extent(best), extent(trial))
+    };
+    route_ok
         && work.direction <= cost.direction
-        && work.captions <= cost.captions + 0.5 * o.weights.pill
-        && (work.bends < cost.bends || gaps(trial) <= gaps(best))
-        && work.detours <= cost.detours + 1e-6
+        && work.captions <= cost.captions + slack
+        && (work.bends < cost.bends
+            || gaps(trial) <= gaps(best)
+            || crate::labels::caption_defects(trial) < crate::labels::caption_defects(best))
         && work.total() < cost.total() - 1e-6
         && drawing_defects(scene, o, trial)
             .into_iter()
@@ -386,10 +419,9 @@ fn small(scene: &SceneGraph) -> bool {
     scene.nodes.len() <= 32 && scene.edges.len() <= 2 * scene.nodes.len()
 }
 
-/// A gesture records the centers, enlarged dimensions and moved caption,
-/// but not the temporary soft breaks. Replay the automatic layout as a
-/// candidate only for saved canvases with every center fixed. Check all
-/// authored constraints before reusing even an exact match.
+/// A gesture records centers, dimensions and the moved caption. Replay
+/// the automatic port rows and line breaks when every center is fixed.
+/// Check all authored constraints before reusing even an exact match.
 fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
     if !small(scene)
         || scene
@@ -412,9 +444,6 @@ fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
     let mut free = scene.clone();
     free.layout_rules.clear();
     let mut seed = automatic(&free, o).ok()?;
-    if seed.typography.is_default() {
-        return None;
-    }
     let copy = seed.typography.reflow(scene);
     let measured = copy.as_ref().unwrap_or(scene);
     translate_to(
@@ -427,6 +456,9 @@ fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
         (seed.entity_keys, seed.cache_config) = query_keys(measured, o);
         seed
     } else {
+        if seed.typography.is_default() {
+            return None;
+        }
         // Recompute ports when the saved centers include a node move.
         let mut l = layout_pass(
             measured,
@@ -453,8 +485,19 @@ fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
 }
 
 fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
-    let mut best = layout_pass(scene, o, None, 1., Packing::Normal, Sizing::Minimum)?;
+    let mut best = fit_captions(scene, o)?;
+    fans::align_fold(scene, o, &mut best);
+    parallel::uncover(scene, o, &mut best, o.shape_budget);
+    Ok(best)
+}
+
+fn fit_captions(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
+    let mut best = layout_pass(scene, o, None, 1., Packing::Normal, Sizing::Automatic)?;
     let (mut size, wide) = fit(scene, o, &mut best);
+    // On a small page even 0.4 px can be a large fraction of a letter.
+    // Compare every wrap with the original, so an intermediate width
+    // cannot rule out a better fit at the next width.
+    let target = size + 0.4_f64.min(0.04 * size);
     if best.labels.is_empty() || !small(scene) {
         return Ok(best);
     }
@@ -476,6 +519,11 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
     } else {
         o.shape_budget
     };
+    // Reserve a sweep when a second search of equal length still fits
+    // or when even one more round of swaps is too expensive. In between,
+    // preserve the cooling schedule for the last full attempt.
+    let n = scene.nodes.len();
+    let swaps = n * n.saturating_sub(1) / 2;
     let mut last = None;
     for (wrap, focused) in [
         (CaptionWrap::Long, false),
@@ -524,7 +572,14 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
         // shorter caption together. Keep the existing arrangement in
         // contention before trying a new one measured at this width.
         for local in [true, false] {
-            if best.shape_search_states >= o.shape_budget {
+            let mut available = o.shape_budget;
+            let left = available.saturating_sub(best.shape_search_states);
+            if (left < swaps || left >= best.shape_search_states + parallel::SWEEP)
+                && parallel::has_gap(scene, &best)
+            {
+                available = available.saturating_sub(parallel::SWEEP);
+            }
+            if best.shape_search_states >= available {
                 break;
             }
             let mut trial = if local {
@@ -538,7 +593,7 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
                     continue;
                 };
                 trial.labels = labels;
-                let cost = total_energy(scene, o, &trial);
+                let cost = routing_cost(scene, o, &trial);
                 crate::routing::improve_attachments(scene, o, &mut trial, Some(cost));
                 fit_short_captions(scene, o, &mut trial, true);
                 trial.entity_keys = query_keys(&copy, o).0;
@@ -546,7 +601,7 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
             } else {
                 best.shape_search_states += 1;
                 let options = LayoutOptions {
-                    shape_budget: limit.min(o.shape_budget - best.shape_search_states),
+                    shape_budget: limit.min(available - best.shape_search_states),
                     ..o.clone()
                 };
                 let sizing = Sizing::Reflow {
@@ -555,17 +610,46 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
                 let Ok(mut trial) = layout_pass(&copy, &options, None, 1., Packing::Normal, sizing)
                 else {
                     // Failed solves do not return their counters.
-                    best.shape_search_states = o.shape_budget;
+                    best.shape_search_states = available;
                     break;
                 };
                 best.shape_search_states += trial.shape_search_states;
                 trial.typography = style.clone();
                 trial
             };
-            let (new_size, _) = fit(scene, o, &mut trial);
-            if prefer(scene, o, &best, &trial, new_size - size, focused)
-                && validate(scene, &trial, o).is_ok()
-            {
+            let (mut new_size, _) = fit(scene, o, &mut trial);
+            if new_size < size {
+                continue;
+            }
+            if !prefer(scene, o, &best, &trial, new_size < target, focused) {
+                // Shortening a shaft increases the fraction hidden by its
+                // label. Before discarding a substantially larger wrap,
+                // try placing the pair outside. Keep a sweep in reserve
+                // for the incumbent if this candidate still loses.
+                if local
+                    || new_size < target
+                    || o.shape_budget.saturating_sub(best.shape_search_states) < 2 * parallel::SWEEP
+                    || !parallel::has_gap(scene, &trial)
+                {
+                    continue;
+                }
+                trial.shape_search_states = best.shape_search_states;
+                let limit = best.shape_search_states + parallel::SWEEP;
+                parallel::uncover(scene, o, &mut trial, limit);
+                best.shape_search_states = trial.shape_search_states;
+                new_size =
+                    trial.reading_size() * o.page_scale(crate::render::bounds(scene, &trial));
+                // A repaired pair must not hide new gaps elsewhere. A
+                // shorter route with extra gaps can otherwise block a
+                // tighter wrap that clears all the arrows.
+                if new_size < target
+                    || gaps(&trial) > gaps(&best)
+                    || !prefer(scene, o, &best, &trial, false, focused)
+                {
+                    continue;
+                }
+            }
+            if validate(scene, &trial, o).is_ok() {
                 trial.cache_config = std::mem::take(&mut best.cache_config);
                 trial.shape_search_states = best.shape_search_states;
                 best = trial;
@@ -594,8 +678,8 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
             && energy::improves(
                 scene,
                 &trial,
-                energy::evaluate(scene, o, &trial, false),
-                &energy::evaluate(scene, o, &best, false),
+                energy::evaluate(scene, o, &trial),
+                &energy::evaluate(scene, o, &best),
                 defects,
             )
             && validate(scene, &trial, o).is_ok()

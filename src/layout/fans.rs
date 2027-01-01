@@ -179,12 +179,9 @@ pub(super) fn direction_cost(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) 
 /// A change of reading direction should buy a noticeable increase in
 /// page scale. At equal scale, prefer fewer outliers or fewer corners.
 pub(super) fn prefer(scene: &SceneGraph, o: &LayoutOptions, out: &Layout, trial: &Layout) -> bool {
-    let best = energy::evaluate(scene, o, out, false);
-    let work = energy::evaluate(scene, o, trial, false);
-    let extent = |l: &Layout| {
-        let b = crate::render::bounds(scene, l);
-        (b.w / o.target_aspect_ratio).max(b.h)
-    };
+    let best = energy::evaluate(scene, o, out);
+    let work = energy::evaluate(scene, o, trial);
+    let extent = |l: &Layout| o.page_extent(crate::render::bounds(scene, l));
     let (a, b) = (extent(out), extent(trial));
     let (before, after) = (
         drawing_defects(scene, o, out),
@@ -194,7 +191,11 @@ pub(super) fn prefer(scene: &SceneGraph, o: &LayoutOptions, out: &Layout, trial:
         || (work.direction < best.direction || work.bends < best.bends) && b <= a + 1e-6
         || after[2] < before[2])
         && work.total() < best.total() - 1e-6
-        && work.bends <= best.bends
+        // On a narrow page a row of leaves may force type below a
+        // quarter scale. Allow a nested turn per branch only for a
+        // large gain in fit and a lower total cost.
+        && (work.bends <= best.bends
+            || (scene.edges.len() >= scene.nodes.len() && large_fit_gain(a, b)))
         && work.detours <= best.detours + 1e-6
         && after.into_iter().zip(before).all(|(a, b)| a <= b)
         && crate::labels::placements_clear(scene, trial)
@@ -203,9 +204,7 @@ pub(super) fn prefer(scene: &SceneGraph, o: &LayoutOptions, out: &Layout, trial:
 
 struct Lane {
     key: String,
-    outgoing: bool,
     y: f64,
-    peer: usize,
     peer_x: f64,
     target: f64,
     facing: bool,
@@ -217,21 +216,17 @@ struct Lane {
 fn align(lanes: &mut [Lane], hub: Rect, cap: f64, o: &LayoutOptions) -> Option<f64> {
     let n = lanes.len();
     if n < 2
-        || lanes.iter().any(|p| {
-            !p.facing
-                || p.outgoing != lanes[0].outgoing
-                || (p.peer_x - lanes[0].peer_x).abs() > 1e-5
-        })
+        || lanes
+            .iter()
+            .any(|p| !p.facing || (p.peer_x - lanes[0].peer_x).abs() > 1e-5)
     {
         return None;
     }
+    // The order of the opposite ports is what matters, even when two
+    // lanes share a neighbor or carry traffic in opposite directions.
     if lanes
         .windows(2)
         .any(|p| p[1].target - p[0].target < o.port_spacing - 1e-6)
-        || lanes
-            .iter()
-            .enumerate()
-            .any(|(i, p)| lanes[..i].iter().any(|q| p.peer == q.peer))
     {
         return None;
     }
@@ -331,7 +326,7 @@ pub(super) fn straighten(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout
         return;
     }
     if let Some(trial) = inside_return(scene, o, out) {
-        try_bundle(scene, o, out, trial);
+        try_bundle(scene, o, out, trial, None);
         if out.shape_search_states >= o.shape_budget {
             return;
         }
@@ -384,9 +379,7 @@ pub(super) fn straighten(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout
             }
             faces[i][usize::from(port.side == Side::E)].push(Lane {
                 key,
-                outgoing,
                 y: port.stub.y,
-                peer: scene.index(&there.node).unwrap(),
                 peer_x: out.nodes[&there.node].x,
                 target: peer.stub.y,
                 facing: matches!(
@@ -434,6 +427,14 @@ pub(super) fn straighten(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout
         if !moved {
             continue;
         }
+        // When one face aligns the entire star, its targets must stay
+        // fixed. Sliding a two-port leaf toward the old hub at the same
+        // time would swap their rows, leaving two tiny doglegs. Prefer
+        // the hub regardless of where it appears in the source.
+        let whole_star = count == scene.edges.len();
+        if whole_star {
+            change = None;
+        }
         let trial = change.get_or_insert_with(|| out.clone());
         trial.nodes.insert(node.id.clone(), r);
         if let Some((key, _)) = &returns[i] {
@@ -444,9 +445,12 @@ pub(super) fn straighten(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout
             let port = trial.ports.get_mut(&lane.key).unwrap();
             *port = PortPlacement::at(node, r, port.side, lane.y - r.top(), &lane.key, o);
         }
+        if whole_star {
+            break;
+        }
     }
     if let Some(trial) = change {
-        try_bundle(scene, o, out, trial);
+        try_bundle(scene, o, out, trial, None);
     }
 }
 
@@ -514,40 +518,146 @@ pub(super) fn reach_leaves(
     )
     .is_ok()
     {
-        try_bundle(scene, o, out, trial);
+        try_bundle(scene, o, out, trial, None);
     } else {
         out.shape_search_states += 1;
     }
 }
 
-fn try_bundle(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout, mut trial: Layout) {
+/// At the turn of a folded chain the two horizontal runs can leave a
+/// whole column occupied by just one step. Try dropping that step into
+/// the gap between the rows. Both links must fit on the same vertical
+/// line, without moving the banks or changing any other port.
+pub(super) fn align_fold(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout) {
+    if scene.nodes.len() > 32 || scene.edges.len() > 64 {
+        return;
+    }
+    for node in &scene.nodes {
+        if out.shape_search_states >= o.shape_budget {
+            return;
+        }
+        let mut incoming = scene.edges.iter().filter(|e| e.target.node == node.id);
+        let mut outgoing = scene.edges.iter().filter(|e| e.source.node == node.id);
+        let (Some(a), Some(b)) = (incoming.next(), outgoing.next()) else {
+            continue;
+        };
+        if incoming.next().is_some()
+            || outgoing.next().is_some()
+            || a.source.node == b.target.node
+            || a.kind.reversible()
+            || b.kind.reversible()
+        {
+            continue;
+        }
+        let outer = out.ports[&port_key(a, true)].side;
+        let enter = out.ports[&port_key(a, false)].side;
+        let leave = out.ports[&port_key(b, true)].side;
+        if !matches!(outer, Side::E | Side::W)
+            || out.ports[&port_key(b, false)].side != outer
+            || !matches!((enter, leave), (Side::N, Side::S) | (Side::S, Side::N))
+        {
+            continue;
+        }
+        let start = out.nodes[&a.source.node];
+        let end = out.nodes[&b.target.node];
+        let lo = start.left().max(end.left()) + o.corner;
+        let hi = start.right().min(end.right()) - o.corner;
+        if lo > hi {
+            continue;
+        }
+        let x = ((start.x + end.x) * 0.5).clamp(lo, hi);
+        // Give the two straight runs equal room unless a branch needs
+        // that space. The original row is still an option in that case.
+        let y = (start.bottom().min(end.bottom()) + start.top().max(end.top())) * 0.5;
+        let original = out.nodes[&node.id].y;
+        for row in [y, original] {
+            let mut trial = out.clone();
+            let middle = trial.nodes.get_mut(&node.id).unwrap();
+            middle.x = x;
+            middle.y = row;
+            for edge in [a, b] {
+                for (source, ep, side) in
+                    [(true, &edge.source, leave), (false, &edge.target, enter)]
+                {
+                    let key = port_key(edge, source);
+                    let r = trial.nodes[&ep.node];
+                    let p = PortPlacement::at(
+                        scene.node(&ep.node).unwrap(),
+                        r,
+                        side,
+                        x - r.left(),
+                        &key,
+                        o,
+                    );
+                    trial.ports.insert(key, p);
+                }
+            }
+            if try_bundle(scene, o, out, trial, Some([a, b]))
+                || (original - y).abs() < 1e-6
+                || out.shape_search_states >= o.shape_budget
+            {
+                break;
+            }
+        }
+    }
+}
+
+fn try_bundle(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    out: &mut Layout,
+    mut trial: Layout,
+    fold: Option<[&Edge; 2]>,
+) -> bool {
     out.shape_search_states += 1;
     trial.shape_search_states = out.shape_search_states;
     trial.labels.clear();
     if !crate::routing::coordinate_fan(scene, o, &mut trial)
         || validate_geometry(scene, &trial, o).is_err()
     {
-        return;
+        return false;
     }
     let Ok(labels) = crate::labels::place(scene, o, &trial) else {
-        return;
+        return false;
     };
     trial.labels = labels;
-    let cost = energy::evaluate(scene, o, out, false);
-    let work = energy::evaluate(scene, o, &trial, false);
+    let cost = energy::evaluate(scene, o, out);
     let before = crate::render::bounds(scene, out);
-    let after = crate::render::bounds(scene, &trial);
-    if work.bends < cost.bends
-        && after.w <= before.w + 1e-5
-        && after.h <= before.h + 1e-5
-        && energy::improves(
-            scene,
-            &trial,
-            work,
-            &cost,
-            crate::labels::caption_defects(out),
-        )
-    {
-        *out = trial;
+    let improves = |trial: &Layout| {
+        let work = energy::evaluate(scene, o, trial);
+        let after = crate::render::bounds(scene, trial);
+        let gaps = |l: &Layout| l.labels.iter().filter(|p| p.knockout).count();
+        work.bends < cost.bends
+            && (fold.is_none() || gaps(trial) <= gaps(out) && validate(scene, trial, o).is_ok())
+            && after.w <= before.w + 1e-5
+            && (after.h <= before.h + 1e-5
+                || fold.is_some() && o.page_scale(after) > o.page_scale(before))
+            && energy::improves(
+                scene,
+                trial,
+                work,
+                &cost,
+                crate::labels::caption_defects(out),
+            )
+    };
+    if let Some([a, b]) = fold {
+        // Keep the two captions in reading order along one side of the
+        // column, clear of the incoming and outgoing branches.
+        let inner = -out.ports[&port_key(a, true)].side.normal().0;
+        for side in [inner, -inner] {
+            let mut centered = trial.clone();
+            if crate::labels::place_beside(&mut centered, a, side, None)
+                && crate::labels::place_beside(&mut centered, b, side, None)
+                && improves(&centered)
+            {
+                *out = centered;
+                return true;
+            }
+        }
     }
+    if improves(&trial) {
+        *out = trial;
+        return true;
+    }
+    false
 }

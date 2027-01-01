@@ -65,19 +65,49 @@ trait Slots {
 #[cfg(any(target_arch = "wasm32", test))]
 #[inline(never)]
 fn order(len: usize, slots: &mut dyn Slots) {
-    let mut local = [0; 16];
-    let mut heap;
-    let from = if len <= local.len() {
-        &mut local[..len]
-    } else {
-        heap = vec![0; len];
-        &mut heap[..]
-    };
+    // Most port and caption lists fit here. Insertion sort avoids
+    // allocating a permutation or moving elements that are already tied.
+    if len <= 16 {
+        for i in 1..len {
+            let mut j = i;
+            while j > 0 && slots.compare(j - 1, j).is_gt() {
+                slots.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        return;
+    }
+    // Share one bottom-up merge sort across the entire browser bundle.
+    // Buffer only the left run. Until it is exhausted the output cursor
+    // stays strictly behind the next unread element of the right run.
+    let mut buffer = vec![0; 2 * len];
+    let (from, left) = buffer.split_at_mut(len);
     for (i, slot) in from.iter_mut().enumerate() {
         *slot = i;
     }
-    // Break ties by input position to preserve declaration order.
-    from.sort_unstable_by(|&a, &b| slots.compare(a, b).then(a.cmp(&b)));
+    let mut width = 1;
+    while width < len {
+        for run in from.chunks_mut(2 * width) {
+            if run.len() <= width || !slots.compare(run[width - 1], run[width]).is_gt() {
+                continue;
+            }
+            left[..width].copy_from_slice(&run[..width]);
+            let (mut a, mut b) = (0, width);
+            for i in 0..run.len() {
+                if a == width {
+                    break;
+                }
+                if b == run.len() || !slots.compare(left[a], run[b]).is_gt() {
+                    run[i] = left[a];
+                    a += 1;
+                } else {
+                    run[i] = run[b];
+                    b += 1;
+                }
+            }
+        }
+        width *= 2;
+    }
     // Walk each permutation cycle once. Mark a destination as fixed
     // immediately after its requested element has reached it.
     for start in 0..len {
@@ -99,7 +129,7 @@ mod tests {
     #[test]
     fn web_order_matches_native_including_ties_and_cycles() {
         let mut state = 7_u32;
-        for n in (0..=140).chain([512, 10_000]) {
+        for n in (0..=140).chain([255, 256, 257, 512, 1025, 10_000]) {
             let mut values: Vec<_> = (0..n)
                 .map(|index| {
                     state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

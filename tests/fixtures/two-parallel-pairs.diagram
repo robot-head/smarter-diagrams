@@ -1,0 +1,24 @@
+hub: "Dispatch" [shape: rect]
+dest0: "Confirm 1" [shape: cache]
+dest1: "Payment 2" [shape: rect]
+dest2: "Worker 3" [shape: queue]
+dest3: "Assign 4" [shape: queue]
+dest4: "Confirm 5" [shape: queue]
+dest5: "Confirm 6" [shape: actor]
+dest6: "Check 7" [shape: database]
+dest7: "Confirm 8" [shape: decision]
+dest8: "Accounts 9" [shape: queue]
+dest9: "Confirm 10" [shape: decision]
+hub -> dest0: "final check"
+hub -> dest1: "reserve inventory"
+hub -> dest1: "verify account"
+hub -> dest2: "notify user"
+hub -> dest3: "report status"
+hub -> dest4: "approve request"
+hub -> dest4: "await approval"
+hub -> dest5: "notify user"
+hub -> dest6: "await approval"
+hub -> dest7: "reserve inventory"
+hub -> dest7: "move to queue"
+hub -> dest8: "notify user"
+hub -> dest9: "report status"

@@ -1,0 +1,32 @@
+hub: "Dispatch" [shape: cache]
+src: "Source" [shape: rect]
+in0: "User 1" [shape: database]
+in1: "User 2" [shape: decision]
+in2: "User 3" [shape: queue]
+in3: "User 4" [shape: database]
+in4: "User 5" [shape: actor]
+in5: "User 6" [shape: decision]
+in6: "User 7" [shape: database]
+stage0: "Store" [shape: queue]
+dest0: "Confirm 1" [shape: diamond]
+dest1: "Verify 2" [shape: queue]
+dest2: "Accounts 3" [shape: actor]
+dest3: "Assign 4" [shape: queue]
+dest4: "Exchange 5" [shape: cache]
+dest5: "Confirm 6" [shape: queue]
+in0 -> src: "move to queue"
+in1 -> src: "approve request"
+in2 -> src: "create order"
+in3 -> src: "verify account"
+in4 -> src: "approve request"
+in5 -> src: "synchronize details"
+in6 -> src: "verify account"
+src -> stage0: "notify user"
+stage0 -> hub: "verify account"
+hub -> src: "pay deposit"
+hub -> dest0: "notify user"
+hub -> dest1: "reserve inventory"
+hub -> dest2: "move to queue"
+hub -> dest3: "await approval"
+hub -> dest4: "move to queue"
+hub -> dest5: "approve request"

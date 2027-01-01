@@ -1466,6 +1466,13 @@ pub(crate) fn separate_captions(
     move_one(&trial, &other.feature, -shift)
 }
 
+pub(crate) enum CaptionBand {
+    Same,
+    BehindMark,
+    Opposite,
+    Inline { at: Point, reverse: bool },
+}
+
 /// A label can appear to belong to a neighboring return lane. Slide
 /// parallel runs together, or move a free endpoint of the crowded
 /// route. Reject any new overlap, crossing or tight pair.
@@ -1475,9 +1482,19 @@ pub(crate) fn open_caption_band(
     l: &Layout,
     label: &crate::labels::LabelPlacement,
     horizontal: bool,
-    opposite: bool,
-    inline: Option<Point>,
+    band: CaptionBand,
 ) -> Option<Layout> {
+    let (opposite, behind, inline) = match band {
+        CaptionBand::Same => (false, false, None),
+        CaptionBand::BehindMark => {
+            if label.callout || !crate::labels::interrupted(l, label) {
+                return None;
+            }
+            (true, true, None)
+        }
+        CaptionBand::Opposite => (true, false, None),
+        CaptionBand::Inline { at, reverse } => (reverse, false, Some(at)),
+    };
     let normal = |p: Point| if horizontal { p.y } else { p.x };
     let along = |p: Point| if horizontal { p.x } else { p.y };
     let anchor = inline.unwrap_or(label.anchor);
@@ -1493,7 +1510,11 @@ pub(crate) fn open_caption_band(
     } else {
         (label.bounds.h, label.bounds.w)
     };
-    let gap = if inline.is_some() {
+    // Behind an interrupted mark a single open lane can be enough.
+    // The two full bands also let the words switch sides.
+    let gap = if behind {
+        o.lane_spacing.max(crate::labels::MARK_CLEARANCE)
+    } else if inline.is_some() {
         h * 0.5 + o.margin
     } else {
         (h + 3. * o.margin).max(1.25 * h + 2. * o.margin)
@@ -1530,11 +1551,16 @@ pub(crate) fn open_caption_band(
             moves.push((e, pts, runs));
         }
     }
-    // If the adjacent lane ends at a port, it may have no interior
-    // run to move. Slide our own free attachment to open the gap.
-    if moves.is_empty()
-        && fixed < gap
-        && !opposite
+    if !moves.is_empty() {
+        let trial = shift_runs(scene, o, l, horizontal, dir * (gap - nearest), moves);
+        if trial.is_some() || !behind {
+            return trial;
+        }
+    }
+    // If a neighboring attachment cannot move, try sliding the
+    // caption's own shaft toward its words by half a lane.
+    if ((behind && nearest.min(fixed) < crate::labels::MARK_CLEARANCE)
+        || (fixed < gap && !opposite))
         && inline.is_none()
         && !label.feature.starts_with("summary:")
     {
@@ -1546,16 +1572,21 @@ pub(crate) fn open_caption_band(
                     .inflate(1e-4)
                     .contains(label.anchor)
         })?;
+        let distance = if behind {
+            o.lane_spacing * 0.5
+        } else {
+            gap - fixed
+        };
         return shift_runs(
             scene,
             o,
             l,
             horizontal,
-            -side * (gap - fixed),
+            -dir * distance,
             vec![(e, pts, vec![i])],
         );
     }
-    shift_runs(scene, o, l, horizontal, dir * (gap - nearest), moves)
+    None
 }
 
 type LaneMove<'a> = (&'a Edge, Vec<Point>, Vec<usize>);
@@ -1680,10 +1711,10 @@ fn reroute_crossed_edge(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> Op
     let (1..=4, 0, crossed, _) = route_crossings_and_overlaps(scene, l) else {
         return None;
     };
-    let mut best = total_energy(scene, o, l);
+    let mut best = routing_cost(scene, o, l);
     let mut winner = None;
     let mut reflows = 0;
-    let threshold = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+    let threshold = o.minimum_jog() - 1e-6;
     for e in &scene.edges {
         if !crossed.contains(&e.id)
             || e.id.starts_with("summary:")
@@ -1741,7 +1772,7 @@ fn reroute_crossed_edge(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> Op
                     trial.routes.insert(e.id.clone(), route);
                     if let Ok(labels) = crate::labels::place(scene, o, &trial) {
                         trial.labels = labels;
-                        let mut cost = total_energy(scene, o, &trial);
+                        let mut cost = routing_cost(scene, o, &trial);
                         let mut defects = crate::labels::caption_defects(&trial);
                         let mut candidate = &trial;
                         let mut expanded;
@@ -1754,7 +1785,7 @@ fn reroute_crossed_edge(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> Op
                             expanded = trial.clone();
                             crate::layout::fit_short_captions(scene, o, &mut expanded, true);
                             if let (0, 0, _, _) = route_crossings_and_overlaps(scene, &expanded) {
-                                cost = total_energy(scene, o, &expanded);
+                                cost = routing_cost(scene, o, &expanded);
                                 defects = crate::labels::caption_defects(&expanded);
                                 candidate = &expanded;
                             }
@@ -1843,25 +1874,34 @@ fn shift_runs(
     Some(trial)
 }
 
-/// Move the final jog of a return to the target stub. The two
-/// horizontal runs must point the same way so the move trades equal
-/// lengths and preserves the turn count. Recheck both nearby lanes.
+/// Move the final jog to the target stub. The runs before and after
+/// the jog must point the same way so the move trades equal lengths
+/// and preserves the turn count. Recheck both nearby lanes.
 pub(crate) fn extend_return(
     scene: &SceneGraph,
     o: &LayoutOptions,
     l: &Layout,
     edge: &Edge,
+    horizontal: bool,
 ) -> Option<Layout> {
     let points = coalesced(&l.routes[&edge.id].points);
     let [.., a, b, c, d] = points.as_slice() else {
         return None;
     };
-    let dx = l.ports[&port_key(edge, false)].stub.x - c.x;
-    if (c.y - d.y).abs() > 1e-6 || dx * (b.x - a.x) <= 1e-6 {
+    let normal = |p: Point| if horizontal { p.y } else { p.x };
+    let delta = normal(l.ports[&port_key(edge, false)].stub) - normal(*c);
+    if (normal(*d) - normal(*c)) * delta <= 1e-6 || delta * (normal(*b) - normal(*a)) <= 1e-6 {
         return None;
     }
     let jog = points.len() - 3;
-    shift_runs(scene, o, l, false, dx, vec![(edge, points, vec![jog])])
+    shift_runs(
+        scene,
+        o,
+        l,
+        horizontal,
+        delta,
+        vec![(edge, points, vec![jog])],
+    )
 }
 
 /// Insert an empty strip in an unconstrained layout. A cut through a
@@ -1987,7 +2027,7 @@ pub(crate) fn space_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Lay
                 break;
             }
             let mut best = initial;
-            let base = total_energy(scene, o, l);
+            let base = routing_cost(scene, o, l);
             let before = crate::labels::caption_defects(l);
             let mut selected = None;
             'choice: for &(i, horizontal, d) in &choices {
@@ -2043,7 +2083,7 @@ pub(crate) fn space_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Lay
                     let after = crate::labels::caption_defects(&trial);
                     if (0..3).all(|j| after[j] <= before[j])
                         && crate::labels::placements_clear(scene, &trial)
-                        && total_energy(scene, o, &trial)
+                        && routing_cost(scene, o, &trial)
                             <= base + (initial - cost) * o.weights.crossing * 0.2 + 1e-6
                     {
                         selected = Some(trial);
@@ -2066,6 +2106,59 @@ pub(crate) fn space_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Lay
             }
         }
     }
+}
+
+/// Follow a port along its existing face. Slide only the first and last
+/// runs, leaving every other lane in place. The caller checks clearances
+/// and the new stubs before accepting the drawing.
+pub(crate) fn slide_ports(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    base: &Layout,
+    trial: &mut Layout,
+) -> bool {
+    for edge in &scene.edges {
+        let keys = [port_key(edge, true), port_key(edge, false)];
+        let [a, b] = keys.each_ref().map(|key| &trial.ports[key]);
+        if a == &base.ports[&keys[0]] && b == &base.ports[&keys[1]] {
+            continue;
+        }
+        let route = trial.routes.get_mut(&edge.id).unwrap();
+        let mut run = coalesced(&route.points);
+        if run.len() < 2 {
+            return false;
+        }
+        let last = run.len() - 1;
+        run[0] = a.point;
+        run[last] = b.point;
+        if last > 1 {
+            for (i, p) in [(1, a), (last - 1, b)] {
+                match p.side {
+                    Side::E | Side::W => {
+                        // A port moving towards a second horizontal run
+                        // can leave a tiny step between the two turns.
+                        // Move the second run just far enough to keep a
+                        // legible turn. A full port pitch can put it on
+                        // top of the next branch. Keep its endpoint fixed.
+                        if last >= 4 {
+                            let (j, k) = if i == 1 { (2, 3) } else { (last - 2, last - 3) };
+                            let sign = (run[j].y - run[i].y).signum();
+                            if (run[j].y - p.point.y) * sign < o.minimum_jog()
+                                && (run[i].y - p.point.y).abs() > 1e-6
+                            {
+                                run[j].y = p.point.y + sign * o.minimum_jog();
+                                run[k].y = run[j].y;
+                            }
+                        }
+                        run[i].y = p.point.y;
+                    }
+                    Side::N | Side::S => run[i].x = p.point.x,
+                }
+            }
+        }
+        route.points = restore_explicit_stubs(&run, a, b);
+    }
+    true
 }
 
 fn restore_explicit_stubs(c: &[Point], a: &PortPlacement, b: &PortPlacement) -> Vec<Point> {
@@ -2848,7 +2941,7 @@ pub(crate) fn improve_attachments(
     mut finalist: Option<f64>,
 ) {
     let mut budget = 12;
-    let threshold = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+    let threshold = o.minimum_jog() - 1e-6;
     for e in &scene.edges {
         let (Some(a), Some(b)) = (scene.node(&e.source.node), scene.node(&e.target.node)) else {
             continue;
@@ -3006,7 +3099,7 @@ pub(crate) fn improve_attachments(
                     let candidate = match placed {
                         Ok(labels) => {
                             l.labels = labels;
-                            total_energy(scene, o, l)
+                            routing_cost(scene, o, l)
                         }
                         Err(_) => f64::INFINITY,
                     };
@@ -4307,6 +4400,14 @@ pub(crate) fn coordinate_fan(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layo
                             delta * dy > 0. && delta.abs() > 1e-6
                         })
                         .count();
+                    // On a double row, the outer arrow must turn first.
+                    // Give the inner one a separate track even though both
+                    // have the same leaf center and may be oppositely directed.
+                    let rank = rank
+                        + usize::from(
+                            (coordinate(far.stub) - at) * dy < 0.
+                                && group.iter().filter(|&&p| p == leaf).nth(1).is_some(),
+                        );
                     let end = if source_hub { &e.source } else { &e.target };
                     let clearance = if horizontal {
                         trunk[scene.index(hub).unwrap()]
@@ -5405,7 +5506,7 @@ mod stage2_routing_tests {
                 .values()
                 .all(|r| coalesced(&r.points).len() <= 4)
         );
-        assert!(total_energy(&scene, &o, &trial) < total_energy(&scene, &o, &l));
+        assert!(routing_cost(&scene, &o, &trial) < routing_cost(&scene, &o, &l));
     }
 
     #[test]

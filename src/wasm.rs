@@ -1,9 +1,10 @@
 use wasm_bindgen::prelude::*;
+
 fn parse_options(options_json: &str) -> Result<crate::LayoutOptions, JsValue> {
     if options_json.trim().is_empty() {
         Ok(crate::LayoutOptions::default())
     } else {
-        serde_json::from_str(options_json).map_err(js_error)
+        crate::json::parse(options_json).map_err(js_error)
     }
 }
 #[wasm_bindgen]
@@ -59,7 +60,7 @@ pub fn layout_json_with_options(source: &str, options_json: &str) -> Result<Stri
 #[wasm_bindgen]
 pub fn edit_source(source: &str, operations_json: &str) -> Result<String, JsValue> {
     let ops: Vec<crate::edit::DiagramEditOp> =
-        serde_json::from_str(operations_json).map_err(js_error)?;
+        crate::json::parse(operations_json).map_err(js_error)?;
     crate::edit::apply_ops(source, &ops, crate::edit::Placement::Auto)
         .map(|r| r.source)
         .map_err(js_error)
@@ -112,7 +113,7 @@ impl WasmDocument {
     }
     pub fn edit(&mut self, revision: u64, operations_json: &str) -> Result<(), JsValue> {
         let ops: Vec<crate::edit::DiagramEditOp> =
-            serde_json::from_str(operations_json).map_err(js_error)?;
+            crate::json::parse(operations_json).map_err(js_error)?;
         self.inner
             .edit(revision, &ops, Default::default())
             .map_err(js_error)
@@ -296,7 +297,7 @@ pub struct WasmDragPreview {
 #[wasm_bindgen]
 impl WasmDragPreview {
     pub fn update(&mut self, drags_json: &str) -> Result<(), JsValue> {
-        let drags: Vec<crate::edit::Drag> = serde_json::from_str(drags_json).map_err(js_error)?;
+        let drags: Vec<crate::edit::Drag> = crate::json::parse(drags_json).map_err(js_error)?;
         self.inner.update(&drags).map_err(js_error)
     }
     pub fn update_label(&mut self, feature: &str, x: f64, y: f64) -> Result<(), JsValue> {

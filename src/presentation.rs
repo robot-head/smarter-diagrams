@@ -790,13 +790,23 @@ impl<'a> Graph<'a> {
     fn fan_columns(&self, alternate: bool) -> Option<Placement> {
         let n = self.sizes.len();
         let count = n - 1;
-        if self.edges.len() != count || count < 5 {
+        if self.edges.len() < count || count < 5 {
             return None;
         }
         let o = self.options;
-        let hub =
-            (0..n).find(|&i| self.children[i].len() == count || self.parents[i].len() == count)?;
-        if !(0..n).all(|i| i == hub || self.parents[i].len() + self.children[i].len() == 1) {
+        // The one-column alternative can have a second arrow on a row,
+        // including a reply. Count rows and physical lanes separately.
+        let repeated = self.edges.len() > count;
+        let hub = (0..n).find(|&i| {
+            if repeated {
+                self.edges.iter().all(|&(a, b, _)| (a == i) != (b == i))
+            } else {
+                self.children[i].len() == count || self.parents[i].len() == count
+            }
+        })?;
+        if !(0..n).all(|i| {
+            i == hub || (1..=2).contains(&(self.parents[i].len() + self.children[i].len()))
+        }) {
             return None;
         }
         let leaves: Vec<_> = (0..n).filter(|&i| i != hub).collect();
@@ -825,9 +835,15 @@ impl<'a> Graph<'a> {
         if !split && !alternate {
             return None;
         }
-        let two_columns = split != alternate;
+        let two_columns = !repeated && split != alternate;
         let rows = if two_columns { rows } else { count };
-        let gap = branch_gap(o, rows, label_w) * self.spacing;
+        let lanes = if repeated { self.edges.len() } else { rows };
+        let gap = branch_gap(o, lanes, label_w) * self.spacing;
+        let step = if repeated {
+            step.max(2. * label_h + o.port_spacing + 4. * o.margin)
+        } else {
+            step
+        };
         let mut out = self.blank();
         out.search_states = usize::from(alternate);
         let dx = (self.sizes[hub].x + w) * 0.5 + gap;
@@ -835,7 +851,7 @@ impl<'a> Graph<'a> {
             let left = if two_columns {
                 bank == 0
             } else {
-                self.parents[hub].len() == count
+                self.parents[hub].len() == self.edges.len()
             };
             for (row, &i) in group.iter().enumerate() {
                 out.rects[i].x = if left { -dx } else { dx };
@@ -1468,7 +1484,9 @@ impl<'a> Graph<'a> {
     /// For a pure star compare the other number of columns. Along a
     /// through path, collect all arrivals or departures on one face.
     pub fn grouped_arms(&self, scattered: bool, wide: bool) -> Option<Placement> {
-        if let Some(star) = self.fan_columns(true) {
+        if (self.edges.len() + 1 == self.sizes.len() || wide)
+            && let Some(star) = self.fan_columns(true)
+        {
             return Some(star);
         }
         let mut p = if self.edges.len() == self.sizes.len()
