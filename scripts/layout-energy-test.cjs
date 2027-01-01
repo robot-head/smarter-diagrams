@@ -11,10 +11,17 @@ const out = path.join(root, 'artifacts', 'layout-energy-test');
 async function check() {
   assert.equal(new Set(inputs.map(d => d.id)).size, 1624);
   assert.equal(new Set(inputs.map(d => d.source)).size, 1418);
-  for (const [id, fixture] of [
+  for (const [id, fixture = id] of [
     ['7164abcd-fork-06', 'paired-forks'],
     ['7164abcd-tier-06', 'adjacent-branches'],
     ['917dc0de-mesh-03', 'mesh-stubs'],
+    ['2ced0093-merge'],
+    ['15b39110-tree'],
+    ['3c7d0c84-parallel'],
+    ['4b5b9c34-parallel'],
+    ['bd84449f-parallel'],
+    ['3f23eef7-parallel'],
+    ['7164abcd-tier-07'],
   ]) {
     const source = fs.readFileSync(path.join(root, 'tests', 'fixtures', fixture + '.diagram'), 'utf8');
     assert.equal(inputs.find(d => d.id === id).source, source.replaceAll('\r\n', '\n'));

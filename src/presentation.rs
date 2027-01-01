@@ -15,12 +15,24 @@ mod compact;
 mod pipeline;
 pub(crate) use compact::SearchRound;
 
+/// Only a few recognized shapes benefit from a second, fully routed
+/// drawing. A pipeline carries its traversal order across projection.
+#[derive(Clone, Default)]
+pub(crate) enum Comparison {
+    #[default]
+    None,
+    CoupledBranches,
+    DeepTree,
+    Pipeline(Box<pipeline::Pipeline>),
+}
+
 #[derive(Clone)]
 pub(crate) struct Placement {
     pub rects: Vec<Rect>,
     pub sides: Option<SideHints>,
     pub search_states: usize,
     pub branches: bool,
+    pub comparison: Comparison,
 }
 
 pub(crate) struct Graph<'a> {
@@ -228,6 +240,7 @@ pub(crate) fn port_fan(
         sides: Some(sides),
         search_states: 1,
         branches: true,
+        comparison: Comparison::None,
     })
 }
 
@@ -312,6 +325,7 @@ fn paired_ports(
         sides: Some(sides),
         search_states: 1,
         branches: true,
+        comparison: Comparison::None,
     })
 }
 
@@ -522,6 +536,7 @@ impl<'a> Graph<'a> {
             sides: None,
             search_states: 0,
             branches: false,
+            comparison: Comparison::None,
         }
     }
 
@@ -1556,9 +1571,14 @@ impl<'a> Graph<'a> {
             reversed,
         };
         let (down, cost_y) = tree.place(true);
-        let (down, cost_y) = tree.fold_stem(down, cost_y);
+        let (mut down, cost_y) = tree.fold_stem(down, cost_y);
         let (across, cost_x) = tree.place(false);
         Some(if cost_y <= cost_x * 1.12 {
+            // Five ranks are the minimum at which the general rank
+            // planner can turn a long branch back across the page.
+            if tree.depth[tree.order[n - 1]] >= 4 {
+                down.comparison = Comparison::DeepTree;
+            }
             down
         } else {
             across

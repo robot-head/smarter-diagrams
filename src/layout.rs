@@ -3212,6 +3212,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
             sides: concept_sides,
             search_states: plan.map_or(0, |p| p.search_states) + shape_stats.searched_states,
             branches,
+            comparison: crate::presentation::Comparison::None,
         },
         &pins,
         &relatives,
@@ -3259,6 +3260,7 @@ fn project_candidate(
         sides: concept_sides,
         search_states: total_states,
         branches,
+        ..
     } = placement;
     let scene = input.scene;
     let o = input.options;
@@ -3563,6 +3565,8 @@ fn layout_pass(
         validate_geometry(scene, &result.0, o).ok()?;
         Some(result)
     };
+    use crate::presentation::Comparison;
+    let mut comparison = Comparison::None;
     let structured = graph
         .as_ref()
         .and_then(|g| g.arrange(scene))
@@ -3573,13 +3577,23 @@ fn layout_pass(
                 None
             }
         })
-        .and_then(project);
-    let compare_ranked = structured.is_some()
-        && n <= 16
-        && scene.edges.len() <= 3 * n
-        && scene.relations.is_empty()
-        && graph.as_ref().is_some_and(|g| g.coupled_branches())
-        && !matches!(sizing, Sizing::Plane(_));
+        .and_then(|mut seed| {
+            let choice = std::mem::take(&mut seed.comparison);
+            let result = project(seed)?;
+            if n <= 16
+                && scene.edges.len() <= 3 * n
+                && scene.relations.is_empty()
+                && !matches!(sizing, Sizing::Plane(_))
+                && let Some(g) = &graph
+            {
+                comparison = if g.coupled_branches() {
+                    Comparison::CoupledBranches
+                } else {
+                    choice
+                };
+            }
+            Some(result)
+        });
     let compact = graph.as_ref().filter(|_| {
         structured.is_none()
             && scene.relations.is_empty()
@@ -3941,7 +3955,7 @@ fn layout_pass(
             out.shape_search_states = prior + examined;
         }
     }
-    if compact.is_some() || compare_ranked {
+    if compact.is_some() || matches!(comparison, Comparison::CoupledBranches) {
         let current = defects(&out);
         if current[5] > 0 {
             let mut best = total_energy(scene, o, &out);
@@ -4113,9 +4127,57 @@ fn layout_pass(
     {
         energy::relax(scene, o, previous, &mut out);
     }
-    // Centering the transfer node between two splits can give every
-    // branch two turns. Keep the ordinary rank order in contention.
-    // Price both drawings with their actual captions and port positions.
+    // Price fully routed alternatives, including their actual caption and
+    // port positions. Protect page fit when shortening a tree or a bundle.
+    let consider = |out: &mut Layout, mut trial: Layout| {
+        let best = energy::evaluate(scene, o, out, false);
+        let cost = score(&mut trial, best.total(), 0);
+        // Try attachment repair within one crossing of the incumbent.
+        if cost >= best.total() + o.weights.crossing {
+            return;
+        }
+        finish(&mut trial, cost);
+        // A side caption on the short vertical part of a dogleg can look
+        // closer to a neighboring shaft. Try space for one line of text
+        // before discarding an otherwise cleaner drawing.
+        if let Some(mut opened) = open_vertical_caption(scene, &trial)
+            && validate_geometry(scene, &opened, o).is_ok()
+            && score(&mut opened, best.total(), 0) < total_energy(scene, o, &trial) - 1e-6
+        {
+            let [interruptions, leaders, detached] = crate::labels::caption_defects(&trial);
+            let [i, l, d] = crate::labels::caption_defects(&opened);
+            if i <= interruptions && l <= leaders && d < detached {
+                trial = opened;
+            }
+        }
+        if o.polish_steps != 0 {
+            energy::relax(scene, o, None, &mut trial);
+        }
+        let work = energy::evaluate(scene, o, &trial, false);
+        if work.total() < best.total() - 1e-6
+            && (matches!(comparison, Comparison::CoupledBranches)
+                || work.frame <= best.frame + 1e-6)
+            && defects(&trial)
+                .into_iter()
+                .zip(defects(out))
+                .all(|(a, b)| a <= b)
+            && crate::labels::placements_clear(scene, &trial)
+            && validate_geometry(scene, &trial, o).is_ok()
+        {
+            trial.shape_search_states = out.shape_search_states;
+            *out = trial;
+        }
+    };
+    let compare_ranked = match &comparison {
+        // Centering a transfer node between splits can give every branch two turns.
+        Comparison::CoupledBranches => true,
+        Comparison::DeepTree => {
+            // Preserve the hierarchy if it already fits the requested orientation.
+            let b = crate::render::bounds(scene, &out);
+            b.w < b.h && b.w < b.h * o.target_aspect_ratio
+        }
+        _ => false,
+    };
     if compare_ranked && out.shape_search_states < o.shape_budget {
         let options = LayoutOptions {
             explore_candidates: false,
@@ -4124,32 +4186,26 @@ fn layout_pass(
         };
         let plans = crate::topology::candidates(scene, &base_sizes, &options);
         if let Some(plan) = plans.first()
-            && let Ok((mut trial, _, _)) = solve_candidate_layout(&CandidateInput {
+            && let Ok((trial, _, _)) = solve_candidate_layout(&CandidateInput {
                 plan: Some(plan),
                 options: &options,
                 ..input
             })
-            && validate_geometry(scene, &trial, o).is_ok()
         {
             out.shape_search_states += trial.shape_search_states;
-            let best = total_energy(scene, o, &out);
-            let cost = score(&mut trial, best, 0);
-            // Try attachment repair within one crossing of the incumbent.
-            if cost < best + o.weights.crossing {
-                finish(&mut trial, cost);
-                if o.polish_steps != 0 {
-                    energy::relax(scene, o, None, &mut trial);
-                }
-                if total_energy(scene, o, &trial) < best - 1e-6
-                    && defects(&trial)
-                        .into_iter()
-                        .zip(defects(&out))
-                        .all(|(a, b)| a <= b)
-                    && crate::labels::placements_clear(scene, &trial)
-                    && validate_geometry(scene, &trial, o).is_ok()
-                {
-                    trial.shape_search_states = out.shape_search_states;
-                    out = trial;
+            if validate_geometry(scene, &trial, o).is_ok() {
+                consider(&mut out, trial);
+            }
+        }
+    } else if let (Comparison::Pipeline(pipeline), Some(g)) = (&comparison, &graph) {
+        for balanced in [false, true] {
+            if out.shape_search_states >= o.shape_budget {
+                break;
+            }
+            if let Some(seed) = g.column_grid(pipeline, balanced) {
+                out.shape_search_states += seed.search_states;
+                if let Some((trial, _, _)) = project(seed) {
+                    consider(&mut out, trial);
                 }
             }
         }
@@ -4161,6 +4217,25 @@ fn layout_pass(
     validate_drawing(scene, &out, o)?;
     Ok(out)
 }
+
+fn open_vertical_caption(scene: &SceneGraph, l: &Layout) -> Option<Layout> {
+    l.labels.iter().find_map(|label| {
+        if label.horizontal || !crate::labels::detached(l, label) {
+            return None;
+        }
+        let p = crate::routing::coalesced(&l.routes[&label.feature].points);
+        if p.len() <= 2 {
+            return None;
+        }
+        let run = p.windows(2).find(|s| {
+            (s[0].x - s[1].x).abs() < 1e-6
+                && crate::labels::box_to_point_dist(crate::spatial::span(s[0], s[1]), label.anchor)
+                    < 1e-6
+        })?;
+        crate::routing::stretch_band(scene, l, false, (run[0].y + run[1].y) * 0.5, label.bounds.h)
+    })
+}
+
 /// Projecting ports can leave a label across a neighboring lane. First try
 /// moving those lanes together. For a short straight link we can also
 /// stretch a column. Check constraints and the fitted score after reflow.
@@ -5397,11 +5472,18 @@ fn stub_envelope(r: Rect, s: [bool; 4], stub: f64) -> Rect {
         r.h + n + south,
     )
 }
+
+/// Stacked captions share a single horizontal span between the two stubs.
+pub(crate) fn aligned_caption_gap(widest: f64, o: &LayoutOptions) -> f64 {
+    widest + 2. * o.stub + 2. * o.margin
+}
+
 /// Measure sends in their authored track order. The first and last
 /// captions can use the outside bands, even on a reversed row.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Bundle {
     pub count: usize,
+    pub labeled: usize,
     pub size: Point,
     inner_height: f64,
     last_height: f64,
@@ -5409,6 +5491,7 @@ pub(crate) struct Bundle {
 
 impl Bundle {
     pub fn push(&mut self, size: Point) {
+        self.labeled += usize::from(size.x > 0.);
         if self.count >= 2 {
             self.inner_height = self.inner_height.max(self.last_height);
         }

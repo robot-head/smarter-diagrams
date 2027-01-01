@@ -1,8 +1,15 @@
 //! Variable-length rows for a directed pipeline with parallel sends.
 //! Breaking every k nodes can put a whole set of arrows on a turn even
 //! when a nearby single edge is available.
-use super::{Graph, Placement, Point};
-use crate::layout::Bundle;
+use super::{Comparison, Graph, Placement, Point};
+use crate::layout::{Bundle, aligned_caption_gap};
+
+#[derive(Clone)]
+pub(crate) struct Pipeline {
+    order: Vec<usize>,
+    sends: Vec<Bundle>,
+    lines: Vec<std::ops::Range<usize>>,
+}
 
 impl Graph<'_> {
     /// An authored row that is itself a path is the reading order. Keep
@@ -258,7 +265,7 @@ impl Graph<'_> {
             }
             let gap = self
                 .edge_gap(bundles[a].size.x + 3. * o.margin)
-                .max((bundles[a].size.x + 2. * o.stub + 2. * o.margin) * self.spacing);
+                .max(aligned_caption_gap(bundles[a].size.x, o) * self.spacing);
             prefix[k + 1] = prefix[k] + (self.sizes[a].x + self.sizes[b].x) * 0.5 + gap;
         }
         // Solve line breaking for several physical widths. The last line
@@ -344,7 +351,7 @@ impl Graph<'_> {
             let mut penalty = 0.;
             let mut left = 0_f64;
             let mut right = 0_f64;
-            for (row, line) in lines.into_iter().rev().enumerate() {
+            for (row, line) in lines.iter().rev().enumerate() {
                 let h = order[line.clone()]
                     .iter()
                     .map(|&i| heights[i])
@@ -373,12 +380,125 @@ impl Graph<'_> {
             let total = self.extent_cost(right - left, y) + penalty;
             if total < best_cost {
                 best_cost = total;
-                best = Some(out);
+                best = Some((out, lines));
             }
         }
-        let mut out = best?;
+        let (mut out, mut lines) = best?;
         out.sides = Some(self.facing(&out.rects));
         out.search_states = examined;
+        if lines.len() > 1 && n >= 2 * lines.len() && examined < o.shape_budget {
+            lines.reverse(); // backtracking collected the last row first
+            out.comparison = Comparison::Pipeline(Box::new(Pipeline {
+                order,
+                sends: bundles,
+                lines,
+            }));
+        }
+        Some(out)
+    }
+
+    /// Reuse the selected number of rows. Try the original breaks first,
+    /// then distribute the nodes evenly, putting spare nodes on early rows.
+    /// In both cases a turn stays in its column. A short return no longer
+    /// has to span every column in the longest row.
+    pub fn column_grid(&self, pipeline: &Pipeline, balance: bool) -> Option<Placement> {
+        let Pipeline {
+            order,
+            sends,
+            lines,
+        } = pipeline;
+        let n = order.len();
+        let rows = lines.len();
+        let even = |row: usize| n / rows + usize::from(row < n % rows);
+        if balance
+            && lines
+                .iter()
+                .enumerate()
+                .all(|(r, line)| line.len() == even(r))
+        {
+            return None; // same grid
+        }
+
+        // A longer second row can extend to the left of the first node.
+        // Start in the middle of the possible range of column indices.
+        let mut col = n;
+        let mut cells = Vec::with_capacity(n);
+        for (row, line) in lines.iter().enumerate() {
+            let len = if balance { even(row) } else { line.len() };
+            if len < 2 {
+                return None;
+            }
+            for k in 0..len {
+                if k != 0 {
+                    col = if row.is_multiple_of(2) {
+                        col + 1
+                    } else {
+                        col - 1
+                    };
+                }
+                cells.push((row, col));
+            }
+        }
+        // Avoid creating a new column for just the last box. Even a
+        // shorter drawing looks unbalanced with that empty corner.
+        if !cells[..n - 1].iter().any(|&(_, c)| c == col) {
+            return None;
+        }
+        // Port growth happens before constraint projection. Reserve it
+        // now so fitting a pair of arrows doesn't shift one box out of line.
+        let mut sizes = self.sizes.to_vec();
+        let o = self.options;
+        for (nodes, pair) in order.windows(2).zip(cells.windows(2)) {
+            let send = sends[nodes[0]];
+            if send.count > 1 && send.size.y > 0. {
+                let turn = pair[0].1 == pair[1].1;
+                let span = send.span(turn, o);
+                for &i in nodes {
+                    if turn {
+                        sizes[i].x = sizes[i].x.max(span);
+                    } else {
+                        sizes[i].y = sizes[i].y.max(span);
+                    }
+                }
+            }
+        }
+
+        // Maximize the *required center distance* over the rows using
+        // each gap. The widest nodes and longest text can be on different
+        // rows. Adding those maxima would count space twice.
+        let mut heights = vec![0_f64; rows];
+        let mut xs = vec![0_f64; 2 * n];
+        let mut dy = vec![0_f64; rows];
+        for (&i, &(r, _)) in order.iter().zip(&cells) {
+            heights[r] = heights[r].max(sizes[i].y);
+        }
+        for (nodes, pair) in order.windows(2).zip(cells.windows(2)) {
+            let (a, b) = (nodes[0], nodes[1]);
+            let (r, c) = pair[0];
+            let next = pair[1].1;
+            let send = sends[a];
+            if c == next {
+                dy[r] = self.edge_gap(send.size.y + o.margin);
+            } else {
+                let mut gap = self.edge_gap(send.size.x);
+                if send.labeled >= 2 {
+                    gap = gap.max(aligned_caption_gap(send.size.x, o) * self.spacing);
+                }
+                let step = (sizes[a].x + sizes[b].x) * 0.5 + gap;
+                xs[c.max(next)] = xs[c.max(next)].max(step);
+            }
+        }
+        for c in 1..xs.len() {
+            xs[c] += xs[c - 1];
+        }
+        let ys = super::rank_centers(&heights, &dy);
+        let mut out = self.blank();
+        for (&i, (row, col)) in order.iter().zip(cells) {
+            out.rects[i].x = xs[col];
+            out.rects[i].y = ys[row];
+        }
+        out.search_states = 1;
+        out.sides = Some(self.facing(&out.rects));
         Some(out)
     }
 }
