@@ -9,7 +9,12 @@ export class NodeDragController {
     for(const type of ['pointercancel','lostpointercapture'])canvas.addEventListener(type,event=>{if(event.pointerId===this.gesture?.pointer)this.cancel()});
     canvas.addEventListener('dragstart',event=>event.preventDefault());
     canvas.addEventListener('dblclick',event=>this.resetLabel(event));
-    for(const type of ['scroll','resize','wheel'])window.addEventListener(type,()=>{if(this.gesture)this.gesture.inverse=undefined},true);
+    for(const type of ['scroll','resize','wheel'])window.addEventListener(type,()=>{
+      const gesture = this.gesture;
+      if (!gesture) return;
+      gesture.inverse = undefined;
+      if (gesture.moved) this.schedulePreview(gesture);
+    },true);
     window.addEventListener('keydown',event=>{if(this.active&&event.key==='Escape'){event.preventDefault();this.cancel()}});
     window.addEventListener('blur',()=>this.cancel());
     for(const type of ['keydown','keyup'])window.addEventListener(type,event=>{if(event.key==='Alt'&&this.gesture?.lastPoint)this.move({...this.gesture.lastPoint,pointerId:this.gesture.pointer,altKey:type==='keydown',preventDefault(){}})});
@@ -40,10 +45,16 @@ export class NodeDragController {
     const gesture=this.gesture;if(!gesture||event.pointerId!==gesture.pointer)return;
     event.preventDefault();gesture.lastPoint={clientX:event.clientX,clientY:event.clientY,altKey:event.altKey};
     gesture.moved=gesture.moved||Math.hypot(event.clientX-gesture.x,event.clientY-gesture.y)>=4;
-    if(!gesture.moved)return;
-    gesture.operations=this.operations(event);
-    if(!gesture.frame)gesture.frame=requestAnimationFrame(()=>{
-      gesture.frame=0;if(this.gesture!==gesture)return;
+    if(gesture.moved)this.schedulePreview(gesture);
+  }
+  schedulePreview(gesture){
+    // Scrolling or zooming can move the SVG under a stationary pointer.
+    // Read its final transform once per frame, after the wheel handler.
+    if (gesture.frame) return;
+    gesture.frame = requestAnimationFrame(() => {
+      gesture.frame = 0;
+      if (this.gesture !== gesture) return;
+      gesture.operations = this.operations(gesture.lastPoint);
       this.preview(gesture);
     });
   }
