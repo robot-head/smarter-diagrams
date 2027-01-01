@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Candidate search · Smarter Diagrams</title>
+<style>
+* { box-sizing: border-box }
+:root { color-scheme: light; --ink: #192838; --dim: #536478; --line: #d6dfe6; --accent: #007067 }
+body { margin: 0; background: #f1f5f6; color: var(--ink); font: 15px/1.45 system-ui, sans-serif }
+h1, h2, h3, p { margin: 0 }
+button, select, input {
+  font: inherit; color: inherit; background: white; border: 1px solid var(--line);
+  border-radius: 6px; padding: .54em .8em; min-width: 0;
+}
+button, select, summary { cursor: pointer }
+button:hover, select:hover, summary:hover { background: #f1faf9 }
+:focus-visible { outline: 3px solid #c87921; outline-offset: 2px }
+button:disabled { opacity: .4; cursor: initial }
+[hidden] { display: none !important }
+
+header, .navigation, .sourceLinks, nav, .headline, .classification, figcaption, .totals, .metrics, .toolbar {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+}
+header { gap: 12px; padding: 15px clamp(16px, 3vw, 48px); background: #152e39; color: white }
+header svg { width: 36px; height: 36px; flex: none }
+h1 { font-size: 18px; letter-spacing: -.03em }
+header span { color: #c7d7df; font-size: 13px }
+header .total { margin-left: auto; font-variant-numeric: tabular-nums }
+main { max-width: 1880px; padding: 22px clamp(14px, 3vw, 48px) 30px; margin: auto }
+.toolbar { gap: 8px; font-size: 14px; margin-bottom: 24px }
+#search { flex: 1; min-width: 180px }
+#choice { flex: 2; min-width: 200px; max-width: 100%; font-weight: 600 }
+#family { max-width: 230px }
+#position { min-width: 72px; text-align: center; font-variant-numeric: tabular-nums; color: var(--dim) }
+#prev, #next { font-size: 20px; line-height: 21px; padding: 8px 15px }
+nav { border: 1px solid var(--line); background: white; gap: 0; padding: 3px; border-radius: 7px }
+nav button { font-size: 13px; border: 0; padding: 6px 12px; border-radius: 4px }
+nav button[aria-pressed=true] { background: var(--accent); color: white; font-weight: 600 }
+.headline { justify-content: space-between; margin-bottom: 15px }
+.classification { font-size: 12px; font-weight: 650; color: var(--dim); letter-spacing: .045em; text-transform: uppercase }
+h2 { font-size: clamp(22px, 2.1vw, 29px); font-weight: 660; letter-spacing: -.04em; line-height: 1.23; margin-top: 2px }
+.guided { color: var(--accent) }
+
+.pair { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+figure {
+  display: flex; flex-direction: column; margin: 0; min-width: 0; border-radius: 9px;
+  border: 1px solid var(--line); overflow: hidden; background: white;
+}
+figcaption { padding: 12px 16px; justify-content: space-between; gap: 6px; border-bottom: 1px solid #e6edf0 }
+figcaption strong { font-weight: 660 }
+figcaption span { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums }
+figure.after { border-color: #9bc4bc }
+figure.after strong { color: var(--accent) }
+.art {
+  display: flex; align-items: center; justify-content: center; flex: 1; min-height: clamp(290px, 44vh, 570px);
+  overflow: auto; padding: 7px; cursor: zoom-in; border: 0; border-radius: 0;
+}
+.art:focus-visible { outline-offset: -4px }
+.art:hover { background: white }
+.art img { display: block; width: 100%; height: 100%; max-height: 56vh; object-fit: contain }
+.single { grid-template-columns: minmax(0, 1fr) }
+.single img { max-height: 65vh }
+.metrics {
+  border-top: 1px solid #e8eef1; padding: 12px 15px; justify-content: space-around;
+  gap: 12px; font-size: 12px; color: var(--dim);
+}
+.metrics b { color: var(--ink); font-size: 18px; margin-right: 3px; font-variant-numeric: tabular-nums; font-weight: 630 }
+.metrics span:first-child b { font-size: 22px }
+.metrics .lower b, .less { color: var(--accent) }
+.metrics .higher b, .more { color: #984816 }
+.review {
+  padding: 17px 20px; background: #e5f4f1; border-left: 3px solid var(--accent);
+  margin-top: 18px; border-radius: 0 6px 6px 0; font-size: 14px;
+}
+.review h3 { font-size: 15px; color: #005750; margin-bottom: 4px }
+.review p { line-height: 1.55; max-width: 95ch }
+
+#delta { font-weight: 650; font-size: 15px; font-variant-numeric: tabular-nums }
+.changes { border: 1px solid var(--line); border-radius: 10px; background: white; margin: 18px 0; padding: 12px 20px 14px }
+.heading { display: flex; align-items: baseline; justify-content: space-between; gap: 2px 12px; flex-wrap: wrap }
+.heading h3 { font-size: 18px; font-weight: 650; letter-spacing: -.02em; margin: 0 0 6px }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; text-align: right }
+thead th { color: var(--dim); font-weight: 500; font-size: 12px }
+tbody th { font-weight: 550 }
+td, th { padding: 5px 8px; border-bottom: 1px solid #e9eff2 }
+tr :first-child { padding-left: 0; text-align: left }
+tbody td:last-child, thead th:last-child { color: var(--dim); font-size: 13px; text-align: left }
+td:nth-child(5), th:nth-child(5) { width: 25%; text-align: center }
+.line { display: block; position: relative; height: 10px; min-width: 40px }
+.line::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: #a2b0b7 }
+.line i { position: absolute; top: 1px; height: 8px; border-radius: 1px }
+.less i { right: 50%; background: #188073 }
+.more i { left: 50%; background: #c06c28 }
+td:nth-child(4) { font-weight: 590 }
+tfoot { font-weight: 660 }
+tfoot td, tfoot th { padding-top: 8px; border-bottom: 0 }
+.fine { color: var(--dim); font-size: 12px; margin-top: 6px }
+
+details { margin: 15px 0; border-radius: 7px; background: white; border: 1px solid var(--line) }
+summary { padding: 11px 16px; font-weight: 600; font-size: 14px }
+.detailsBody { padding: 4px 16px 16px }
+.detailsBody p { max-width: 92ch; margin: .5em 0 }
+.detailsBody code { overflow-wrap: anywhere; font-size: 13px }
+pre {
+  overflow: auto; background: #162d37; color: #e1f4f6; padding: 16px; border-radius: 6px;
+  line-height: 1.5; tab-size: 2; font-size: 13px; max-height: 56vh; margin-bottom: 0;
+}
+a { color: #00665c; text-decoration-thickness: 1px; text-underline-offset: 3px }
+.sourceLinks { gap: 18px; font-size: 13px }
+.totals { gap: 10px 25px; font-size: 14px; padding: 6px 0 13px }
+footer { font-size: 12px; color: var(--dim); padding-top: 10px }
+dialog[open] {
+  width: min(97vw, 2240px); height: 93vh; border: none; border-radius: 12px;
+  padding: 0; overflow: hidden; color: var(--ink); margin: auto; display: flex; flex-direction: column;
+}
+dialog::backdrop { background: #112530c7 }
+.dialogTop {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: 10px 18px; border-bottom: 1px solid var(--line); gap: 8px;
+}
+.dialogTop strong { font-size: 14px }
+.dialogTop button { font-size: 13px }
+#bigView { width: 100%; flex: 1; min-height: 0; padding: 8px; overflow: auto }
+#big { display: block; object-fit: contain; width: 100%; height: 100% }
+
+@media (max-width: 1050px) {
+  .explain, tbody td:last-child { display: none }
+  .metrics { gap: 7px }
+  .metrics b { font-size: 16px }
+  #family { max-width: 40% }
+}
+@media (max-width: 970px) {
+  .pair { grid-template-columns: minmax(0, 1fr) }
+  .art { min-height: 160px }
+  .art img { height: auto; max-height: 64vh }
+  #choice { flex-basis: 56% }
+  .toolbar { margin-bottom: 18px }
+  .navigation { margin-left: auto }
+}
+@media (max-width: 690px) {
+  .changes { padding: 12px 10px }
+  td, th { padding: 5px 3px; font-size: 12px }
+  .heading h3 { font-size: 16px }
+  .bars, tbody td:nth-child(5), header .total { display: none }
+  #choice, #search { flex-basis: 100% }
+  #family, #range { flex: 1; max-width: 50% }
+  #delta { font-size: 14px }
+  .review { padding: 13px 14px }
+  .metrics { font-size: 11px; gap: 6px; justify-content: space-between; padding: 7px 10px }
+  .metrics span:first-child b { font-size: 18px }
+  .metrics b { font-size: 14px; margin-right: 1px }
+  main { padding-top: 14px }
+  nav button { min-height: 32px }
+  .toolbar .navigation { justify-content: space-between; width: 100% }
+  .toolbar #prev, .toolbar #next { flex: 0 1 80px }
+  .toolbar { gap: 7px; margin-bottom: 14px }
+  .art { padding: 0; min-height: 135px }
+  .art img { max-height: 47vh }
+  .classification { font-size: 11px }
+  header { gap: 7px; padding: 10px 14px }
+  header svg { width: 31px; height: 31px }
+  header span { font-size: 12px; margin-left: auto }
+  h1 { font-size: 17px }
+  .headline { align-items: flex-start; gap: 13px }
+  .pair { gap: 12px }
+  figcaption { padding: 9px 10px }
+  .dialogTop { padding: 8px }
+  .sourceLinks { gap: 13px }
+}
+@media (max-width: 480px) {
+  .headline { gap: 8px }
+  .headline nav { width: 100% }
+  .headline button { flex: 1 }
+}
+@media (max-width: 420px) {
+  .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 9px }
+  .metrics span { align-self: baseline }
+  .metrics span:nth-child(even) { text-align: right }
+  .changes .heading { margin-bottom: 10px }
+}
+@media (max-width: 342px) {
+  header span { font-size: 11px }
+  h1 { font-size: 15px }
+  header { gap: 5px }
+}
+@media print {
+  header, .toolbar, nav, details, .navigation, footer { display: none }
+  .pair { grid-template-columns: 1fr }
+  .art, .art img { min-height: 0; max-height: 32vh }
+  .art img { height: 25vh }
+  .review, .pair, .changes { break-inside: avoid }
+  main { padding: 0 }
+}
+</style>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 36 36" fill="none" stroke="#8de0cd" stroke-width="2" aria-hidden="true">
+    <path d="M10 10h15v15H10V10m0 8h15"/>
+    <rect x="4" y="4" width="12" height="9" rx="2" fill="#152e39"/>
+    <rect x="20" y="22" width="12" height="9" rx="2" fill="#152e39"/>
+  </svg>
+  <h1>Smarter Diagrams</h1>
+  <span>Candidate search</span>
+  <span class="total" id="total"></span>
+</header>
+<main>
+  <p role="status" id="loading">Loading the drawings…</p>
+  <div id="ready" hidden>
+    <section class="toolbar" aria-label="Choose a drawing">
+      <select id="range" aria-label="Selection">
+        <option value="all">All examples</option>
+        <option value="review">Review notes</option>
+        <option value="better">Lower energy</option>
+        <option value="same">Unchanged</option>
+        <option value="higher">Higher energy</option>
+        <option value="trade">More bends</option>
+        <option value="cross">Remaining crossings</option>
+      </select>
+      <select id="family" aria-label="Graph family"><option value="">All families</option></select>
+      <input type="search" id="search" aria-label="Search seeds or source text" placeholder="Find a seed or label">
+      <select id="choice" aria-label="Example"></select>
+      <div class="navigation">
+        <button id="prev" aria-label="Previous example" title="Previous example">←</button>
+        <span id="position" aria-live="polite"></span>
+        <button id="next" aria-label="Next example" title="Next example">→</button>
+      </div>
+    </section>
+    <p id="empty" hidden>No matching examples. <button id="reset">Reset filters</button></p>
+    <div id="current">
+      <div class="headline">
+        <div>
+          <div class="classification"><span id="caseId"></span><span class="guided" id="marked"></span></div>
+          <h2 id="title"></h2>
+        </div>
+        <nav aria-label="Candidate search">
+          <button id="compare" aria-pressed="true">Compare</button>
+          <button id="before" aria-pressed="false">Off</button>
+          <button id="after" aria-pressed="false">On</button>
+        </nav>
+      </div>
+      <section class="pair" id="pair" aria-label="Rendered diagrams">
+        <figure id="old">
+          <figcaption><strong>Off</strong><span></span></figcaption>
+          <button class="art" aria-label="Enlarge drawing with search off"><img alt=""></button>
+          <div class="metrics"></div>
+        </figure>
+        <figure id="new" class="after">
+          <figcaption><strong>On</strong><span></span></figcaption>
+          <button class="art" aria-label="Enlarge drawing with search on"><img alt=""></button>
+          <div class="metrics"></div>
+        </figure>
+      </section>
+      <aside class="review" id="note"><h3 id="noteTitle"></h3><p id="noteText"></p></aside>
+      <section class="changes" aria-labelledby="why">
+        <div class="heading">
+          <h3 id="why">Where the work goes</h3>
+          <span id="delta" aria-live="polite"></span>
+        </div>
+        <table aria-labelledby="why">
+          <thead>
+            <tr>
+              <th>Cost</th><th>Off</th><th>On</th><th>Change</th>
+              <th class="bars">Less &nbsp; · &nbsp; More</th><th class="explain">What adds to it</th>
+            </tr>
+          </thead>
+          <tbody id="components"></tbody>
+          <tfoot id="sum"></tfoot>
+        </table>
+        <p class="fine">Lower scores mean less work for the same input. Costs are relative. Each row is rounded separately.</p>
+      </section>
+      <details id="source">
+        <summary>Diagram source and downloads</summary>
+        <div class="detailsBody">
+          <div class="sourceLinks">
+            <a id="getSrc">Source file</a>
+            <a id="getOld">Off SVG</a>
+            <a id="getNew">On SVG</a>
+          </div>
+          <pre id="code"></pre>
+        </div>
+      </details>
+    </div>
+    <details>
+      <summary>Totals and method</summary>
+      <div class="detailsBody">
+        <div class="totals" id="totals"></div>
+        <p id="description"></p>
+        <p>Each pair uses the same source. Both drawings fit their panels independently.
+          Select a drawing to enlarge it or view it at its original size.
+          Use the left and right arrow keys to move between examples.</p>
+        <p>The compiler scores both drawings with the same weights.
+          With search off, <code>--no-explore-candidates</code> skips optional arrangements and the final tightening pass.
+          The default search can choose a structured arrangement, adjust the routing and move captions.
+          A consistent branch order or a clearer label can take priority over a lower total.
+          The final descent accepts only steps that reduce the score.
+          All drawings here start fresh, so movement costs are zero.</p>
+        <p>Filters use a tolerance of <span id="tolerance"></span>. Compare scores for the same diagram.
+          Some generators repeat the same input with a different seed.
+          The summaries include each generated example once.</p>
+        <p>To reproduce a pair, download the source and compile it with <code>--format energy</code>,
+          first with <code>--no-explore-candidates</code> and then without that switch.</p>
+        <p>Engine fingerprint <code id="fingerprint"></code></p>
+      </div>
+    </details>
+    <footer>Offline review · Select a drawing to enlarge it</footer>
+  </div>
+</main>
+<dialog id="dialog" aria-labelledby="bigTitle">
+  <div class="dialogTop">
+    <strong id="bigTitle"></strong>
+    <div class="navigation"><button id="scale">Actual size</button><button id="close">Close</button></div>
+  </div>
+  <div id="bigView"><img id="big" alt=""></div>
+</dialog>
+<script type="application/octet-stream" id="payload"><!--payload--></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const terms = {
+  wire: ['Line length', 'Distance traveled along the arrows'],
+  bends: ['Bends', 'Changes of direction'],
+  detours: ['Detours', 'Indirect paths and very short segments'],
+  crossings: ['Crossings', 'Intersections, tight clearance and unwanted joins'],
+  captions: ['Captions', 'Ambiguous labels, interruptions and long leaders'],
+  frame: ['Frame', 'Space used and small text at page fit'],
+  movement: ['Movement', 'Displaced nodes and reordered neighbors after edits'],
+};
+const batches = {
+  main: 'Main set', stress: 'Stress test', fresh: 'Fresh sample',
+  workflows: 'Workflows', samples: 'Samples',
+};
+const families = {
+  mesh: 'Mesh', fork: 'Successive branches', tier: 'Linked branches', ladder: 'Ladder',
+  bypass: 'Bypass', ring: 'Ring', crosslink: 'Cross-linked paths', wheel: 'Hub and rim',
+  tree: 'Branching tree', merge: 'Merging branches', split: 'Dispatch and collect',
+  forest: 'Independent pipelines', cycle: 'Directed cycle', dag: 'Pipeline with shortcuts',
+  scoped: 'Nested pipelines', fans: 'One-to-many fan', spider: 'Producers and consumers',
+  loop: 'Local retry loops', parallel: 'Parallel connections', state: 'State transitions',
+  pyramid: 'Four-level hierarchy', ingest: 'Data collection and distribution',
+  join: 'Two split and join stages', grid: 'Rectangular grid', solo: 'Independent nodes',
+  mixer: 'Mixed transitions', 'sparse-mesh': 'Service and store mesh',
+};
+const familyName = key => families[key] || key.replaceAll('-', ' ');
+const seed = d => d.batch === 'workflows' ? d.id : '0x' + d.id.split('-')[0];
+const number = value => value.toLocaleString('en', {minimumFractionDigits: 1, maximumFractionDigits: 1});
+const integer = value => value.toLocaleString('en');
+let data, list = [], pos = 0;
+const urls = [];
+
+function change(v) {
+  return Math.abs(v) <= data.tolerance ? '' : v < 0 ? 'less' : 'more';
+}
+
+function breakdown({off, on, saved}) {
+  function row(table, name, before, after) {
+    const tr = table.insertRow();
+    const heading = document.createElement('th');
+    heading.scope = 'row';
+    heading.textContent = name;
+    tr.append(heading);
+    for (const v of [before, after]) tr.insertCell().textContent = number(v);
+    const delta = after - before;
+    const cell = tr.insertCell();
+    cell.className = change(delta);
+    const amount = Math.abs(delta) < .05 ? Math.abs(delta).toFixed(2) : number(Math.abs(delta));
+    cell.textContent = cell.className ? (delta < 0 ? '−' : '+') + amount : '—';
+    return tr;
+  }
+
+  $('components').replaceChildren();
+  const difference = key => on.terms[key] - off.terms[key];
+  const largest = Math.max(data.tolerance, ...Object.keys(terms).map(k => Math.abs(difference(k))));
+  for (const [key, [label, explanation]] of Object.entries(terms)) {
+    const tr = row($('components'), label, off.terms[key], on.terms[key]);
+    const track = document.createElement('span');
+    const bar = document.createElement('i');
+    track.className = 'line ' + change(difference(key));
+    track.setAttribute('aria-hidden', 'true');
+    bar.style.width = Math.abs(difference(key)) / largest * 50 + '%';
+    track.append(bar);
+    tr.insertCell().append(track);
+    tr.insertCell().textContent = explanation;
+  }
+  $('sum').replaceChildren();
+  row($('sum'), 'Total', off.cost, on.cost);
+  const direction = change(-saved);
+  const percent = Math.abs(saved) / off.cost * 100;
+  const amount = percent < .05 ? '<0.1' : number(percent);
+  $('delta').className = direction;
+  $('delta').textContent = direction ? amount + '% ' + direction + ' work' : 'Unchanged';
+}
+
+function metrics(el, drawing, reference) {
+  el.replaceChildren();
+  for (const [key, label] of [['cost', 'energy'], ['cross', 'crossings'], ['bends', 'bends'], ['wire', 'px of line']]) {
+    const value = drawing[key];
+    const span = document.createElement('span');
+    const b = document.createElement('b');
+    b.textContent = key === 'cost' ? number(value) : integer(value);
+    const unit = label.endsWith('s') && value === 1 ? label.slice(0, -1) : label;
+    span.append(b, ' ' + unit);
+    if (reference && change(value - reference[key])) {
+      span.className = value < reference[key] ? 'lower' : 'higher';
+    }
+    el.append(span);
+  }
+}
+
+function mode(id) {
+  $('old').hidden = id === 'after';
+  $('new').hidden = id === 'before';
+  $('pair').classList.toggle('single', id !== 'compare');
+  for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-pressed', b.id === id);
+}
+
+function scale(actual) {
+  $('big').style.width = $('big').style.height = actual ? 'auto' : '100%';
+  $('scale').textContent = actual ? 'Fit' : 'Actual size';
+  $('bigView').scrollTo(0, 0);
+}
+
+function download(id, filename, body, type) {
+  const url = URL.createObjectURL(new Blob([body], {type}));
+  urls.push(url);
+  $(id).download = filename;
+  $(id).href = url;
+  return url;
+}
+
+function render(d, key, figure, link) {
+  const v = d[key];
+  const box = $(figure);
+  const img = box.querySelector('img');
+  const url = download(link, d.id + '-' + key + '.svg', data.images[v.key], 'image/svg+xml;charset=utf-8');
+  box.querySelector('figcaption span').textContent = v.w + ' × ' + v.h + ' px';
+  img.src = url;
+  img.alt = 'Search ' + key + ' · ' + familyName(d.family) + ' · ' + seed(d);
+  box.querySelector('button').onclick = () => {
+    $('big').src = url;
+    $('big').alt = $('bigTitle').textContent = img.alt;
+    $('dialog').showModal();
+    scale(false);
+  };
+  metrics(box.querySelector('.metrics'), v, key === 'on' ? d.off : null);
+}
+
+function show(i) {
+  for (const url of urls.splice(0)) URL.revokeObjectURL(url);
+  const total = list.length;
+  pos = total ? (i + total) % total : 0;
+  $('empty').hidden = !!total;
+  $('current').hidden = !total;
+  $('prev').disabled = $('next').disabled = total < 2;
+  $('choice').disabled = !total;
+  $('position').textContent = (total ? pos + 1 : 0) + ' / ' + total;
+  if (!total) return;
+  const d = list[pos];
+  $('choice').selectedIndex = pos;
+  $('caseId').textContent = batches[d.batch] + ' · ' + seed(d);
+  $('marked').textContent = d.review ? ' / Reviewed' : '';
+  $('title').textContent = d.review?.title || familyName(d.family);
+  $('code').textContent = d.source;
+  $('note').hidden = !d.review;
+  $('noteTitle').textContent = d.review?.heading || '';
+  $('noteText').textContent = d.review?.text || '';
+  download('getSrc', d.id + '.diagram', d.source, 'text/plain;charset=utf-8');
+  render(d, 'off', 'old', 'getOld');
+  render(d, 'on', 'new', 'getNew');
+  breakdown(d);
+}
+
+function filter() {
+  const old = list[pos];
+  const range = $('range').value;
+  const family = $('family').value;
+  const query = $('search').value.trim().toLowerCase();
+  const matches = {
+    all: () => true,
+    review: d => !!d.review,
+    better: d => d.saved > data.tolerance,
+    same: d => Math.abs(d.saved) <= data.tolerance,
+    higher: d => d.saved < -data.tolerance,
+    cross: d => d.on.cross > 0,
+    trade: d => d.on.bends > d.off.bends,
+  }[range] || (d => d.batch === range);
+  list = data.cases.filter(d => {
+    if (!matches(d) || (family && family !== d.family)) return false;
+    const fields = [d.id, seed(d), d.source, familyName(d.family), d.review?.title, d.review?.text];
+    return !query || fields.join(' ').toLowerCase().includes(query);
+  });
+  $('choice').replaceChildren(...list.map(d =>
+    new Option(familyName(d.family) + ' · ' + seed(d) + (d.review ? '  ★' : ''), d.id)));
+  show(Math.max(list.indexOf(old), 0));
+}
+
+async function boot() {
+  const payload = atob($('payload').textContent.trim());
+  const bytes = Uint8Array.from(payload, c => c.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  data = await new Response(stream).json();
+  const {cases, totals} = data;
+  for (const key of [...new Set(cases.map(d => d.family))].sort()) {
+    $('family').add(new Option(familyName(key), key));
+  }
+  for (const key of new Set(cases.map(d => d.batch))) {
+    if (key === 'samples') continue;
+    const count = cases.filter(d => d.batch === key).length;
+    $('range').add(new Option(batches[key] + ' (' + integer(count) + ')', key));
+  }
+  if (!cases.some(d => d.review)) $('range').querySelector('[value=review]').remove();
+  $('total').textContent = integer(cases.length) + ' pairs · ' + integer(totals.lower) + ' lower · '
+    + integer(totals.unchanged) + ' unchanged · ' + integer(totals.higher) + ' higher';
+  $('description').textContent = 'This comparison includes ' + integer(totals.distinct) + ' distinct inputs.';
+  $('fingerprint').textContent = data.hash;
+  $('tolerance').textContent = data.tolerance;
+  for (const [label, key] of [['Lower energy', 'lower'], ['Unchanged', 'unchanged'], ['Higher energy', 'higher']]) {
+    const span = document.createElement('span');
+    span.textContent = integer(totals[key]) + ' · ' + label;
+    $('totals').append(span);
+  }
+  $('family').onchange = $('range').onchange = $('search').oninput = filter;
+  $('choice').onchange = () => show($('choice').selectedIndex);
+  $('prev').onclick = () => show(pos - 1);
+  $('next').onclick = () => show(pos + 1);
+  $('reset').onclick = () => {
+    $('family').value = $('search').value = '';
+    $('range').value = 'all';
+    filter();
+  };
+  for (const b of document.querySelectorAll('nav button')) b.onclick = () => mode(b.id);
+  $('close').onclick = () => $('dialog').close();
+  $('scale').onclick = () => scale($('big').style.width !== 'auto');
+  document.addEventListener('keydown', e => {
+    if ($('dialog').open || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+    if (e.altKey || e.metaKey || e.ctrlKey || !['ArrowRight', 'ArrowLeft'].includes(e.key)) return;
+    e.preventDefault();
+    show(pos + (e.key === 'ArrowRight' ? 1 : -1));
+  });
+  filter();
+  $('loading').hidden = true;
+  $('ready').hidden = false;
+}
+boot().catch(error => {
+  $('loading').textContent = 'Could not load the gallery. ' + error.message;
+  console.error(error);
+});
+</script>
+</body>
+</html>

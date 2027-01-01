@@ -51,6 +51,7 @@ module.exports = (layout, portKeys = {}) => {
    return left.filter(key => right.includes(key)).length === 1;
  };
  let sharedPortPairs=0,touchingElbowPairs=0;
+ let totalBends=0,wireLength=0;
  let properCrossings=0,overlappingRoutePairs=0,maxDetourRatio=0,microJogCount=0,maxBendCount=0;
  for(let i=0;i<coalesced.length;i++){
   const p=coalesced[i];
@@ -60,6 +61,8 @@ module.exports = (layout, portKeys = {}) => {
   let bends=0;
   for(let k=1;k+1<p.length;k++)if(isBend(p[k-1],p[k],p[k+1]))bends++;
   maxBendCount=Math.max(maxBendCount,bends);
+  totalBends+=bends;
+  wireLength+=length;
   if(p.length>=4){
    for(let k=1;k+2<p.length;k++){
     if(isBend(p[k-1],p[k],p[k+1])&&isBend(p[k],p[k+1],p[k+2])&&Math.hypot(p[k+1].x-p[k].x,p[k+1].y-p[k].y)<12-epsilon)microJogCount++;
@@ -113,5 +116,5 @@ module.exports = (layout, portKeys = {}) => {
    });
    if (!supported) captionWarnings.push({feature, reason:'Distant label on short run'});
  }
- return {properCrossings,overlappingRoutePairs,sharedPortPairs,touchingElbowPairs,maxDetourRatio,calloutCount:callouts.length,mostRemoteCallout:callouts[0]||null,microJogCount,maxBendCount,captionWarnings};
+ return {properCrossings,overlappingRoutePairs,sharedPortPairs,touchingElbowPairs,maxDetourRatio,calloutCount:callouts.length,mostRemoteCallout:callouts[0]||null,microJogCount,maxBendCount,totalBends,wireLength,captionWarnings};
 };

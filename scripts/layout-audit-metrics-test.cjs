@@ -7,6 +7,8 @@ const a = path('a', [0, 0], [16, 0], [40, 0], [40, 60]);
 const b = path('b', [80, 60], [80, 0], [0, 0]);
 const portKeys = {a: ['out', 'inA'], b: ['inB', 'out']};
 const bundle = {ports, routes: {a,b}, labels: []};
+assert.equal(measure(bundle).wireLength, 240);
+assert.equal(measure(bundle).totalBends, 2);
 assert.equal(measure(bundle).overlappingRoutePairs, 1);
 assert.equal(measure(bundle, portKeys).overlappingRoutePairs, 0);
 assert.equal(measure(bundle, portKeys).sharedPortPairs, 1);

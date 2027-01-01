@@ -1,0 +1,68 @@
+{
+  "5d96c045-dag": {
+    "title": "A shorter way to Worker",
+    "heading": "Trace “notify” from Gateway",
+    "text": "One path wraps around API and returns from beneath Worker. Putting Worker below Gateway removes that loop, straightens “accept” from Checkout and gives all eight arrows a straight run.",
+    "pairSha256": "f189eec30f3f1184dbc51000553a419c8ae4f725bca93d607b93868914a7b9c3"
+  },
+  "7164abcd-tier-06": {
+    "title": "Where does “needs review” belong?",
+    "heading": "Start at Issue token",
+    "text": "With search off, the caption needs a dotted leader above the cylinder. Opening more space lets the words sit on the line to Open case. The extra bends elsewhere keep all three arrivals at Workers on one side.",
+    "pairSha256": "4bb2a0586091f9f06199906ca4ae6272880e39b765f6cfa2d7e12f093f016264"
+  },
+  "917dc0de-mesh-03": {
+    "title": "Twenty arrows, one crossing",
+    "heading": "Trace the return into Review",
+    "text": "On the right, follow “on failure” on the leftmost pair of vertical lines. The dot sits on the path from Receiver to Review. A small gap where that path crosses “put” distinguishes the crossing from a junction. All 14 edge captions remain visible.",
+    "pairSha256": "6de47da3425f00942f27a005a17a6abbb2a902fcf4f72bb355926c6b2f465972"
+  },
+  "63e84d1f-ingest": {
+    "title": "When regularity costs more",
+    "heading": "Follow the four inputs to Ledger",
+    "text": "A compact group of branches can save corners by entering Ledger through three different faces. The default spends more bends to bring all four lines in from the left and send all four outputs from Worker to the right. The total rises even though the flow is easier to scan.",
+    "pairSha256": "cfdf7c8a7e594058ae6a3421a97ed661c83f0ae07e98565dd9308865dd580897"
+  },
+  "7164abcd-fork-06": {
+    "title": "When the initial order already works",
+    "heading": "Follow each side of Review",
+    "text": "Both runs find the same five turns. The small saving comes from closing unnecessary space. Check the top row and the return to Check limits to see how the aligned arrows survive tightening.",
+    "pairSha256": "799734b86dc212f48bed9aa927a34010800383a9ff44780479b00b7e709204be"
+  },
+  "917dc0de-wheel-07": {
+    "title": "The rim around Receiver",
+    "heading": "Start with “next” from Queue",
+    "text": "With search off, a 3,093 px strip hides the cycle at page width. Receiver belongs in the middle. The outer arrows now follow a continuous clockwise circuit, and all ten spokes have distinct exits.",
+    "pairSha256": "617605836360f4c8e003274af0a579818c0c9ff5028a4448cf3594726a55425d"
+  },
+  "7164abcd-mesh-05": {
+    "title": "Two dispatchers, eleven destinations",
+    "heading": "Follow both lines into Send receipt",
+    "text": "Two sources compete for the same destinations. Placing them on opposite sides lets their arrows approach each row from opposite directions. The drawing loses all 24 crossings. The outer connections still take a long trip.",
+    "pairSha256": "6c2db9c2c172466031c640f8f31781ffcd81bf13b1af2a3e704eedb92b37d960"
+  },
+  "917dc0de-tier-07": {
+    "title": "Three ways into Check limits",
+    "heading": "Find both copies of “retrieve”",
+    "text": "The shared middle box, Local storage, takes an arrow from above and one from below. Review sits directly above Check limits. Open case sits directly below it. Their incoming and outgoing labels stay on distinct tracks.",
+    "pairSha256": "2249085fa07caa238c5946a2178462c6aeb7ffe5a5dec3d721c0560ec30d41c0"
+  },
+  "28098c74-state": {
+    "title": "Straight through Checkout",
+    "heading": "Follow the flow from Checkout to API",
+    "text": "With search on, the middle column runs from Checkout down through Ledger to API. A clear margin gives “handoff” a path over the top. The long “update metadata” captions are no longer clustered around the right-hand return.",
+    "pairSha256": "662ed61e9fd91db70abe8f9dc8664d445caa7265919a601a3013c57863e9d99c"
+  },
+  "99c79dd8-split": {
+    "title": "A common rank for six branches",
+    "heading": "Watch the left and right walls",
+    "text": "With search off, three sides of each endpoint carry connections. The default uses the facing sides exclusively. The branches stay in order and get equal room. The drawing costs more bends and uses less height.",
+    "pairSha256": "9833651835afc3c155131d7b1d66f7d84cce4c16e1523bac78cd7cbcc743be77"
+  },
+  "3986a15a-mixer": {
+    "title": "Two directions between Auth and Ledger",
+    "heading": "Read the two stacked captions",
+    "text": "The upper arrow takes “validate access” to Ledger. The lower arrow returns “write” to Auth. The small marks sit on the corresponding shafts. Follow the arrowheads at opposite ends to confirm the direction.",
+    "pairSha256": "5c28033bcac587c26ebf9a5950f4a20d2923d717aea8b034a759f21d9d3f3738"
+  }
+}
