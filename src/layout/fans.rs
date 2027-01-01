@@ -430,6 +430,76 @@ pub(super) fn straighten(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout
     }
 }
 
+/// A pair of facing ports can miss by less than one corner inset even
+/// after sliding on both faces. Give the junction just enough reach for
+/// the intervals to meet, then solve all its attachments together.
+pub(super) fn reach_leaves(
+    scene: &SceneGraph,
+    graph: &crate::presentation::Graph<'_>,
+    o: &LayoutOptions,
+    out: &mut Layout,
+) {
+    let n = scene.nodes.len();
+    if n > 32 || scene.edges.len() >= n || out.shape_search_states >= o.shape_budget {
+        return;
+    }
+    let mut rects: Vec<_> = scene.nodes.iter().map(|node| out.nodes[&node.id]).collect();
+    let mut sides = Vec::with_capacity(scene.edges.len());
+    let mut changed = false;
+    for (k, e) in scene.edges.iter().enumerate() {
+        let a = out.ports[&port_key(e, true)].side;
+        let b = out.ports[&port_key(e, false)].side;
+        sides.push(Some((a, b)));
+        let Some((i, j)) = graph.junction_and_leaf(k) else {
+            continue;
+        };
+        if crate::shapes::circular(&scene.nodes[i].shape) {
+            continue;
+        }
+        // Cap growth from the original size, independent of edge order.
+        let r = out.nodes[&scene.nodes[i].id];
+        let leaf = rects[j];
+        let hub = &mut rects[i];
+        let (span, limit, separation, peer_span) = match (a, b) {
+            (Side::N, Side::S) | (Side::S, Side::N) => {
+                (&mut hub.w, r.w, (r.x - leaf.x).abs(), leaf.w)
+            }
+            (Side::E, Side::W) | (Side::W, Side::E) => {
+                (&mut hub.h, r.h, (r.y - leaf.y).abs(), leaf.h)
+            }
+            _ => continue,
+        };
+        let need = 2. * (separation + 2. * o.corner) - peer_span;
+        if need > *span + 1e-6 && need <= limit + 2. * o.corner {
+            *span = need;
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    let requests = choose_port_sides(scene, &rects, &[], o, None, Some((&sides, false)));
+    let mut trial = out.clone();
+    for (node, &r) in scene.nodes.iter().zip(&rects) {
+        trial.nodes.insert(node.id.clone(), r);
+    }
+    if assign_ports(
+        scene,
+        o,
+        &requests,
+        &rects,
+        &[(None, None); 32][..n],
+        PortAlignment::Facing,
+        &mut trial,
+    )
+    .is_ok()
+    {
+        try_bundle(scene, o, out, trial);
+    } else {
+        out.shape_search_states += 1;
+    }
+}
+
 fn try_bundle(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout, mut trial: Layout) {
     out.shape_search_states += 1;
     trial.shape_search_states = out.shape_search_states;

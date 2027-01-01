@@ -74,6 +74,78 @@ fn middle_lanes_align_without_growing_the_hub_to_the_size_of_its_column() {
 }
 
 #[test]
+fn a_small_width_change_lets_both_middle_inputs_land_vertically() {
+    let source = "p0: Портал
+p1: Запись
+p2: Заявка 1
+p3: Заявка 2 [shape: database]
+p4: Заявка 3 [shape: database]
+p5: Заявка 4 [shape: diamond]
+p0 -> p1: ответ
+p2 -> p0: да
+p3 -> p0: да
+p4 -> p0: уточнить адрес
+p5 -> p0: одобрить счёт
+";
+    let d = compile(source).unwrap();
+    let o = LayoutOptions::default();
+    let hub = d.layout.nodes["p0"];
+    // Neither port may move into a round corner to get a straight run.
+    for src in ["p3", "p4"] {
+        let route = &d.layout.routes[&format!("{src}->p0")];
+        let x = route.points[0].x;
+        assert!(route.points.iter().all(|p| (p.x - x).abs() < 1e-6));
+        for r in [d.layout.nodes[src], hub] {
+            assert!((r.left() + o.corner - 1e-6..=r.right() - o.corner + 1e-6).contains(&x));
+        }
+    }
+    let label = d
+        .layout
+        .labels
+        .iter()
+        .find(|l| l.feature == "p4->p0")
+        .unwrap();
+    assert_eq!(label.text, "уточнить адрес");
+    assert!(!label.callout && !label.knockout);
+    assert_eq!(common::crossings(&d), 0);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn a_short_vertical_arrow_can_keep_its_caption_beside_the_shaft() {
+    let source = "p2: Файл 1
+p7: Архив 3 [shape: database]
+p4: Файл 2
+p6: Файл 3
+p0: Бюро
+p5: Архив 2
+p3: Архив 1 [shape: queue]
+p1: Сервер [shape: cache]
+p0 -> p2: создать запрос
+p2 -> p3: обновить данные
+p3 -> p1: получить документ
+p0 -> p4: подтвердить заказ
+p4 -> p5: ошибка
+p5 -> p1: получить документ
+p0 -> p6: да
+p6 -> p7: отчёт
+p7 -> p1: создать запрос
+";
+    let d = compile(source).unwrap();
+    let caption = |key: &str| d.layout.labels.iter().find(|l| l.feature == key).unwrap();
+    let short = caption("p2->p3");
+    assert!(!short.horizontal && !short.knockout && !short.callout);
+    assert_eq!(short.text, "обновить\nданные");
+    assert_eq!(d.scene.edge("p2->p3").unwrap().label, "обновить данные");
+    // Phrases that already fit on their arrows should stay on one line.
+    for key in ["p0->p2", "p7->p1"] {
+        assert_eq!(caption(key).text, "создать запрос");
+    }
+    let warm = compile_with(source, &LayoutOptions::default(), Some(&d.layout)).unwrap();
+    assert_eq!(warm.to_svg(), d.to_svg());
+}
+
+#[test]
 fn a_terminal_fan_can_use_two_columns_or_one_depending_on_page_shape() {
     for incoming in [false, true] {
         let s = ('a'..='g')
@@ -184,6 +256,33 @@ fn a_return_can_use_the_space_above_a_shorter_intermediate_step() {
     assert!(l.labels.iter().all(|p| !p.callout));
     assert_eq!(common::crossings(&d), 0);
     layout::validate(&d.scene, l, &LayoutOptions::default()).unwrap();
+}
+
+#[test]
+fn reflow_can_clear_short_arrows_across_a_whole_workflow() {
+    let d = compile(include_str!("fixtures/reflow-feedback.diagram")).unwrap();
+    let l = &d.layout;
+    // The scattered layout interrupted seven short runs. An ordered
+    // layout has space for a continuous line beside every caption.
+    assert_eq!(l.labels.len(), d.scene.edges.len());
+    assert!(l.labels.iter().all(|p| !p.knockout && !p.callout));
+    for p in &l.labels {
+        let text = &d.scene.edge(&p.feature).unwrap().label;
+        if text == "move to queue" {
+            assert!(p.text.contains('\n'));
+        }
+        if text == "pay deposit" {
+            assert_eq!(&p.text, text);
+        }
+    }
+    assert!(is_straight(&d, "hub->src"));
+    for i in 0..7 {
+        assert!(l.nodes[&format!("in{i}")].right() < l.nodes["src"].left());
+    }
+    for i in 0..6 {
+        assert!(l.nodes[&format!("dest{i}")].left() > l.nodes["hub"].right());
+    }
+    assert_eq!(common::crossings(&d), 0);
 }
 
 #[test]

@@ -418,6 +418,18 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// Edges are stored in scene order. Only a terminal neighbor can
+    /// move its facing port without disturbing a second connection.
+    pub fn junction_and_leaf(&self, edge: usize) -> Option<(usize, usize)> {
+        let (a, b, _) = self.edges[edge];
+        let degree = |i: usize| self.children[i].len() + self.parents[i].len();
+        match (degree(a), degree(b)) {
+            (3.., 1) => Some((a, b)),
+            (1, 3..) => Some((b, a)),
+            _ => None,
+        }
+    }
+
     /// One entry, one exit and at least two splits and joins. Repeated
     /// arrows to the same neighbor count as a single branch.
     pub fn coupled_branches(&self) -> bool {

@@ -1744,6 +1744,21 @@ fn horizontal_overhang_penalty(bounds: Rect, core_left: f64, core_right: f64) ->
 pub(crate) fn roomy_run(length: f64, along: f64, nearest_end: f64) -> bool {
     length >= along * 1.65 && nearest_end >= along / 2. + 28.
 }
+
+/// A bend or a tip can leave little of a shaft visible beside a caption.
+/// Ignore artificial subdivisions at port stubs when measuring the run.
+pub(crate) fn roomy_gap(route: &Route, label: &LabelPlacement) -> bool {
+    let r = label.bounds;
+    let along = if label.horizontal { r.w } else { r.h };
+    crate::routing::coalesced(&route.points)
+        .windows(2)
+        .any(|p| {
+            let (u, v) = (label.anchor.distance(p[0]), label.anchor.distance(p[1]));
+            let len = p[0].distance(p[1]);
+            u + v <= len + 1e-5 && roomy_run(len, along, u.min(v))
+        })
+}
+
 fn generate(
     f: &Feature,
     o: &LayoutOptions,
@@ -3342,6 +3357,14 @@ pub fn text_width(text: &str) -> f64 {
                     'I' => 6.,
                     '.' | ',' | ':' | ';' | '!' | '\'' | ' ' => 4.5,
                     '=' | '+' | '^' | '~' | '<' | '>' => 11.5,
+                    // At 15–16px most Cyrillic letters have a similar
+                    // advance to Latin ones. A full-width fallback leaves
+                    // a visible gap between side captions and their stems.
+                    'Ж' | 'Щ' | 'Ш' | 'Ю' => 17.5,
+                    'Ы' | 'М' | 'Ф' | 'Ъ' | 'щ' | 'ш' | 'ж' => 14.5,
+                    'А'..='Я' | 'Ё' | 'ф' | 'ю' | 'ы' => 12.5,
+                    'м' | 'д' | 'ъ' | 'ц' => 11.,
+                    'а'..='я' | 'ё' => 9.5,
                     c if c.is_ascii() => 10.,
                     _ => 16.,
                 })

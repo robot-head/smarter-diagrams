@@ -264,16 +264,7 @@ fn caption_cost(o: &LayoutOptions, layout: &Layout, label: &crate::labels::Label
         if label.knockout {
             // A gap with visible line on both ends identifies the route
             // directly. An interruption on a short stub costs a full pill.
-            let a = label.anchor;
-            let along = if label.horizontal { r.w } else { r.h };
-            let roomy = crate::routing::coalesced(&route.points)
-                .windows(2)
-                .any(|p| {
-                    let (u, v) = (a.distance(p[0]), a.distance(p[1]));
-                    let len = p[0].distance(p[1]);
-                    u + v <= len + 1e-5 && crate::labels::roomy_run(len, along, u.min(v))
-                });
-            cost += if roomy {
+            cost += if crate::labels::roomy_gap(route, label) {
                 o.weights.pill / 40.
             } else {
                 o.weights.pill

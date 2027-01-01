@@ -21,7 +21,8 @@ pub enum CaptionWrap {
 pub struct Typography {
     pub wrap: CaptionWrap,
     pub enlarged: bool,
-    /// Repeated phrases that fit on every one of their final straight runs.
+    /// Captions left intact, either to limit a repair to the cramped
+    /// phrases or because all occurrences fit on their final straight runs.
     #[serde(default, skip_serializing_if = "OrderedSet::is_empty")]
     pub single_line: OrderedSet<String>,
 }
@@ -158,6 +159,14 @@ fn fit(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> (f64, bool) {
     (l.typography.caption_size() * scale, height > frame.h)
 }
 
+fn short_gap(l: &Layout, p: &crate::labels::LabelPlacement) -> bool {
+    p.knockout
+        && !p.horizontal
+        && l.routes
+            .get(&p.feature)
+            .is_some_and(|r| !crate::labels::roomy_gap(r, p))
+}
+
 fn needs_repair(l: &Layout) -> bool {
     l.labels
         .iter()
@@ -239,18 +248,31 @@ fn rejoin(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
     }
 }
 
-fn prefer(scene: &SceneGraph, o: &LayoutOptions, best: &Layout, trial: &Layout, gain: f64) -> bool {
+fn prefer(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    best: &Layout,
+    trial: &Layout,
+    gain: f64,
+    focused: bool,
+) -> bool {
     if gain < 0. {
-        return false;
-    }
-    // Even a small gain can be worthwhile if a caption no longer
-    // needs a leader or a long stem, or another line blocked its mark.
-    if gain < 0.4 && crate::labels::caption_defects(trial) >= crate::labels::caption_defects(best) {
         return false;
     }
     let cost = energy::evaluate(scene, o, best, false);
     let work = energy::evaluate(scene, o, trial, false);
+    // For a marginal size gain, require a clearer attachment. Breaking
+    // words throughout the diagram to clear one short inline gap is
+    // worthwhile only if the new arrangement also removes turns.
     let gaps = |l: &Layout| l.labels.iter().filter(|p| p.knockout).count();
+    if gain < 0.4
+        && crate::labels::caption_defects(trial) >= crate::labels::caption_defects(best)
+        && (!focused && work.bends >= cost.bends
+            || gaps(trial) >= gaps(best)
+            || trial.labels.iter().any(|p| short_gap(trial, p)))
+    {
+        return false;
+    }
     work.bends <= cost.bends
         && work.direction <= cost.direction
         && work.captions <= cost.captions + 0.5 * o.weights.pill
@@ -391,29 +413,57 @@ fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
 fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
     let mut best = layout_pass(scene, o, None, 1., Packing::Normal, Sizing::Minimum)?;
     let (mut size, wide) = fit(scene, o, &mut best);
-    if best.labels.is_empty() || !small(scene) || (!wide && !needs_repair(&best)) {
+    if best.labels.is_empty() || !small(scene) {
         return Ok(best);
     }
+    let cramped = best.labels.iter().any(|p| short_gap(&best, p));
+    if !wide && !cramped && !needs_repair(&best) {
+        return Ok(best);
+    }
+    // Once the normal page fit has been considered, try a short
+    // vertical link again with only the problem phrases broken.
     let mut last = None;
-    for wrap in [CaptionWrap::Long, CaptionWrap::Compact] {
-        if best.shape_search_states >= o.shape_budget
-            || size >= REFLOW_BELOW && !needs_repair(&best)
-        {
+    for (wrap, focused) in [
+        (CaptionWrap::Long, false),
+        (CaptionWrap::Compact, false),
+        (CaptionWrap::Compact, true),
+    ] {
+        if best.shape_search_states >= o.shape_budget {
             break;
         }
-        let style = Typography {
+        if !focused && size >= REFLOW_BELOW && !needs_repair(&best) {
+            continue;
+        }
+        let mut style = Typography {
             wrap,
             ..Default::default()
         };
+        if focused {
+            if !cramped || best.typography.wrap != CaptionWrap::Natural {
+                break;
+            }
+            for e in &scene.edges {
+                if style.soft_break(e, &connection_text(scene, e)).is_some()
+                    && !best
+                        .labels
+                        .iter()
+                        .any(|p| p.text == e.label && short_gap(&best, p))
+                {
+                    style.single_line.insert(e.label.clone());
+                }
+            }
+        }
         let Some(copy) = style.reflow(scene) else {
             continue;
         };
-        if last.as_ref().is_some_and(|s: &SceneGraph| {
-            s.edges
-                .iter()
-                .zip(&copy.edges)
-                .all(|(a, b)| a.label == b.label)
-        }) {
+        if !focused
+            && last.as_ref().is_some_and(|s: &SceneGraph| {
+                s.edges
+                    .iter()
+                    .zip(&copy.edges)
+                    .all(|(a, b)| a.label == b.label)
+            })
+        {
             continue;
         }
         // Clearing an obstruction may need a different port and a
@@ -424,12 +474,12 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
                 break;
             }
             let mut trial = if local {
-                if !needs_repair(&best) {
+                if !focused && !needs_repair(&best) {
                     continue;
                 }
                 best.shape_search_states += 1;
                 let mut trial = best.clone();
-                trial.typography.wrap = wrap;
+                trial.typography = style.clone();
                 let Ok(labels) = crate::labels::place(scene, o, &trial) else {
                     continue;
                 };
@@ -455,11 +505,11 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
                     break;
                 };
                 best.shape_search_states += trial.shape_search_states;
-                trial.typography.wrap = wrap;
+                trial.typography = style.clone();
                 trial
             };
             let (new_size, _) = fit(scene, o, &mut trial);
-            if prefer(scene, o, &best, &trial, new_size - size)
+            if prefer(scene, o, &best, &trial, new_size - size, focused)
                 && validate(scene, &trial, o).is_ok()
             {
                 trial.cache_config = std::mem::take(&mut best.cache_config);

@@ -4237,6 +4237,7 @@ fn layout_pass(
         fans::straighten(scene, o, &mut out);
     }
     if refine && let Some(g) = &graph {
+        fans::reach_leaves(scene, g, o, &mut out);
         // Keep one reading direction unless another arrangement buys
         // actual space at page fit. Compare the finished lettering too.
         if n <= 32
