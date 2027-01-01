@@ -75,6 +75,15 @@ Worker -> Billing: apply
 Worker -> Search: accept
 ```
 
+### A request and its reply
+
+Follow the arrowheads. The request goes to Service and the reply returns to Client. The engine places both captions together so each sits outside its own line. If a nearby branch or a fixed position leaves too little room, a caption can still sit in a gap.
+
+```diagram guides
+Client -> Service: request
+Service -> Client: reply
+```
+
 ### Three protocols share the same endpoints
 
 ```diagram guides
@@ -158,7 +167,7 @@ The report includes a `total` and eight weighted `components`. Lower is better w
 | `direction` | Arrivals or departures scattered across different sides of a branch |
 | `crossings` | Intersections, crowded crossings and misleading junctions |
 | `captions` | Ambiguous attachment, long leaders or interruptions of a short line |
-| `frame` | Extra space or a smaller text size when scaled to fit |
+| `frame` | A larger SVG viewBox, including export margins, or smaller lettering at page fit |
 | `movement` | Shifts, order reversals and changes in spacing after an edit |
 
 The search tries different arrangements and port assignments within its budget. A final pass on eligible drawings closes empty strips in steps, checking clearance, labels and energy at each step. A smaller step can preserve familiar positions after an edit. The result is a local improvement. It carries no guarantee that every possible arrangement was considered.
@@ -167,7 +176,9 @@ For a group of connections, the engine can make a junction a little taller or wi
 
 On unconstrained diagrams, the engine also tries a larger type size when it can fit the lettering inside every box. If width limits legibility, it can split a long caption across two lines and route the drawing again. A short arrow can also get a two-line caption beside the shaft when a single line would cover most of it. The source and accessible description keep the full phrase. An explicit line break stays where you put it.
 
-Compare [three complete layouts](/evidence/adaptive-comparison.png) or [look closely at two pairs of arrows](/evidence/attachment-comparison.png). In the second close-up each arrow carries its own copy of “move to queue”.
+The engine scores page fit against a 720 × 450 reference by default. For a portrait layout, set `target_aspect_ratio` to the width divided by the height in [Rust](/guide/rust#configure-layout-and-preserve-the-mental-map) or [Wasm](/guide/wasm#core-exports). In [this phone example](/evidence/portrait-comparison.png), putting API between Ledger and Worker saves two bends. The ratio guides layout. The exported SVG still fits the drawing.
+
+Compare [the space around two identical messages](/evidence/reader-comparison.png), [three complete layouts](/evidence/adaptive-comparison.png) or [two close-ups](/evidence/attachment-comparison.png).
 
 In Rust, use `diagram.energy(&options)?` with the options used to compile it. In [Wasm](/guide/wasm), call `JSON.parse(doc.energy_json())` on the document. A fresh layout has zero movement cost. Translating the whole drawing by the same amount is free too.
 

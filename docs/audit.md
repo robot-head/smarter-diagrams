@@ -47,7 +47,7 @@ cargo run --locked --release --bin smarter-diagrams -- tests/fixtures/5d96c045-d
 cargo run --locked --release --bin smarter-diagrams -- tests/fixtures/5d96c045-dag.diagram --format energy
 ```
 
-With exploration enabled, eight straight arrows replace a drawing with seven turns. The score falls from 1,637.4 to 395.4. Both runs use the current evaluator. The switch controls multiple search stages, so these results include the planner's choice of arrangement as well as the final tightening pass.
+With exploration enabled, eight straight arrows replace a drawing with seven turns. At `34319c2` the score falls from 1,663.4 to 412.1. The figure above records the earlier evaluator, which used an estimate of the frame. The switch controls multiple search stages, so these results include the planner's choice of arrangement as well as the final tightening pass.
 
 In [another example](../tests/fixtures/a90ab385-dag.diagram) the long return from Event journal 2 to API 7 can turn in two different places with the same length and number of bends. Once the routing lanes have settled, the solver can move “ack” onto a horizontal run even if the turn stays put. Here that brings the word in from the right margin, separates it from the other “ack” on the left and narrows the drawing by 29 px. The [test](../src/layout/energy.rs) replays the gap on the vertical line and compares the results at equal wire length and turn count.
 
@@ -159,6 +159,68 @@ I compared all 49 pairs visually against `efc818d`. At page fit, 38 drawings gai
 
 I also compared 34 drawings with parallel arrows. Two narrower caption widths could spend most of the search budget on routes the solver would ultimately discard. Bounding the work on already clear captions preserved all 34 SVGs. The [dispatch example](../tests/fixtures/parallel-dispatch.diagram) went from 4,047 states to 1,033. A second example, `474c9806-parallel-21`, went from 3,680 to 774.
 
+## Keeping both arrows visible
+
+[![Two messages from Dispatch to Review 2, and a ten-branch junction, before and after fitting the arrows and captions](reader-comparison.png)](reader-comparison.png)
+
+In the [first drawing](../tests/fixtures/parallel-captions.diagram), find the two messages from Dispatch to Review 2. Both say “move to queue”. The gap behind each caption covered about three quarters of the distance between the boxes. With a little more height at Dispatch, both arrows run all the way across. The upper caption sits above its line and the lower one sits below. The label marks on the left also get shorter. At the same page size, the drawing keeps its 11.5 px lettering and loses all five gaps.
+
+In the [second drawing](../tests/fixtures/parallel-arrivals.diagram), look for the two messages arriving from Approve 2. Reading them used to mean finding two long paths in a bundle of turns. Placing the branches around Dispatch lets both messages come straight in from the right. At 720 × 450, the text grows from 4.6 to 11.8 px and the drawing needs 12 bends instead of 27.
+
+[![A phone layout with Ledger, API and Worker aligned in a column. The two links that join them are straight, with both captions on the right](portrait-comparison.png)](portrait-comparison.png)
+
+Follow “parse” down from Ledger, then “index” down to Worker. The [fold](../tests/adaptive_layout.rs) used an extra column just for API. Moving it between the other two boxes saves two turns and raises the fitted text from 8.5 to 11.3 px on a 360 × 640 screen. The solver can keep the original arrangement if a box, a port or a caption would get in the way.
+
+### Comparing the finished drawings
+
+I used the same source and options at `c9d7915` and `34319c2`. Both layouts were scored with the [new energy function](architecture.md#layout-energy). The frame term now uses the export bounds, including the padding, and the selected font size. A routing estimate still helps search through partial layouts. Only a finished drawing has enough information to measure what a reader sees.
+
+I measured fitted text from the SVG viewBox at 720 × 450 or, for the portrait cases, 360 × 640, without enlarging drawings that already fit. For drawings without captions I measured the title size. These measurements use the actual display dimensions. The energy function normalizes the page height to 450 px and keeps the requested aspect ratio. I count differences up to 0.02 px in fitted text and 0.01 units in energy as ties.
+
+The 5,543 source and option combinations cover 5,085 distinct inputs. I used these cases to improve the solver, so the counts describe this test set. A straight pair means two labeled horizontal arrows between the same boxes, including messages traveling in opposite directions. Each label that masks part of a line counts as one gap. The number of straight pairs can change when a route moves to a different face of a box.
+
+| Group | Drawings | Bends | Gaps on pairs | Larger text | Lower energy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original review and stress sets | 3,463 | 32,310 → 32,244 | 67 → 9 | 67 | 146 |
+| Additional generated diagrams | 706 | 8,548 → 8,515 | 59 → 8 | 43 | 92 |
+| Junctions with repeated messages | 240 | 1,529 → 1,485 | 301 → 0 | 15 | 160 |
+| Replies, languages and search limits | 240 | 3,299 → 3,305 | 348 → 44 | 21 | 155 |
+| Crowded junctions and returns | 96 | 1,616 → 1,755 | 90 → 3 | 25 | 50 |
+| Chains between two junctions on a phone | 120 | 1,832 → 1,576 | 0 → 0 | 120 | 120 |
+| Other portrait layouts | 458 | 7,354 → 6,963 | 20 → 0 | 236 | 251 |
+| Five rounds of visual review | 220 | 1,380 → 1,380 | 4 → 1 | 3 | 6 |
+| All configurations | 5,543 | 57,868 → 57,223 | 889 → 65 | 530 | 980 |
+
+Energy fell in 980 drawings and tied in the other 4,563. Both versions kept all 59,119 captions. Crossings fell from 202 to 201 and the number of captions with distant leaders fell from 57 to 26. In two drawings the fitted size decreased by less than 0.012 px. Both lost two gaps and kept the same number of bends.
+
+I checked the 26 drawings that gained bends. In 25 the fitted text grew. In the [other one](../tests/fixtures/crowded-reply.diagram), look between Ledger and Events. The new route takes one extra turn and clears the short mark that links “validate access” to its line.
+
+Of 398 straight pairs in 240 generated junctions, 258 had an interruption in one or both lines. The revised layouts have 403 straight pairs, all uninterrupted. The diagrams have the same 2,033 captions. In a second set of 240 diagrams with replies, several scripts, larger junctions, portrait layouts and varied search budgets, 37 of 344 pairs still have a gap. Some of those captions sit between closely spaced branches where the adjacent line would obstruct an outside label.
+
+I also followed the links from the first junction through the middle steps to the second junction in 120 generated phone diagrams. Of the 362 links, 122 already ran straight across. The other 240 each lost a bend and now run straight down. The median fitted size rose from 6.04 to 7.61 px. In 92 drawings it remains below 9 px, so the reader may still need to zoom.
+
+I repeated the earlier phone trial on 200 wide drawings at 360 × 640. With the portrait option, median fitted text rose from 6.89 to 7.08 px. Nine drawings had been smaller in portrait than when scaling the original wide layout to phone width. Eight now match that baseline within 0.01 px, and one is slightly larger.
+
+In a [junction with ten branches](../tests/fixtures/portrait-replies.diagram), keeping the boxes in a wide row takes only 11 bends. At phone width it leaves 3.31 px lettering. Stacking the destinations to the right of Dispatch takes 22 bends and leaves 8.08 px lettering. Find the arrows to and from Exchange 5. Both meet the middle of the stack without a bend, with “move to queue” above the pair and “report status” below it.
+
+Of the [126 earlier counterexamples](higher-energy-cases.md), only `bdae19a3-parallel` changed layout. “Handoff” moved above the upper of three arrows between Auth and Checkout. “Read” and “write” still sit in gaps. All three lines stay straight. In the [220-image review](layout-quality-review.json), six layouts changed. I compared those and the 100 small differences from rounding text coordinates in Chromium. Another 114 rasterizations matched exactly. Five more runs matched the reviewed SVG hashes.
+
+I reconstructed the frame cost from the exported SVG dimensions and font size in every case. All 5,543 agreed within the rounding of the viewBox to two decimals. Recompiling with the preceding layout reused all 65,093 routes and reproduced every SVG. On those same inputs the browser core in Chromium 156 produced byte-for-byte identical SVGs to the native build. Every reported energy component and total matched within 0.000001.
+
+I also checked the rendered text in Chromium at native size and at page fit. In 35 drawings, the browser's text bounds came close to an edge or to the end of a label mark. I rendered the letters separately at three times the resolution and measured the visible ink for all 510 captions in those drawings. The smallest clearance inside a caption box was about 2.17 px in diagram coordinates.
+
+### Where a local improvement went wrong
+
+Wrapping a phrase can shorten the arrow under it. In [one review case](../tests/fixtures/wrapped-acknowledgments.diagram) the solver rejected a promising wrap because it temporarily hid more of the arrow behind “ack”. The solver now saves that choice and tries moving both labels outside. That restored the earlier fitted sizes of 9.75 and 9.98 px in [two drawings](../tests/fixtures/wrapped-pair.diagram) and removed a gap in each.
+
+A [phone example](../tests/fixtures/portrait-arrivals.diagram) caught a problem with that retry. Clearing the pair saved two turns but left four gaps elsewhere, and the better wrap never got a chance. The retry now has to keep the total gap count from rising. The diagram keeps 8.44 px lettering and ten uninterrupted arrows. The tempting alternative had 7.40 px lettering.
+
+The order of these trials matters. Trying to clear one pair early used up search states in a [ten-way junction](../tests/fixtures/junction-route-budget.diagram). The drawing lost nearly 3 px of fitted text and gained two bends. Saving one alternative for the end leaves the ordinary search intact. The winning drawing has 11.43 px lettering, 16 bends and one inline gap on the vertical arrow above Assign 7.
+
+Where moving a caption outside would crowd another path, an inline gap can still be clearer. Fixed labels and endpoints can also rule out a move. The solver's searches are bounded, so a lower score does not establish a global minimum.
+
+A higher search budget can change which candidates the solver tries. I reran 40 of the junctions above with the default limit of 4,096 states. Compared with the smaller limits in the same build, gaps on pairs fell from 25 to six. Energy fell in 18 drawings and rose in two. In one, the two paths from Review 1 to Dispatch took a detour. The other had two uninterrupted pairs at either limit, with larger type at 256 states. Both examples also scored higher at the larger limit in the earlier engine. Comparing the **two engines at the same default limit**, 31 of the 40 improved and nine tied.
+
 ## Following connections between layers
 
 ![Stacked views with a long bypass and several arrows into one queue](stack-comparison.png)
@@ -185,7 +247,7 @@ A close-up of [three requests at Fleet dispatcher](../tests/fixtures/stack-corne
 
 The [1,000-case set](../scripts/layout-sample-cases.cjs) covers 834 distinct sources. Several seeds generate identical grids or other fixed structures. The first batch has 648 examples. I added 288 with fresh seeds and 64 from a [second generator](../scripts/layout-exploration-cases.cjs). I used the later examples to find further problems, so these results describe a regression set. They cannot estimate performance on a random population of user diagrams.
 
-The comparison uses the 999 sources that both `9fe3988` and the current compiler rendered. One source, [8d238769-mixer](../tests/fixtures/8d238769-mixer.diagram), originally panicked when the ends of a port interval differed by a rounding error. The repaired drawing retains all 19 arrows and 18 captions and has one crossing. Including it gives 31 crossings in 24 drawings. The other 976 drawings have no proper crossings.
+The comparison uses the 999 sources that both `9fe3988` and the compiler used for the [earlier review](higher-energy-cases.md) rendered. One source, [8d238769-mixer](../tests/fixtures/8d238769-mixer.diagram), originally panicked when the ends of a port interval differed by a rounding error. The repaired drawing retains all 19 arrows and 18 captions and has one crossing. Including it gives 31 crossings in 24 drawings. The other 976 drawings have no proper crossings.
 
 | Measure on matching inputs | Original | Revised |
 | --- | ---: | ---: |

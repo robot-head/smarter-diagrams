@@ -75,7 +75,7 @@ The [layout audit](docs/audit.md) explains the tradeoffs in the drawings and how
 
 The engine compares the work of drawing and reading the entire diagram. It tries to shorten connectors and remove bends while keeping captions easy to trace, avoiding crossings and preserving familiar positions after edits. Pins and clearance rules remain hard constraints. The [energy breakdown](docs/architecture.md#layout-energy) explains the bounded search and its limits.
 
-The engine can align the middle arrows at a busy junction, balance a group of destinations across two columns and reflow long captions for a better page fit. See [three before-and-after examples](docs/audit.md#fitting-branches-and-labels-to-the-page) and [two close-ups of label placement](docs/attachment-comparison.png).
+The engine measures the same frame it exports to SVG. It can place [two labels outside a pair of arrows](docs/reader-comparison.png) or put a short chain in [one column on a phone](docs/portrait-comparison.png). For portrait layouts, set `target_aspect_ratio` to `360.0 / 640.0` in Rust or Wasm. See [three before-and-after examples](docs/audit.md#fitting-branches-and-labels-to-the-page) and [two close-ups of label placement](docs/attachment-comparison.png).
 
 For a [seven-node example](tests/fixtures/5d96c045-dag.diagram), compare the same source with and without candidate exploration. The default search finds a placement with eight straight connections.
 
