@@ -392,7 +392,7 @@ impl Graph<'_> {
         shapes.stable_sort_by(|&a, &b| extent(a).total_cmp(&extent(b)));
         shapes.truncate(3.min(budget));
         let mut used = 0;
-        // Schedule the first walk from the selected plan. States already
+        // Schedule descents from the selected plan. States already
         // spent on other plans reduce the actual budget, but pruning can
         // recover them without cutting every descent short.
         let limit = budget.saturating_add(other_states).min(4096);
@@ -411,7 +411,7 @@ impl Graph<'_> {
         let mut starts = Vec::new();
         let mut state = 0x243f6a88_u32;
         let steps = if short { 8 * n * n / 5 } else { 2 * n * n };
-        let pivot = round == SearchRound::Refine && !sequence && limit >= steps;
+        let pivot = round == SearchRound::Refine && !sequence && budget >= steps;
         if repair {
             // Spend unused swap evaluations on the remaining crossings.
             // Change both the initial positions and the surrogate. Repeating
@@ -421,7 +421,10 @@ impl Graph<'_> {
             let attempts = if short {
                 7
             } else if refine {
-                limit.div_ceil(steps).min(6)
+                // Drawing another starting permutation would advance the
+                // random stream of every descent. Use recovered steps to
+                // cool the last walk, keeping the original set of starts.
+                budget.div_ceil(steps).min(6)
             } else {
                 (limit / steps).clamp(1, 6)
             };
@@ -835,12 +838,14 @@ mod tests {
                     assert!(candidates.iter().all(|c| c.search_states == work));
                 }
                 for other in [1, 2 * n * n, usize::MAX] {
-                    let (candidates, _) = g.compact(budget, SearchRound::Walk, other);
-                    assert!(
-                        candidates
-                            .iter()
-                            .all(|c| c.search_states <= budget.min(4096))
-                    );
+                    for round in [SearchRound::Walk, SearchRound::Refine] {
+                        let (candidates, _) = g.compact(budget, round, other);
+                        assert!(
+                            candidates
+                                .iter()
+                                .all(|c| c.search_states <= budget.min(4096))
+                        );
+                    }
                 }
             }
         }

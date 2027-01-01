@@ -27,6 +27,33 @@ fn rerouting_one_of_several_crossings_keeps_the_search_bounded() {
 }
 
 #[test]
+fn compact_finalists_get_room_for_a_crossing_and_finish_within_budget() {
+    let o = LayoutOptions::default();
+    // The clearance penalty is quadratic. Allow 0.01 px on the shortest arm.
+    let clearance = o.stub.max(2. * o.lane_spacing);
+    let crossing_limit = o.weights.crossing * (1. + (0.01 / clearance).powi(2));
+    for (source, turns, ceiling) in [
+        // The closer crossing can be opened without the wide return.
+        (include_str!("fixtures/a82438a2-dag.diagram"), 13., 4340.),
+        // Pruned swaps leave enough work to straighten Events → Billing.
+        (include_str!("fixtures/88e10aec-mixer.diagram"), 19., 5400.),
+        // An additional shuffled start used to displace an 11-bend solution.
+        (include_str!("fixtures/ff61d03c-state.diagram"), 11., 4400.),
+    ] {
+        let d = compile(source).unwrap();
+        let e = d.energy(&o).unwrap();
+        assert!(d.layout.shape_search_states <= o.shape_budget);
+        assert!(d.layout.labels.iter().all(|label| !label.callout));
+        assert!(common::crossings(&d) <= 1);
+        assert!(e.crossings <= crossing_limit, "{e:?}");
+        assert!(
+            e.bends <= turns * o.weights.bend && e.total() < ceiling,
+            "{e:?}"
+        );
+    }
+}
+
+#[test]
 fn two_full_port_faces_can_still_share_a_straight_track() {
     let d = compile(include_str!("fixtures/bdae19a3-mixer.diagram")).unwrap();
     let path = &d.layout.routes["n12->n8"].points;

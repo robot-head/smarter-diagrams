@@ -3826,6 +3826,13 @@ fn layout_pass(
                 && cost <= initial + 2. * o.weights.bend
             {
                 finish(&mut trial, cost);
+                // Give both finalists the chance to clear a cramped
+                // crossing before deciding which order to discard.
+                if crate::routing::route_crossings_and_overlaps(scene, &trial).0 > 0 {
+                    crate::routing::space_crossings(scene, o, &mut trial);
+                    crate::routing::space_crossings(scene, o, &mut out);
+                    best = total_energy(scene, o, &out);
+                }
                 let energy = total_energy(scene, o, &trial);
                 if energy < best - 1e-6
                     && defects(&trial)
@@ -3868,7 +3875,15 @@ fn layout_pass(
                 continue;
             }
             let prior = out.shape_search_states;
-            let (extra, _) = g.compact(o.shape_budget.saturating_sub(prior), round, 0);
+            // Preserve the planned cooling schedule just as in the first
+            // walk. The descent still has to pay for every unpruned swap
+            // from the remaining budget. Restarts use only actual savings.
+            let reserve = if round == SearchRound::Refine {
+                other_states
+            } else {
+                0
+            };
+            let (extra, _) = g.compact(o.shape_budget.saturating_sub(prior), round, reserve);
             let examined = extra.first().map_or(0, |a| a.search_states);
             for seed in extra {
                 let Some((mut trial, fan, loops)) = project(seed) else {
