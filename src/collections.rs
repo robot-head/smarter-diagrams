@@ -1,10 +1,17 @@
 //! Deterministic ordering for native and WebAssembly layouts.
 //!
-//! The web editor instantiates dozens of comparisons. Compiling a full
-//! stable sort per comparator (including inside BTreeMap::from_iter) takes
-//! a substantial part of the download budget. Share the sort of indices
-//! across comparators and insert tree entries in input order on Wasm.
+//! Browser builds use sorted vectors to avoid generating the tree
+//! maintenance code for every combination of key and value. Iteration
+//! order and duplicate handling must match the native engine. Share the
+//! sort of indices across comparators for the same reason.
 use std::cmp::Ordering;
+
+// Limit the storage change to the browser packages. Native Rust and
+// standalone Wasm consumers keep their usual standard library types.
+#[cfg(not(all(target_arch = "wasm32", feature = "wasm")))]
+pub use std::collections::{BTreeMap as OrderedMap, BTreeSet as OrderedSet};
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+pub use vecset::{VecMap as OrderedMap, VecSet as OrderedSet};
 
 pub(crate) trait StableSort<T> {
     fn stable_sort_by(&mut self, compare: impl FnMut(&T, &T) -> Ordering);
@@ -84,25 +91,6 @@ fn order(len: usize, slots: &mut dyn Slots) {
         from[i] = i;
     }
 }
-
-pub(crate) trait CollectTree: Iterator + Sized {
-    fn collect_tree<C>(self) -> C
-    where
-        C: FromIterator<Self::Item> + Default + Extend<Self::Item>,
-    {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.collect()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut tree = C::default();
-            tree.extend(self);
-            tree
-        }
-    }
-}
-impl<I: Iterator> CollectTree for I {}
 
 #[cfg(test)]
 mod tests {

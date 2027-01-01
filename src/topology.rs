@@ -5,14 +5,14 @@
 //! channels; crossing soft clauses couple completed edge shapes. The search branches
 //! on one-hot groups and propagates occupied cells directly. It always retains a
 //! feasible incumbent and stops after a deterministic number of search states.
-use crate::collections::StableSort;
+use crate::collections::{OrderedMap, StableSort};
 use crate::{
     layout::{LayoutOptions, Point, Rect},
     model::{Endpoint, Node, PortConstraint, SceneGraph, Side},
     routing::{collinear_overlap, proper_crossing},
 };
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 #[derive(Debug, Clone, Default)]
 pub struct ShapeStats {
     pub searched_states: usize,
@@ -110,7 +110,7 @@ struct Search<'a> {
     used: Vec<bool>,
     best: Vec<usize>,
     best_cost: f64,
-    cache: BTreeMap<(usize, usize), usize>,
+    cache: OrderedMap<(usize, usize), usize>,
     paths: Vec<Path>,
     states: usize,
     budget: usize,
@@ -476,7 +476,7 @@ pub fn optimize_scaled(
             used: vec![false; n],
             best: (0..n).collect(),
             best_cost: f64::INFINITY,
-            cache: BTreeMap::new(),
+            cache: OrderedMap::new(),
             paths: Vec::new(),
             states: 0,
             budget,
@@ -805,13 +805,14 @@ pub(crate) fn weak_components(scene: &SceneGraph) -> Vec<Vec<usize>> {
 
 mod stage1a {
     use super::{FlowAxis, RankGuide, SideHints, TopologyPlan, components};
-    use crate::collections::{CollectTree, StableSort};
+    use crate::collections::StableSort;
+    use crate::collections::{OrderedMap, OrderedSet};
     use crate::formal::satisfy_bounded;
     use crate::labels::{connection_text, text_height, text_width};
     use crate::layout::{LayoutOptions, Point, Rect, effective_annotations};
     use crate::model::{Axis, SceneGraph, Side};
     use std::cmp::Reverse;
-    use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+    use std::collections::{BinaryHeap, VecDeque};
 
     pub(super) struct FasResult {
         pub(super) topo_pos: Vec<usize>,
@@ -853,7 +854,7 @@ mod stage1a {
             || !effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref()).is_empty()
     }
 
-    fn rule_row_span(scene: &SceneGraph, member_set: &BTreeSet<usize>) -> usize {
+    fn rule_row_span(scene: &SceneGraph, member_set: &OrderedSet<usize>) -> usize {
         let mut max_span = 0usize;
         for rel in &scene.relations {
             if matches!(rel.axis, Axis::Row) {
@@ -880,11 +881,11 @@ mod stage1a {
         if m <= 1 {
             return subset.to_vec();
         }
-        let mut local = BTreeMap::new();
+        let mut local = OrderedMap::new();
         for (li, &gi) in subset.iter().enumerate() {
             local.insert(gi, li);
         }
-        let mut weights: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut weights: OrderedMap<(usize, usize), usize> = OrderedMap::new();
         for &(gu, gv) in edges {
             if let (Some(&lu), Some(&lv)) = (local.get(&gu), local.get(&gv))
                 && lu != lv
@@ -1755,11 +1756,11 @@ mod stage1a {
         }) {
             return None;
         }
-        let mut seen = BTreeSet::new();
+        let mut seen = OrderedSet::new();
         if members.iter().any(|&u| !seen.insert(fas.scc_id[u])) {
             return None;
         }
-        let mset = members.iter().copied().collect_tree();
+        let mset = members.iter().copied().collect();
         if rule_row_span(scene, &mset) > 4 {
             return None;
         }
@@ -1787,7 +1788,7 @@ mod stage1a {
 
         // Detect consecutive rank pairs connected by multi-edge parallel bundles
         // so boustrophedon row turns never split parallel captions across rows.
-        let mut pair_mult: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut pair_mult: OrderedMap<(usize, usize), usize> = OrderedMap::new();
         for e in &scene.edges {
             let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
             else {
@@ -2291,11 +2292,11 @@ mod stage1a {
         if !(3..=10).contains(&m) || budget == 0 {
             return (None, 0);
         }
-        let mut local = BTreeMap::new();
+        let mut local = OrderedMap::new();
         for (li, &gi) in members.iter().enumerate() {
             local.insert(gi, li);
         }
-        let mut uedges: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut uedges: OrderedSet<(usize, usize)> = OrderedSet::new();
         for e in &scene.edges {
             if let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
                 && let (Some(&lu), Some(&lv)) = (local.get(&su), local.get(&sv))
@@ -2615,7 +2616,7 @@ mod stage1a {
         let gy_all = solve_axis_coords(nv, &y_lt, &y_eq);
         let mut gx: Vec<i32> = gx_all[..m].to_vec();
         let mut gy: Vec<i32> = gy_all[..m].to_vec();
-        let mut occ = BTreeSet::new();
+        let mut occ = OrderedSet::new();
         for i in 0..m {
             let mut p = (gx[i], gy[i]);
             if occ.contains(&p) {
@@ -2707,7 +2708,7 @@ mod stage1a {
         pad: f64,
     ) -> bool {
         let inflate = |r: Rect| Rect::new(r.x, r.y, r.w + 2.0 * pad, r.h + 2.0 * pad);
-        let mset: BTreeSet<usize> = members.iter().copied().collect_tree();
+        let mset: OrderedSet<usize> = members.iter().copied().collect();
         let parent = scene.nodes[members[0]].parent.as_deref();
         for (i, &u) in members.iter().enumerate() {
             let ru = rects[u];
@@ -3291,9 +3292,9 @@ mod stage1a {
         {
             return None;
         }
-        let mut adj_ranks: Vec<BTreeSet<i32>> = vec![BTreeSet::new(); n];
+        let mut adj_ranks: Vec<OrderedSet<i32>> = vec![OrderedSet::new(); n];
         let mut deg = vec![0usize; n];
-        let mut pair_mult: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut pair_mult: OrderedMap<(usize, usize), usize> = OrderedMap::new();
         for e in &scene.edges {
             if let (Some(su), Some(sv)) = (scene.index(&e.source.node), scene.index(&e.target.node))
                 && su != sv
@@ -3736,7 +3737,7 @@ pub(crate) fn readable_concept(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use crate::collections::OrderedSet;
 
     fn scene_of(src: &str) -> SceneGraph {
         crate::compile(src).expect("valid test diagram").scene
@@ -4030,7 +4031,7 @@ mod tests {
         let rb = tq.index("ring_b").unwrap();
         let rc = tq.index("ring_c").unwrap();
         let rd = tq.index("ring_d").unwrap();
-        let orders: BTreeSet<i32> = [ra, rb, rc, rd]
+        let orders: OrderedSet<i32> = [ra, rb, rc, rd]
             .into_iter()
             .map(|i| cp[0].order[i])
             .collect();

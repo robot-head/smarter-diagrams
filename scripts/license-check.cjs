@@ -70,7 +70,7 @@ function main() {
   );
 
   const core = resolvedTree(['--no-default-features']);
-  const wasm = resolvedTree(['--no-default-features', '--features', 'wasm,wasm-runtime']);
+  const wasm = resolvedTree(['--target', 'wasm32-unknown-unknown', '--no-default-features', '--features', 'wasm,wasm-runtime']);
   const exportProfile = resolvedTree(['--no-default-features', '--features', 'export']);
   const verification = resolvedTree(['--no-default-features', '--features', 'verification']);
   const codeBindings = resolvedTree(['--no-default-features', '--features', 'code-bindings']);

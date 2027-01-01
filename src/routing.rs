@@ -1,5 +1,5 @@
 //! Direction-state A* on an orthogonal visibility lattice and conservative channel nudging.
-use crate::collections::{CollectTree, StableSort};
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::{
     Error,
     layout::*,
@@ -277,7 +277,7 @@ pub(crate) fn touching_elbows(a: &[Point], b: &[Point]) -> bool {
 pub(crate) fn route_crossings_and_overlaps(
     scene: &SceneGraph,
     l: &Layout,
-) -> (usize, usize, std::collections::BTreeSet<String>, Vec<Point>) {
+) -> (usize, usize, OrderedSet<String>, Vec<Point>) {
     let coalesced_routes: Vec<(&str, Vec<Point>)> = scene
         .edges
         .iter()
@@ -289,7 +289,7 @@ pub(crate) fn route_crossings_and_overlaps(
         .collect();
     let mut crossings = 0;
     let mut overlaps = 0;
-    let mut crossed = std::collections::BTreeSet::new();
+    let mut crossed = OrderedSet::new();
     let mut cross_pts = Vec::new();
     for (i, (id_a, a)) in coalesced_routes.iter().enumerate() {
         for (id_b, b) in &coalesced_routes[i + 1..] {
@@ -345,7 +345,7 @@ fn perimeter_wrap_count(scene: &SceneGraph, l: &Layout) -> usize {
 fn polyline_length(points: &[Point]) -> f64 {
     points.windows(2).map(|p| p[0].distance(p[1])).sum()
 }
-fn route_total_length(routes: &std::collections::BTreeMap<String, Route>) -> f64 {
+fn route_total_length(routes: &OrderedMap<String, Route>) -> f64 {
     routes.values().map(|r| polyline_length(&r.points)).sum()
 }
 
@@ -392,7 +392,7 @@ fn route_single_edge(
     // Future mandatory shafts are congestion costs, not hard obstacles:
     // explicit geometry may require a crossing, but must stay feasible.
     let mut congestion = std::borrow::Cow::Borrowed(l);
-    let mut unrouted_ports = std::collections::BTreeSet::new();
+    let mut unrouted_ports = OrderedSet::new();
     let can_share =
         e.source.port.is_some() || e.target.port.is_some() || e.id.starts_with("summary:");
     for other in &scene.edges {
@@ -1377,19 +1377,19 @@ pub(crate) fn route_proximity_penalty(
     (count, severity)
 }
 fn batch_proximity_violations(
-    routes: &std::collections::BTreeMap<String, Route>,
-    targets: &std::collections::BTreeMap<String, Route>,
+    routes: &OrderedMap<String, Route>,
+    targets: &OrderedMap<String, Route>,
     min_spacing: f64,
 ) -> (usize, f64) {
     if min_spacing <= 1e-6 || targets.is_empty() {
         return (0, 0.0);
     }
-    let all_ids: std::collections::BTreeSet<&str> = routes
+    let all_ids: OrderedSet<&str> = routes
         .keys()
         .chain(targets.keys())
         .map(String::as_str)
         .filter(|id| !id.starts_with("@reserved-"))
-        .collect_tree();
+        .collect();
     let all_coalesced: Vec<(&str, Vec<Point>)> = all_ids
         .into_iter()
         .filter_map(|id| {
@@ -3205,7 +3205,7 @@ pub fn bend_lower_bound(p: Point, t: Point, incoming: usize, arrival: usize) -> 
 }
 #[derive(Default)]
 struct CongestionHistory {
-    edge_mult: std::collections::BTreeMap<String, f64>,
+    edge_mult: OrderedMap<String, f64>,
     hotspots: Vec<(Point, f64)>,
 }
 struct ExistingSegment {
@@ -4207,7 +4207,7 @@ pub(crate) fn coordinate_fan(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layo
         peers[index(&e.source.node, a.side)].push(&e.target.node);
         peers[index(&e.target.node, b.side)].push(&e.source.node);
     }
-    let mut routes = std::collections::BTreeMap::new();
+    let mut routes = OrderedMap::new();
     for e in &scene.edges {
         let a = &l.ports[&port_key(e, true)];
         let b = &l.ports[&port_key(e, false)];
@@ -4407,7 +4407,7 @@ pub(crate) fn coordinate_outer_routes(
     o: &LayoutOptions,
     l: &mut Layout,
 ) -> bool {
-    let mut candidates = std::collections::BTreeMap::new();
+    let mut candidates = OrderedMap::new();
     let top = l
         .nodes
         .values()
@@ -4502,10 +4502,10 @@ pub(crate) fn coordinate_outer_routes(
             }
         }
     }
-    let before_targets: std::collections::BTreeMap<String, Route> = candidates
+    let before_targets: OrderedMap<String, Route> = candidates
         .keys()
         .filter_map(|id| l.routes.get(id).map(|r| (id.clone(), r.clone())))
-        .collect_tree();
+        .collect();
     let before_prox = batch_proximity_violations(&l.routes, &before_targets, o.lane_spacing);
     let after_prox = batch_proximity_violations(&l.routes, &candidates, o.lane_spacing);
     if after_prox.0 > before_prox.0 || after_prox.1 > before_prox.1 + 1e-3 {
@@ -4575,7 +4575,7 @@ fn nudge_channels_axis(
     l: &mut Layout,
     target_horizontal: bool,
 ) {
-    use std::collections::{BTreeMap, BTreeSet};
+    use crate::collections::{OrderedMap, OrderedSet};
     #[derive(Clone, Copy)]
     struct Segment<'a> {
         edge: &'a str,
@@ -4733,7 +4733,7 @@ fn nudge_channels_axis(
         }
         true
     };
-    let edge_conflicts = |l: &Layout, targets: &BTreeMap<String, Route>| -> (usize, usize) {
+    let edge_conflicts = |l: &Layout, targets: &OrderedMap<String, Route>| -> (usize, usize) {
         let mut cross = 0;
         let mut ovlp = 0;
         let all_coalesced: Vec<(&str, Vec<Point>)> = scene
@@ -4832,7 +4832,7 @@ fn nudge_channels_axis(
             }
         }
         {
-            let mut seen = BTreeSet::new();
+            let mut seen = OrderedSet::new();
             if !group.iter().all(|s| seen.insert(s.edge)) {
                 continue;
             }
@@ -4906,10 +4906,10 @@ fn nudge_channels_axis(
         }
         let desired: Vec<f64> = group.iter().map(|s| s.coord).collect();
         let weights = vec![1.; group.len()];
-        let before_targets: BTreeMap<String, Route> = group
+        let before_targets: OrderedMap<String, Route> = group
             .iter()
             .map(|s| (s.edge.to_owned(), l.routes[s.edge].clone()))
-            .collect_tree();
+            .collect();
         let (before_cross, before_ovlp) = edge_conflicts(l, &before_targets);
         let before_prox = batch_proximity_violations(&l.routes, &before_targets, o.lane_spacing);
         let spacing_trials = if o.lane_spacing < preferred_spacing - 1e-6 {
@@ -4988,7 +4988,7 @@ fn nudge_channels_axis(
             let Ok(lanes) = crate::solver::project(&desired, &weights, &constraints) else {
                 continue;
             };
-            let mut candidates = BTreeMap::new();
+            let mut candidates = OrderedMap::new();
             for (s, lane) in group.iter().zip(lanes) {
                 let route = candidates
                     .entry(s.edge.to_owned())
@@ -6222,8 +6222,7 @@ mod stage2_routing_tests {
             l.nodes
                 .insert(node.id.clone(), Rect::new(c * 160., r * 120., 100., 50.));
         }
-        let mut edges_by_node: std::collections::BTreeMap<(String, bool), Vec<String>> =
-            std::collections::BTreeMap::new();
+        let mut edges_by_node: OrderedMap<(String, bool), Vec<String>> = OrderedMap::new();
         for e in &scene.edges {
             edges_by_node
                 .entry((e.source.node.clone(), true))

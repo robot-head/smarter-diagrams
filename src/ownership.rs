@@ -1,7 +1,6 @@
 //! Fresh placement treats ownership and independent components as whole units.
-use crate::collections::{CollectTree, StableSort};
+use crate::collections::{OrderedSet, StableSort};
 use crate::{layout::*, model::*};
-use std::collections::BTreeSet;
 
 /// Return container node indices sorted by descending ownership depth
 /// (children strictly before parents regardless of declaration order),
@@ -352,18 +351,18 @@ fn face_zone_members(
         return;
     }
     for zone in &scene.zones {
-        let members: BTreeSet<_> = zone
+        let members: OrderedSet<_> = zone
             .members
             .iter()
             .filter_map(|id| scene.index(id))
-            .collect_tree();
+            .collect();
         for &hub in &members {
             let incident = &index.data[hub].incident;
             if incident.len() < 2 {
                 continue;
             }
             for incoming in [true, false] {
-                let mut peers = BTreeSet::new();
+                let mut peers = OrderedSet::new();
                 for &ei in incident {
                     let e = &scene.edges[ei];
                     let (external, end) = if incoming {
@@ -817,11 +816,11 @@ fn align_container_columns(
     index: &ScopeIndex,
     flow: &MacroFlow,
 ) {
-    let rel_nodes: BTreeSet<&str> = scene
+    let rel_nodes: OrderedSet<&str> = scene
         .relations
         .iter()
         .flat_map(|r| r.members.iter().map(String::as_str))
-        .collect_tree();
+        .collect();
     let mut columns = Vec::new();
     for (oi, owner) in scene.nodes.iter().enumerate() {
         if !owner.container {
@@ -894,7 +893,7 @@ fn align_container_columns(
         }
         if count > 0. { sum / count } else { rects[i].y }
     });
-    let flow_pairs: BTreeSet<(usize, usize)> = scene
+    let flow_pairs: OrderedSet<(usize, usize)> = scene
         .flows
         .iter()
         .flat_map(|f| {
@@ -904,7 +903,7 @@ fn align_container_columns(
                 Some((scene.index(a)?, scene.index(b)?))
             })
         })
-        .collect_tree();
+        .collect();
     // Align single-node columns inside multi-column containers along declared flows, shared
     // zones, or external horizontal peers so primary spines stay straight without taller boxes.
     for _ in 0..2 {
@@ -932,10 +931,10 @@ fn align_container_columns(
                 .iter()
                 .map(|&i| rects[i].bottom())
                 .fold(f64::NEG_INFINITY, f64::max);
-            let child_set: BTreeSet<&str> = children
+            let child_set: OrderedSet<&str> = children
                 .iter()
                 .map(|&i| scene.nodes[i].id.as_str())
-                .collect_tree();
+                .collect();
             let owner_rect = children
                 .iter()
                 .map(|&i| rects[i])
@@ -947,7 +946,7 @@ fn align_container_columns(
                 }
                 let u = col[0];
                 let uid = scene.nodes[u].id.as_str();
-                let mut internal = BTreeSet::new();
+                let mut internal = OrderedSet::new();
                 for &ei in &index.data[u].incident {
                     let e = &scene.edges[ei];
                     let peer = if e.source.node == uid {

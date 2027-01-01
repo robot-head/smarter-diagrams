@@ -22,8 +22,8 @@ pub struct Typography {
     pub wrap: CaptionWrap,
     pub enlarged: bool,
     /// Repeated phrases that fit on every one of their final straight runs.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub single_line: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "OrderedSet::is_empty")]
+    pub single_line: OrderedSet<String>,
 }
 
 impl Typography {

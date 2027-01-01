@@ -1,9 +1,8 @@
 //! Independent stratum planes and stable union layouts for branch comparison.
-use crate::collections::{CollectTree, StableSort};
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::math::sin;
 use crate::{Error, layout::*, model::*, views};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
 mod index;
 pub(crate) use index::{Indexed, RectIndex};
@@ -185,7 +184,7 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
         }
     }
     let mut membership = Vec::with_capacity(scene.nodes.len());
-    let mut keep = vec![BTreeSet::new(); names.len()];
+    let mut keep = vec![OrderedSet::new(); names.len()];
     for node in &scene.nodes {
         let mut owner = node;
         while !owner.attrs.contains_key("stratum")
@@ -205,7 +204,7 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
         membership.push(plane);
     }
     let mut cross = Vec::new();
-    let mut departures = BTreeMap::<String, (bool, bool)>::new();
+    let mut departures = OrderedMap::<String, (bool, bool)>::new();
     let mut reserves = vec![Vec::new(); names.len()];
     let mut local = vec![false; scene.nodes.len()];
     let mut sides = vec![[0usize; 2]; scene.nodes.len()];
@@ -289,7 +288,7 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
         // Sharing a short wall with a local edge, or sending multiple
         // links from a common hub, also needs a joint assignment. A lone
         // side choice can follow its caption after projection instead.
-        let mut demand = BTreeMap::new();
+        let mut demand = OrderedMap::new();
         for (ep, _) in &reserves[i] {
             *demand
                 .entry((ep.node.as_str(), ep.constraint.side()))
@@ -480,8 +479,8 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
     }
     // A long row needs clearance for fan-out before reaching the
     // caption band. Count incident links in each neighboring gap.
-    let mut fans = BTreeMap::new();
-    let mut walls = BTreeMap::new();
+    let mut fans = OrderedMap::new();
+    let mut walls = OrderedMap::new();
     for &(edge, a, b) in &cross {
         if a.abs_diff(b) != 1 {
             continue;
@@ -687,8 +686,8 @@ pub struct SpatialDiff {
     pub base_layout: Layout,
     pub union: SceneGraph,
     pub layout: Layout,
-    pub changes: BTreeMap<NodeId, Change>,
-    pub edge_changes: BTreeMap<EdgeId, Change>,
+    pub changes: OrderedMap<NodeId, Change>,
+    pub edge_changes: OrderedMap<EdgeId, Change>,
 }
 pub fn compare(
     base: &SceneGraph,
@@ -697,7 +696,7 @@ pub fn compare(
     options: &LayoutOptions,
 ) -> Result<SpatialDiff, Error> {
     let mut union = proposal.clone();
-    let mut changes = BTreeMap::new();
+    let mut changes = OrderedMap::new();
     for n in &base.nodes {
         if let Some(head) = proposal.node(&n.id) {
             let equal = n.label == head.label
@@ -727,7 +726,7 @@ pub fn compare(
     for n in &proposal.nodes {
         changes.entry(n.id.clone()).or_insert(Change::Added);
     }
-    let mut edge_changes = BTreeMap::new();
+    let mut edge_changes = OrderedMap::new();
     for e in &base.edges {
         if let Some(head) = proposal.edge(&e.id) {
             edge_changes.insert(
@@ -748,8 +747,8 @@ pub fn compare(
     }
     // Lock unobstructed unchanged nodes to base_layout, while softening colliding or
     // structurally coupled unpinned nodes so added neighbors push cleanly without infeasibility.
-    let mut defer_pin = BTreeSet::new();
-    let changed_ancestors: BTreeSet<String> = union
+    let mut defer_pin = OrderedSet::new();
+    let changed_ancestors: OrderedSet<String> = union
         .nodes
         .iter()
         .filter(|n| changes.get(&n.id) != Some(&Change::Unchanged))
@@ -837,7 +836,7 @@ pub fn compare(
             one_hop_neighbors.insert(n.id.clone());
         }
     }
-    let all_unpinned_unchanged: BTreeSet<String> = union
+    let all_unpinned_unchanged: OrderedSet<String> = union
         .nodes
         .iter()
         .filter(|n| changes[&n.id] == Change::Unchanged && !has_pin_annotation(n))
@@ -862,7 +861,7 @@ pub fn compare(
                 && !relaxed.contains(&n.id)
                 && let Some(r) = base_layout.nodes.get(&n.id)
             {
-                let mut attrs: BTreeMap<_, _> = [
+                let mut attrs: OrderedMap<_, _> = [
                     (
                         "x".into(),
                         Value {
@@ -879,7 +878,7 @@ pub fn compare(
                     ),
                 ]
                 .into_iter()
-                .collect_tree();
+                .collect();
                 if keep_size && !n.container {
                     attrs.insert(
                         "lock".into(),
@@ -961,15 +960,15 @@ fn rects_overlap(a: Rect, b: Rect) -> bool {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MorphFrame {
-    pub nodes: BTreeMap<NodeId, Rect>,
-    pub opacity: BTreeMap<NodeId, f64>,
-    pub metrics: BTreeMap<String, f64>,
+    pub nodes: OrderedMap<NodeId, Rect>,
+    pub opacity: OrderedMap<NodeId, f64>,
+    pub metrics: OrderedMap<String, f64>,
 }
 pub fn morph(
     diff: &SpatialDiff,
     tau: f64,
-    base_metrics: &BTreeMap<String, f64>,
-    proposal_metrics: &BTreeMap<String, f64>,
+    base_metrics: &OrderedMap<String, f64>,
+    proposal_metrics: &OrderedMap<String, f64>,
 ) -> Result<MorphFrame, Error> {
     if !tau.is_finite() || !(0. ..=1.).contains(&tau) {
         return Err(Error::Edit("branch morph tau must be in [0,1]".into()));
@@ -988,7 +987,7 @@ pub fn morph(
             )
         })
         .collect();
-    let keys: BTreeSet<_> = base_metrics
+    let keys: OrderedSet<_> = base_metrics
         .keys()
         .chain(proposal_metrics.keys())
         .cloned()
@@ -1024,7 +1023,7 @@ pub fn morph(
     })
 }
 pub fn diff_svg(diff: &SpatialDiff, tau: f64) -> Result<String, Error> {
-    let frame = morph(diff, tau, &BTreeMap::new(), &BTreeMap::new())?;
+    let frame = morph(diff, tau, &OrderedMap::new(), &OrderedMap::new())?;
     let mut scene = diff.union.clone();
     let mut layout = diff.layout.clone();
     layout.nodes = frame.nodes.clone();
@@ -1055,14 +1054,10 @@ pub fn diff_svg(diff: &SpatialDiff, tau: f64) -> Result<String, Error> {
                 layout.labels.push(label);
             }
         }
-        layout.ports = layout
-            .ports
-            .into_iter()
-            .filter(|(key, _)| {
-                key.rsplit_once('#')
-                    .is_none_or(|(node, _)| diff.changes.get(node) == Some(&Change::Added))
-            })
-            .collect_tree();
+        layout.ports.retain(|key, _| {
+            key.rsplit_once('#')
+                .is_none_or(|(node, _)| diff.changes.get(node) == Some(&Change::Added))
+        });
         for (key, port) in &diff.base_layout.ports {
             if let Some((node, _)) = key.rsplit_once('#') {
                 let mut port = port.clone();

@@ -1,12 +1,12 @@
 //! Canonical view projection, causal focus, composable lenses and continuous zoom.
-use crate::collections::CollectTree;
+use crate::collections::{OrderedMap, OrderedSet};
 use crate::{
     Error,
     layout::{Layout, LayoutOptions, Point, Rect},
     model::*,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy)]
 struct Hop<'a> {
@@ -53,9 +53,9 @@ fn adjacency(scene: &SceneGraph, direction: Direction) -> Vec<Vec<Hop<'_>>> {
 fn reachable(
     scene: &SceneGraph,
     links: &[Vec<Hop<'_>>],
-    mut seen: BTreeSet<NodeId>,
+    mut seen: OrderedSet<NodeId>,
     hops: usize,
-) -> BTreeSet<NodeId> {
+) -> OrderedSet<NodeId> {
     let mut queue: VecDeque<_> = seen
         .iter()
         .filter_map(|id| scene.index(id).map(|i| (i, 0)))
@@ -88,7 +88,7 @@ pub fn project(scene: &SceneGraph, name: &str) -> Result<SceneGraph, Error> {
     } else {
         view.include.iter().map(String::as_str).collect()
     };
-    let mut keep = BTreeSet::new();
+    let mut keep = OrderedSet::new();
     let mut links = None;
     for pattern in patterns {
         let mut last = Vec::new();
@@ -103,7 +103,7 @@ pub fn project(scene: &SceneGraph, name: &str) -> Result<SceneGraph, Error> {
                     keep.extend(reachable(
                         scene,
                         next,
-                        last.iter().cloned().collect_tree(),
+                        last.iter().cloned().collect(),
                         usize::MAX,
                     ));
                 }
@@ -243,7 +243,7 @@ fn render_steps(
         .collect())
 }
 /// Retain visible nodes and contract causal paths through hidden intermediates.
-pub fn filter(scene: &SceneGraph, keep: &BTreeSet<String>) -> SceneGraph {
+pub fn filter(scene: &SceneGraph, keep: &OrderedSet<String>) -> SceneGraph {
     let mut visible = keep.clone();
     for id in keep {
         visible.extend(ancestors(scene, id));
@@ -258,7 +258,7 @@ pub fn filter(scene: &SceneGraph, keep: &BTreeSet<String>) -> SceneGraph {
     // captions on every hop was quadratic even for a single long chain.
     let links = adjacency(scene, Direction::Forward);
     let visible: Vec<_> = scene.nodes.iter().map(|n| keep.contains(&n.id)).collect();
-    let mut covered = BTreeSet::new();
+    let mut covered = OrderedSet::new();
     for edges in &links {
         for step in edges {
             if visible[step.from] && visible[step.to] {
@@ -348,7 +348,7 @@ pub fn filter(scene: &SceneGraph, keep: &BTreeSet<String>) -> SceneGraph {
                     ),
                 ]
                 .into_iter()
-                .collect_tree();
+                .collect();
                 summary.annotations.clear();
                 if hidden.len() > 3 {
                     // The SVG title and description keep the entire path.
@@ -411,7 +411,7 @@ fn sanitize_pin_annotations(
     anns: &mut Vec<Annotation>,
     scope: Option<&str>,
     scene: &SceneGraph,
-    keep: &BTreeSet<String>,
+    keep: &OrderedSet<String>,
 ) {
     anns.retain_mut(|ann| {
         if ann.name != "pin" {
@@ -434,13 +434,13 @@ fn sanitize_pin_annotations(
             ann.attrs = std::mem::take(&mut ann.attrs)
                 .into_iter()
                 .filter(|(key, _)| !omit.contains(&Some(key.as_str())))
-                .collect_tree();
+                .collect();
         }
         !ann.attrs.is_empty()
     });
 }
 
-pub(crate) fn filter_exact(scene: &SceneGraph, keep: &BTreeSet<String>) -> SceneGraph {
+pub(crate) fn filter_exact(scene: &SceneGraph, keep: &OrderedSet<String>) -> SceneGraph {
     // A local edit may keep just a handful of nodes from a large scene.
     // Copy survivors directly and rebuild the index once at the end.
     let mut out = SceneGraph {
@@ -465,7 +465,7 @@ pub(crate) fn filter_exact(scene: &SceneGraph, keep: &BTreeSet<String>) -> Scene
         strata: scene.strata.clone(),
         story: scene.story.clone(),
         theme: scene.theme.clone(),
-        node_index: BTreeMap::new(),
+        node_index: OrderedMap::new(),
     };
     for n in &mut out.nodes {
         sanitize_pin_annotations(&mut n.annotations, n.parent.as_deref(), scene, keep);
@@ -504,17 +504,17 @@ pub fn causal_cone(
     focus: &str,
     hops: usize,
     direction: Direction,
-) -> BTreeSet<NodeId> {
+) -> OrderedSet<NodeId> {
     reachable(
         scene,
         &adjacency(scene, direction),
-        std::iter::once(focus.into()).collect_tree(),
+        std::iter::once(focus.into()).collect(),
         hops,
     )
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LensKind {
-    Members(BTreeSet<NodeId>),
+    Members(OrderedSet<NodeId>),
     SqlSchema,
     IamThreat,
     ByteLayout,
@@ -527,7 +527,7 @@ pub struct Lens {
     pub kind: LensKind,
 }
 impl Lens {
-    pub fn members(&self, scene: &SceneGraph, layout: &Layout) -> BTreeSet<NodeId> {
+    pub fn members(&self, scene: &SceneGraph, layout: &Layout) -> OrderedSet<NodeId> {
         scene
             .nodes
             .iter()
@@ -551,10 +551,10 @@ impl Lens {
             .collect()
     }
 }
-pub fn lens_intersection(scene: &SceneGraph, l: &Layout, lenses: &[Lens]) -> BTreeSet<NodeId> {
+pub fn lens_intersection(scene: &SceneGraph, l: &Layout, lenses: &[Lens]) -> OrderedSet<NodeId> {
     let mut sets = lenses.iter().map(|lens| lens.members(scene, l));
     let Some(mut out) = sets.next() else {
-        return BTreeSet::new();
+        return OrderedSet::new();
     };
     for set in sets {
         out.retain(|id| set.contains(id));
@@ -609,13 +609,13 @@ pub fn smoothstep(t: f64) -> f64 {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ZoomFrame {
-    pub nodes: BTreeMap<NodeId, Rect>,
-    pub opacity: BTreeMap<NodeId, f64>,
+    pub nodes: OrderedMap<NodeId, Rect>,
+    pub opacity: OrderedMap<NodeId, f64>,
 }
 pub fn zoom(scene: &SceneGraph, l: &Layout, depth: f64) -> ZoomFrame {
     let mut out = ZoomFrame {
-        nodes: BTreeMap::new(),
-        opacity: BTreeMap::new(),
+        nodes: OrderedMap::new(),
+        opacity: OrderedMap::new(),
     };
     for n in &scene.nodes {
         let ancestors = ancestors(scene, &n.id);
@@ -640,7 +640,7 @@ pub struct Tone {
     pub hue: f64,
     pub opacity: f64,
 }
-pub fn attention(scene: &SceneGraph, focus: Option<&str>, hops: usize) -> BTreeMap<NodeId, Tone> {
+pub fn attention(scene: &SceneGraph, focus: Option<&str>, hops: usize) -> OrderedMap<NodeId, Tone> {
     let active = focus.map(|id| causal_cone(scene, id, hops, Direction::Both));
     scene
         .nodes
@@ -658,7 +658,7 @@ pub fn attention(scene: &SceneGraph, focus: Option<&str>, hops: usize) -> BTreeM
                 },
             )
         })
-        .collect_tree()
+        .collect()
 }
 
 #[cfg(test)]
@@ -673,7 +673,7 @@ mod tests {
         // Also simulate an explicit `@pin(from: c)` annotation on `a` to verify `from` stripping.
         scene.nodes[0].annotations.push(Annotation {
             name: "pin".into(),
-            attrs: BTreeMap::from([(
+            attrs: OrderedMap::from([(
                 "from".into(),
                 Value {
                     text: "c".into(),
@@ -682,7 +682,7 @@ mod tests {
             )]),
             span: crate::syntax::Span::default(),
         });
-        let mut kept_only = BTreeSet::from(["b".to_string()]);
+        let mut kept_only = OrderedSet::from(["b".to_string()]);
         let projected = filter_exact(&scene, &kept_only);
         assert!(
             projected
@@ -724,7 +724,7 @@ mod tests {
                 center,
                 radius: 400.,
                 strength: 10.0,
-                kind: LensKind::Members(BTreeSet::new()),
+                kind: LensKind::Members(OrderedSet::new()),
             }],
             &LayoutOptions::default(),
         )

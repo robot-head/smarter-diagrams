@@ -1,5 +1,5 @@
 //! Spatially indexed label candidates, bounded exact conflict selection and safe SDF polish.
-use crate::collections::StableSort;
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::math::{cos, sin};
 use crate::spatial::{Indexed, RectIndex};
 use crate::{
@@ -9,7 +9,6 @@ use crate::{
     solver::{self, Dual},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LabelPlacement {
     pub feature: String,
@@ -415,10 +414,7 @@ fn attach(label: &mut LabelPlacement, points: &[Point]) {
         label.slide = (offset / total).clamp(0., 1.);
     }
 }
-pub(crate) fn attach_edges(
-    labels: &mut [LabelPlacement],
-    routes: &std::collections::BTreeMap<String, Route>,
-) {
+pub(crate) fn attach_edges(labels: &mut [LabelPlacement], routes: &OrderedMap<String, Route>) {
     for label in labels {
         if let Some(route) = routes.get(&label.feature) {
             attach(label, &route.points);
@@ -545,7 +541,7 @@ fn prune_feature_candidates(valid: Vec<Candidate>) -> Vec<Candidate> {
     }
 
     // 2. Up to 12 callout candidates across distinct directions.
-    let mut seen_sectors = BTreeSet::new();
+    let mut seen_sectors = OrderedSet::new();
     for c in valid.iter().filter(|c| c.label.callout) {
         let dx = c.label.bounds.center().x - c.label.anchor.x;
         let dy = c.label.bounds.center().y - c.label.anchor.y;
@@ -1508,7 +1504,7 @@ fn place_inner(
             owner[id] = i;
         }
     }
-    let mut neighbors = vec![BTreeSet::new(); features.len()];
+    let mut neighbors = vec![OrderedSet::new(); features.len()];
     for (i, c) in all.iter().enumerate() {
         for hit in index.hits(footprint(&c.label)) {
             if owner[i] != owner[hit.id] && conflict(&c.label, &all[hit.id].label) {
@@ -2972,7 +2968,7 @@ fn retry_component(
                 });
             }
         }
-        let mut owner = std::collections::BTreeMap::new();
+        let mut owner = OrderedMap::new();
         for &fi in component {
             for &id in &by_feature[fi] {
                 owner.insert(id, fi);

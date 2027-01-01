@@ -46,10 +46,10 @@ struct CaptionRows {
 impl CaptionRows {
     // Low bits choose the exterior side of each bypass. On large stacks
     // keep each bypass on the side nearer its endpoints.
-    fn place(&self, assignment: Option<usize>) -> (Vec<LabelPlacement>, BTreeMap<String, bool>) {
+    fn place(&self, assignment: Option<usize>) -> (Vec<LabelPlacement>, OrderedMap<String, bool>) {
         let mut labels = self.rows.clone();
         let mut area = self.area;
-        let mut outside = BTreeMap::new();
+        let mut outside = OrderedMap::new();
         for (k, (mut label, mid)) in self.outer.iter().cloned().enumerate() {
             let right = assignment.map_or(mid >= area.x, |m| m & (1 << k) != 0);
             let margin = label.bounds.w / 2. + 22.;
@@ -187,10 +187,10 @@ fn terminals(
     drawing: &SceneGraph,
     layout: &Layout,
     labels: &[LabelPlacement],
-    outside: &BTreeMap<String, bool>,
+    outside: &OrderedMap<String, bool>,
     surfaces: &[Surface],
-) -> Result<BTreeMap<String, PortPlacement>, Error> {
-    let mut groups = BTreeMap::new();
+) -> Result<OrderedMap<String, PortPlacement>, Error> {
+    let mut groups = OrderedMap::new();
     for l in labels {
         let e = drawing.edge(&l.feature).unwrap();
         for (s, ep) in [(true, &e.source), (false, &e.target)] {
@@ -258,7 +258,7 @@ fn terminals(
                 .push((key, order, ep, l.anchor));
         }
     }
-    let mut result = BTreeMap::<String, PortPlacement>::new();
+    let mut result = OrderedMap::<String, PortPlacement>::new();
     let options = LayoutOptions::default();
     for ((id, side), mut ends) in groups {
         let n = drawing.node(id).unwrap();
@@ -380,7 +380,7 @@ pub(super) fn connect(
     if stack.vias.is_empty() {
         return Ok(());
     }
-    let mut west = BTreeMap::new();
+    let mut west = OrderedMap::new();
     for via in &stack.vias {
         let e = drawing
             .edges
@@ -529,9 +529,9 @@ fn fan_tracks(
     layout: &mut Layout,
     surfaces: &[Surface],
     labels: &[LabelPlacement],
-    outside: &BTreeMap<String, bool>,
-) -> BTreeMap<String, Vec<Point>> {
-    let mut groups = BTreeMap::new();
+    outside: &OrderedMap<String, bool>,
+) -> OrderedMap<String, Vec<Point>> {
+    let mut groups = OrderedMap::new();
     for l in labels {
         if outside.contains_key(&l.feature) {
             continue;
@@ -552,7 +552,7 @@ fn fan_tracks(
                 .push((port.clone(), l));
         }
     }
-    let mut result = BTreeMap::new();
+    let mut result = OrderedMap::new();
     for ((node, side, below), mut ends) in groups {
         let n = ends.len();
         if n < 2 {
@@ -672,7 +672,7 @@ fn route_vias(
     layout: &mut Layout,
     surfaces: &[Surface],
     mut captions: Vec<LabelPlacement>,
-    outside: &BTreeMap<String, bool>,
+    outside: &OrderedMap<String, bool>,
     reverse: bool,
 ) -> Result<ViaCost, Error> {
     let mut cost = ViaCost::default();
@@ -720,7 +720,7 @@ fn route_vias(
         ink.extend(points.windows(2).map(|p| (p[0], p[1])));
     }
     let solid = ink.len();
-    let mut lanes = BTreeMap::new();
+    let mut lanes = OrderedMap::new();
     let start = obstacles.len();
     obstacles.extend(captions.iter().map(|c| c.bounds.inflate(10.)));
     for i in 0..captions.len() {
@@ -788,7 +788,7 @@ fn along_frame(
     port: &PortPlacement,
     anchor: Point,
     surfaces: &[Surface],
-    lanes: &mut BTreeMap<(usize, Side), f64>,
+    lanes: &mut OrderedMap<(usize, Side), f64>,
     obstacles: &[Rect],
     ink: &[(Point, Point)],
 ) -> Option<Vec<Point>> {

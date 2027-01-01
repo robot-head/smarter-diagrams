@@ -1,11 +1,8 @@
 //! Accessible, deterministic vector output. User strings are always XML escaped.
-use crate::collections::{CollectTree, StableSort};
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::math::{acos, cos, sin};
 use crate::{layout::*, model::*};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write,
-};
+use std::fmt::Write;
 pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -19,12 +16,12 @@ pub(crate) fn namespace_svg(svg: String) -> String {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
     });
     let prefix = format!("sd-{hash:016x}");
-    let ids: BTreeMap<_, _> = svg
+    let ids: OrderedMap<_, _> = svg
         .split(" id=\"")
         .skip(1)
         .filter_map(|s| s.split('"').next())
         .map(|id| (id.to_owned(), format!("{prefix}-{id}")))
-        .collect_tree();
+        .collect();
     // The emitter quotes attributes and escapes user strings. Rewrite only
     // reference attributes, preserving captions, descriptions and aria-labels.
     let mut output = String::with_capacity(svg.len());
@@ -364,7 +361,7 @@ fn zone_title_at(
     let t_top = crate::math::atan2(-e.ry * cos(e.theta), -e.rx * sin(e.theta));
     let x_top = e.cx + e.rx * cos(e.theta) * cos(t_top) - e.ry * sin(e.theta) * sin(t_top);
     let x_bot = 2. * e.cx - x_top;
-    let members: std::collections::BTreeSet<&str> = scene
+    let members: OrderedSet<&str> = scene
         .nodes
         .iter()
         .filter(|n| {
@@ -373,7 +370,7 @@ fn zone_title_at(
                     .any(|id| zone.members.iter().any(|m| m == id))
         })
         .map(|n| n.id.as_str())
-        .collect_tree();
+        .collect();
 
     let clear = |r: Rect| {
         !occupied.iter().any(|old| r.inflate(4.).intersects(*old))
@@ -521,14 +518,14 @@ fn ink_crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     Some(a.offset(t * dx, t * dy))
 }
 
-fn crossing_gaps(l: &Layout, visible: impl Fn(&str) -> bool) -> BTreeMap<String, EdgeMask> {
+fn crossing_gaps(l: &Layout, visible: impl Fn(&str) -> bool) -> OrderedMap<String, EdgeMask> {
     let routes: Vec<_> = l
         .routes
         .iter()
         .filter(|(id, _)| visible(id))
         .map(|(id, r)| (id, crate::routing::coalesced(&r.points)))
         .collect();
-    let mut gaps: BTreeMap<String, EdgeMask> = BTreeMap::new();
+    let mut gaps: OrderedMap<String, EdgeMask> = OrderedMap::new();
     for (i, (aid, a)) in routes.iter().enumerate() {
         for (bid, b) in &routes[i + 1..] {
             for p in a.windows(2) {
@@ -601,7 +598,7 @@ fn edge_masks(
     scene: &SceneGraph,
     l: &Layout,
     visible: impl Fn(&str) -> bool,
-) -> BTreeMap<String, EdgeMask> {
+) -> OrderedMap<String, EdgeMask> {
     let mut masks = crossing_gaps(l, &visible);
     for label in &l.labels {
         if label.knockout
@@ -619,7 +616,7 @@ fn edge_masks(
     masks
 }
 
-fn gap_mask(id: &str, masks: &BTreeMap<String, EdgeMask>) -> String {
+fn gap_mask(id: &str, masks: &OrderedMap<String, EdgeMask>) -> String {
     masks
         .keys()
         .position(|key| key == id)
@@ -907,11 +904,11 @@ pub(crate) fn svg_themed_with_bounds(
             );
         }
     }
-    let in_flow: BTreeSet<&str> = scene
+    let in_flow: OrderedSet<&str> = scene
         .flows
         .iter()
         .flat_map(|f| f.edges.iter().map(String::as_str))
-        .collect_tree();
+        .collect();
     for e in &scene.edges {
         let r = &l.routes[&e.id];
         let (extra_class, dash) = if !e.attrs.contains_key("phantom") {
@@ -1406,7 +1403,7 @@ pub(crate) fn svg_themed_with_bounds(
             );
         }
     }
-    let mut emitted_flows = BTreeSet::new();
+    let mut emitted_flows = OrderedSet::new();
     for flow in &scene.flows {
         for (step, id) in flow.edges.iter().enumerate() {
             if !emitted_flows.insert(id.as_str()) {

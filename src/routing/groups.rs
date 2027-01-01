@@ -128,11 +128,9 @@ pub(crate) fn shorten_pair(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout
         draft.routes.remove(&e.id);
         [port_key(e, true), port_key(e, false)]
     });
-    draft.ports = draft
+    draft
         .ports
-        .into_iter()
-        .filter(|(key, _)| !released.iter().any(|ends| ends.contains(key)))
-        .collect_tree();
+        .retain(|key, _| !released.iter().any(|ends| ends.contains(key)));
     // Keep both searches independent, including their choice of slots.
     let fixed_cost = fixed_energy(scene, o, &draft);
     let fixed = draft.ports.clone();

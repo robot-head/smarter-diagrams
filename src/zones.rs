@@ -2,13 +2,10 @@
 //!
 //! Membership never implies ownership: members across containers share one
 //! contiguous elliptical blob rather than snaking rectangularly or carving cutouts.
-use crate::collections::CollectTree;
+use crate::collections::{OrderedMap, OrderedSet};
 use crate::math::{cos, exp, sin};
 use crate::{layout::*, model::*};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    f64::consts::{FRAC_PI_2, PI, TAU},
-};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Oriented ellipse fitted around a zone's member silhouettes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,11 +82,11 @@ pub(crate) fn contours(scene: &SceneGraph, layout: &Layout, zone: &Zone) -> Vec<
 /// Fit an oriented enclosing ellipse around `zone`'s members using a custom grid scale.
 pub(crate) fn ellipse_with_grid(
     scene: &SceneGraph,
-    nodes: &BTreeMap<String, Rect>,
+    nodes: &OrderedMap<String, Rect>,
     zone: &Zone,
     grid: f64,
 ) -> Option<ZoneEllipse> {
-    let members: BTreeSet<String> = scene
+    let members: OrderedSet<String> = scene
         .nodes
         .iter()
         .filter(|n| {
@@ -97,7 +94,7 @@ pub(crate) fn ellipse_with_grid(
                 || parent_ids(scene, &n.id).any(|id| zone.members.iter().any(|m| m == id))
         })
         .map(|n| n.id.clone())
-        .collect_tree();
+        .collect();
     if members.is_empty() {
         return None;
     }
@@ -185,8 +182,8 @@ fn sample_rounded_silhouette(r: Rect, min_clear: f64, rx_base: f64, out: &mut Ve
 
 fn common_container_interior(
     scene: &SceneGraph,
-    nodes: &BTreeMap<String, Rect>,
-    members: &BTreeSet<String>,
+    nodes: &OrderedMap<String, Rect>,
+    members: &OrderedSet<String>,
 ) -> Option<Rect> {
     // A common owner must occur on the first member's chain. The
     // first match is the deepest, even if names sort in reverse order.

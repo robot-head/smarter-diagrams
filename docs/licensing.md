@@ -26,10 +26,12 @@ Even though `resvg@0.45.1` is permissively licensed, `Cargo.toml` continues to i
 | Distribution Artifact | Cargo Feature Profile | Third-Party Crates | Includes `resvg` / `svg2pdf`? | Permissive Only? |
 | --- | --- | --- | --- | --- |
 | Core Rust library (SVG/JSON/layout/views/statecharts) | `--no-default-features` | 20 | No | Yes |
-| Browser Wasm (`web/pkg`, `<smarter-diagram>`) | `--no-default-features --features wasm` | 26 | No | Yes |
-| Browser Verification Wasm (`web/pkg-runtime`) | `--no-default-features --features wasm,wasm-runtime` | 26 | No | Yes |
-| Native CLI / LSP / MCP / Hugo prerender / Kroki runner | `--features export` / `--all-features` | 102 / 123 | Yes (`Apache-2.0 OR MIT`, `MIT OR Apache-2.0`) | Yes |
+| Browser Wasm (`web/pkg`, `<smarter-diagram>`) | `--no-default-features --features wasm` | 27 | No | Yes |
+| Browser Verification Wasm (`web/pkg-runtime`) | `--no-default-features --features wasm,wasm-runtime` | 27 | No | Yes |
+| Native CLI / LSP / MCP / Hugo prerender / Kroki runner | `--features export` / `--all-features` | 102 / 115 | Yes (`Apache-2.0 OR MIT`, `MIT OR Apache-2.0`) | Yes |
 | Editor & SSG integrations (VS Code, Neovim, Hugo, Kroki) | JS / Lua / Hugo templates (no bundled copyleft binaries) | 0 native | Invokes user/container CLI | Yes |
+
+The counts use `cargo tree --locked --edges normal` for each target and feature profile. The two browser builds target `wasm32-unknown-unknown` and use `vecset` (MIT OR Apache-2.0) for sorted storage. The [complete inventory](../THIRD_PARTY_LICENSES.md) also includes build dependencies and other targets.
 
 Keeping `export` optional keeps browser Wasm bundles small (`web/pkg` avoids pulling 70+ font-shaping/pixel-rasterization crates) and guarantees that browser embeds render SVG natively via the browser compositor (plus HTML Canvas / WebM capture) rather than bundling software font/raster engines.
 

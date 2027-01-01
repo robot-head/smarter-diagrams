@@ -1,5 +1,5 @@
 //! Typed, atomic UTF-8 source edits and semantic canvas gesture synthesis.
-use crate::collections::{CollectTree, StableSort};
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::{
     Error,
     layout::{Layout, Point, Rect, effective_annotations},
@@ -7,7 +7,6 @@ use crate::{
     syntax::{self, Kind, Span},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextPatch {
     pub delete_range: Span,
@@ -227,7 +226,7 @@ fn patches_for(
             let n = scene
                 .node(node)
                 .ok_or_else(|| Error::Edit(format!("unknown node {node}")))?;
-            let mut attrs = BTreeMap::new();
+            let mut attrs = OrderedMap::new();
             match pin {
                 PinExpr::AbsoluteGrid { x, y } => {
                     attrs.insert("grid".into(), format!("{x}, {y}"));
@@ -285,7 +284,7 @@ fn patches_for(
         }
         DiagramEditOp::SnapAlign { axis, members } => {
             let mut unique = members.clone();
-            let mut seen = std::collections::BTreeSet::new();
+            let mut seen = OrderedSet::new();
             unique.retain(|id| seen.insert(id.clone()));
             if unique.len() < 2 || unique.iter().any(|id| scene.node(id).is_none()) {
                 return Err(Error::Edit(
@@ -534,7 +533,7 @@ fn patches_for(
                 ("lane".into(), format!("{lane_grid}g")),
             ]
             .into_iter()
-            .collect_tree();
+            .collect();
             upsert_layout(source, &scene, edge, "route", attrs, variant)
         }
         DiagramEditOp::ResetLabel { edge } => {
@@ -550,7 +549,12 @@ fn patches_for(
                 if a.attrs.keys().all(|k| k == "x" || k == "y") {
                     patches.push(remove_preserving_comments(source, a.span));
                 } else {
-                    patches.extend(update_annotation(source, a, &BTreeMap::new(), &["x", "y"])?);
+                    patches.extend(update_annotation(
+                        source,
+                        a,
+                        &OrderedMap::new(),
+                        &["x", "y"],
+                    )?);
                 }
             }
             for rule in scene
@@ -572,7 +576,7 @@ fn patches_for(
                         patches.extend(update_annotation(
                             source,
                             a,
-                            &BTreeMap::new(),
+                            &OrderedMap::new(),
                             &["x", "y"],
                         )?);
                     }
@@ -597,7 +601,7 @@ fn patches_for(
                     ("y".into(), position.y.to_string()),
                 ]
                 .into_iter()
-                .collect_tree(),
+                .collect(),
                 variant,
             )
         }
@@ -626,7 +630,7 @@ fn patches_for(
                     ("slide".into(), t_arc.to_string()),
                 ]
                 .into_iter()
-                .collect_tree(),
+                .collect(),
                 variant,
             )
         }
@@ -698,7 +702,7 @@ fn promote_port(
     source: &str,
     node: &Node,
     id: &str,
-    attrs: &BTreeMap<String, String>,
+    attrs: &OrderedMap<String, String>,
 ) -> Result<Vec<TextPatch>, Error> {
     let nl = newline(source);
     let suffix = if attrs.is_empty() {
@@ -738,15 +742,15 @@ fn promote_port(
 fn axis_name(axis: Axis) -> &'static str {
     if axis == Axis::Row { "row" } else { "col" }
 }
-fn format_attrs(attrs: &BTreeMap<String, String>) -> String {
+fn format_attrs(attrs: &OrderedMap<String, String>) -> String {
     attrs
         .iter()
         .map(|(k, v)| format!("{k}: {v}"))
         .collect::<Vec<_>>()
         .join(", ")
 }
-fn port_attrs(spec: &PortConstraint) -> Result<BTreeMap<String, String>, Error> {
-    let mut attrs = BTreeMap::new();
+fn port_attrs(spec: &PortConstraint) -> Result<OrderedMap<String, String>, Error> {
+    let mut attrs = OrderedMap::new();
     if let Some(side) = spec.side() {
         attrs.insert("side".into(), format!("{side:?}"));
     }
@@ -835,7 +839,7 @@ fn remove_preserving_comments(source: &str, span: Span) -> TextPatch {
 fn update_annotation(
     source: &str,
     a: &Annotation,
-    wanted: &BTreeMap<String, String>,
+    wanted: &OrderedMap<String, String>,
     remove: &[&str],
 ) -> Result<Vec<TextPatch>, Error> {
     let mut patches = Vec::new();
@@ -925,7 +929,7 @@ fn upsert_layout(
     scene: &SceneGraph,
     target: &str,
     name: &str,
-    attrs: BTreeMap<String, String>,
+    attrs: OrderedMap<String, String>,
     variant: Option<&str>,
 ) -> Result<Vec<TextPatch>, Error> {
     if let Some(rule) = scene
@@ -1049,7 +1053,7 @@ pub(crate) fn anchor_geometry(
         let bounds = diagram.layout.nodes[&n.id];
         let editable = editable_pin(scene, n, variant);
         let existing = editable.or_else(|| editable_pin(scene, n, None));
-        let mut attrs = BTreeMap::new();
+        let mut attrs = OrderedMap::new();
         if !existing.is_some_and(|a| a.attrs.contains_key("grid")) {
             for (key, value) in [("x", bounds.x), ("y", bounds.y)] {
                 if !existing.is_some_and(|a| a.attrs.contains_key(key)) {
@@ -1110,8 +1114,8 @@ pub(crate) fn relation_constrains_x(r: &Relation) -> bool {
 fn distribute_subset_valid(
     r: &Relation,
     remaining: &[&str],
-    rects: &BTreeMap<NodeId, Rect>,
-    positions: &BTreeMap<NodeId, Point>,
+    rects: &OrderedMap<NodeId, Rect>,
+    positions: &OrderedMap<NodeId, Point>,
     grid: f64,
 ) -> bool {
     if !r.distribute {
@@ -1167,9 +1171,9 @@ fn has_axis_pin(scene: &SceneGraph, id: &str, is_x: bool, variant: Option<&str>)
 pub(crate) fn relax_distributions<'a>(
     scene: &'a SceneGraph,
     layout: &Layout,
-    positions: &BTreeMap<NodeId, Point>,
+    positions: &OrderedMap<NodeId, Point>,
     options: &crate::LayoutOptions,
-    removed: &mut [BTreeSet<&'a str>; 2],
+    removed: &mut [OrderedSet<&'a str>; 2],
     anchored: bool,
     mut on_break: impl FnMut(&'a str, Axis),
 ) {
@@ -1234,7 +1238,7 @@ pub fn synthesize_drag_with_options(
     if !grid.is_finite() || grid <= 0. {
         return Err(Error::Edit("invalid drag grid".into()));
     }
-    let mut drag_positions = BTreeMap::new();
+    let mut drag_positions = OrderedMap::new();
     for drag in drags {
         if !drag.position.x.is_finite() || !drag.position.y.is_finite() {
             return Err(Error::Edit("drag coordinates must be finite".into()));
@@ -1255,7 +1259,7 @@ pub fn synthesize_drag_with_options(
     }
 
     // Keep each axis independent and borrow IDs for repeated membership checks.
-    let mut broken_relations = [BTreeSet::<&str>::new(), BTreeSet::new()];
+    let mut broken_relations = [OrderedSet::<&str>::new(), OrderedSet::new()];
     let mut ops = Vec::new();
     for drag in drags {
         let n = scene.node(&drag.node).unwrap();

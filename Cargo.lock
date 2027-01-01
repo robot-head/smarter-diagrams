@@ -738,6 +738,7 @@ dependencies = [
  "thiserror",
  "tree-sitter",
  "tree-sitter-rust",
+ "vecset",
  "wasm-bindgen",
 ]
 
@@ -972,6 +973,15 @@ dependencies = [
  "unicode-script",
  "unicode-vo",
  "xmlwriter",
+]
+
+[[package]]
+name = "vecset"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ad852f492eaee1cb2a8a83780e8a83ea486f20e844ea7b07c4c363d05dffcd2"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

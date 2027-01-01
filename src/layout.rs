@@ -1,5 +1,5 @@
 //! Deterministic staged layout, compound geometry, port assignment and mental-map metrics.
-use crate::collections::{CollectTree, StableSort};
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::{
     Error,
     model::*,
@@ -8,7 +8,6 @@ use crate::{
     topology::{FlowAxis, TopologyPlan},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 mod corridors;
 mod energy;
 mod fans;
@@ -105,7 +104,7 @@ pub(crate) fn container_header_rect(node: &Node, r: Rect) -> Option<Rect> {
 pub(crate) fn container_header_rect_with_ports(
     node: &Node,
     r: Rect,
-    ports: &BTreeMap<String, PortPlacement>,
+    ports: &OrderedMap<String, PortPlacement>,
 ) -> Option<Rect> {
     let base = container_header_rect(node, r)?;
     if base.w <= 0. {
@@ -377,13 +376,13 @@ pub struct StabilityMetrics {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Layout {
-    pub nodes: BTreeMap<NodeId, Rect>,
-    pub ports: BTreeMap<String, PortPlacement>,
-    pub routes: BTreeMap<EdgeId, Route>,
+    pub nodes: OrderedMap<NodeId, Rect>,
+    pub ports: OrderedMap<String, PortPlacement>,
+    pub routes: OrderedMap<EdgeId, Route>,
     pub labels: Vec<crate::labels::LabelPlacement>,
     #[serde(default, skip_serializing_if = "Typography::is_default")]
     pub typography: Typography,
-    pub zones: BTreeMap<String, Vec<Point>>,
+    pub zones: OrderedMap<String, Vec<Point>>,
     pub stability: StabilityMetrics,
     pub diagnostics: Vec<String>,
     pub reused_routes: usize,
@@ -392,7 +391,7 @@ pub struct Layout {
     #[serde(skip)]
     pub cache_key: String,
     #[serde(skip)]
-    pub entity_keys: BTreeMap<String, String>,
+    pub entity_keys: OrderedMap<String, String>,
     #[serde(skip)]
     pub cache_config: String,
 }
@@ -1017,7 +1016,7 @@ fn build_plan_rects(
             for y in &mut row_y {
                 *y -= mid_y;
             }
-            let mut cell_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+            let mut cell_counts: OrderedMap<(usize, usize), usize> = OrderedMap::new();
             for i in 0..n {
                 let ci = cols.binary_search(&plan.ranks[i]).unwrap();
                 let ri = rows.binary_search(&plan.order[i]).unwrap();
@@ -1103,7 +1102,7 @@ fn build_plan_rects(
                 && !has_labeled_parallel
                 && !has_dense_corridor;
             if is_default_lr {
-                let mut rows = BTreeMap::new();
+                let mut rows = OrderedMap::new();
                 for i in 0..n {
                     let row = rows.entry(plan.ranks[i]).or_insert(0);
                     rects[i].x = plan.ranks[i] as f64 * 240. * spacing;
@@ -1185,7 +1184,7 @@ fn build_plan_rects(
             let mut spans = vec![Vec::new(); n];
             let mut parallel = vec![false; folds.len()];
             let mut caption = vec![false; folds.len()];
-            let mut pairs = BTreeSet::new();
+            let mut pairs = OrderedSet::new();
             if !single_fold {
                 for link in &corridors.links {
                     let (a, b) = (link.a, link.b);
@@ -1500,7 +1499,7 @@ struct Stage1bEnv<'a> {
     h_locked: &'a [bool],
     previous: Option<&'a Layout>,
     stub_sides: &'a [[bool; 4]],
-    ancestry: &'a [BTreeSet<String>],
+    ancestry: &'a [OrderedSet<String>],
     postorder: &'a [usize],
 }
 
@@ -1981,7 +1980,7 @@ fn solve_stage1b(
             }
             false
         };
-        let mut x_locked_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut x_locked_pairs: OrderedSet<(usize, usize)> = OrderedSet::new();
         for rel in &env.scene.relations {
             if rel.distribute && rel.axis == Axis::Row && rel.gap_grid.is_some() {
                 let ids: Vec<usize> = rel
@@ -2055,7 +2054,7 @@ fn solve_stage1b(
     // Node indices are dense and every node has four faces. Direct indexing
     // also keeps the N, E, S, W iteration order when two faces share a hub.
     let mut face_peers: Vec<Vec<usize>> = Vec::new();
-    let mut aligned_bundles: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut aligned_bundles: OrderedSet<(usize, usize)> = OrderedSet::new();
     if env.previous.is_none() {
         // Resolve shared named ports once. Bundle multiplicities include both
         // directions, while one-to-one alignment uses directed degrees.
@@ -2964,7 +2963,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
     let mut rects = if let Some(p) = plan {
         build_plan_rects(scene, input.corridors, base_sizes, p, o, spacing)
     } else {
-        let mut rows = BTreeMap::new();
+        let mut rows = OrderedMap::new();
         let mut out_rects = Vec::with_capacity(n);
         for (i, node) in scene.nodes.iter().enumerate() {
             let row = rows.entry(cg_ranks[i]).or_insert(0);
@@ -3158,11 +3157,11 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
         && pins.iter().any(|p| p.0.is_some() || p.1.is_some())
         && scene.nodes.iter().any(|nd| nd.container)
     {
-        let rel_nodes: BTreeSet<&str> = scene
+        let rel_nodes: OrderedSet<&str> = scene
             .relations
             .iter()
             .flat_map(|r| r.members.iter().map(String::as_str))
-            .collect_tree();
+            .collect();
         let members = scene
             .nodes
             .iter()
@@ -4848,7 +4847,7 @@ fn choose_attachment_pair(
     e: &Edge,
     is_reverse_return: bool,
     hint: Option<(Side, Side)>,
-    face_peers: &[[BTreeSet<usize>; 4]],
+    face_peers: &[[OrderedSet<usize>; 4]],
     o: &LayoutOptions,
     prior: Option<&Layout>,
 ) -> (Side, Side) {
@@ -5375,12 +5374,12 @@ fn choose_port_sides(
     prior: Option<&Layout>,
     concept: Option<(&crate::topology::SideHints, bool)>,
 ) -> Vec<PortRequest> {
-    let mut face_peers: Vec<[BTreeSet<usize>; 4]> =
-        vec![std::array::from_fn(|_| BTreeSet::new()); scene.nodes.len()];
-    let mut directed = BTreeSet::new();
-    let mut tracks = BTreeMap::new();
+    let mut face_peers: Vec<[OrderedSet<usize>; 4]> =
+        vec![std::array::from_fn(|_| OrderedSet::new()); scene.nodes.len()];
+    let mut directed = OrderedSet::new();
+    let mut tracks = OrderedMap::new();
     let mut out = Vec::with_capacity(scene.edges.len() * 2);
-    let mut seen = BTreeSet::new();
+    let mut seen = OrderedSet::new();
     let complete =
         concept.is_some_and(|(h, _)| h.len() == scene.edges.len() && h.iter().all(Option::is_some));
     let obstacles = std::cell::LazyCell::new(|| crate::spatial::index_nodes(scene, |i| rects[i]));
@@ -5537,12 +5536,12 @@ pub fn port_key(edge: &Edge, source: bool) -> String {
         .map(|p| format!("{}#{p}", ep.node))
         .unwrap_or_else(|| format!("{}:{}", edge.id, if source { "source" } else { "target" }))
 }
-fn port_indices(requests: &[PortRequest]) -> BTreeMap<&str, usize> {
+fn port_indices(requests: &[PortRequest]) -> OrderedMap<&str, usize> {
     requests
         .iter()
         .enumerate()
         .map(|(i, p)| (p.key.as_str(), i))
-        .collect_tree()
+        .collect()
 }
 
 /// Reserve a full pitch at the corners, including when estimating a
@@ -5714,7 +5713,7 @@ fn grow_port_perimeters(
                     .collect()
             };
             if ports.len() >= 2 {
-                let mut facing_counts: BTreeMap<usize, usize> = BTreeMap::new();
+                let mut facing_counts: OrderedMap<usize, usize> = OrderedMap::new();
                 for &(_, _, q) in &peer_edges {
                     let Some(q) = q else { continue };
                     let peer_locked = if horiz {
@@ -5748,7 +5747,7 @@ fn grow_port_perimeters(
                     }
                 }
             }
-            let peers: BTreeSet<&str> = peer_edges
+            let peers: OrderedSet<&str> = peer_edges
                 .iter()
                 .map(|(e, _, _)| {
                     if e.source.node == scene.nodes[i].id {
@@ -5757,7 +5756,7 @@ fn grow_port_perimeters(
                         e.source.node.as_str()
                     }
                 })
-                .collect_tree();
+                .collect();
             // When both faces are busy, keep a central slot for an
             // aligned through connection. A lone port facing three slots
             // needs enough travel to reach the top or bottom slot too.
@@ -6493,7 +6492,7 @@ fn assign_ports<'a>(
             let mut weights = vec![1.; total_vars];
             let mut cs = Vec::new();
             let mut l1_terms = Vec::new();
-            let mut mutual_seen: BTreeSet<(usize, usize)> = BTreeSet::new();
+            let mut mutual_seen: OrderedSet<(usize, usize)> = OrderedSet::new();
             let mut active = [false; 2];
 
             for (face_idx, &(i, side, ref ps, used_hdr_lo)) in side_orders.iter().enumerate() {
@@ -7219,7 +7218,7 @@ pub(crate) fn validate_geometry(
         return Err(Error::Layout("stale node or edge geometry".into()));
     }
     let mut slots = Vec::with_capacity(l.ports.len());
-    let mut shared = BTreeSet::new();
+    let mut shared = OrderedSet::new();
     validate_constraints(scene, l, o)?;
     if l.labels.iter().any(|p| {
         let r = p.bounds;
@@ -7395,7 +7394,7 @@ pub(crate) fn project_geometry(
     validate_model(scene, o)?;
     let mut out = Layout::default();
     let mut rects = Vec::with_capacity(scene.nodes.len());
-    let mut keys = BTreeSet::new();
+    let mut keys = OrderedSet::new();
     for node in &scene.nodes {
         let r = *canonical
             .nodes
@@ -7421,7 +7420,7 @@ pub(crate) fn project_geometry(
             .iter()
             .filter(|(key, _)| keys.contains(*key))
             .map(|(key, p)| (key.clone(), p.clone()))
-            .collect_tree();
+            .collect();
         out.labels = canonical
             .labels
             .iter()
@@ -7549,8 +7548,8 @@ fn node_key(n: &Node) -> String {
     ))
     .unwrap()
 }
-fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (BTreeMap<String, String>, String) {
-    let mut keys = BTreeMap::new();
+fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (OrderedMap<String, String>, String) {
+    let mut keys = OrderedMap::new();
     for n in &scene.nodes {
         keys.insert(format!("n:{}", n.id), node_key(n));
     }
@@ -7609,7 +7608,7 @@ fn local_query(
     scene: &SceneGraph,
     o: &LayoutOptions,
     prior: &Layout,
-    keys: &BTreeMap<String, String>,
+    keys: &OrderedMap<String, String>,
 ) -> Option<Layout> {
     if prior.entity_keys.is_empty() {
         return None;
@@ -7714,12 +7713,12 @@ fn reflow_component(
         }
     }
     let root = root?;
-    let members: BTreeSet<_> = scene
+    let members: OrderedSet<_> = scene
         .nodes
         .iter()
         .filter(|n| n.id == root || has_ancestor(scene, &n.id, &root))
         .map(|n| n.id.clone())
-        .collect_tree();
+        .collect();
     if scene
         .edges
         .iter()
@@ -7772,12 +7771,12 @@ fn reflow_component(
             ),
         ]
         .into_iter()
-        .collect_tree(),
+        .collect(),
         ..Default::default()
     });
     // A source layout rule overrides inline pins, so remove just the root's memory-only rule.
     graph.layout_rules.retain(|r| r.target != root);
-    let internal_edges: BTreeSet<_> = graph.edges.iter().map(|e| e.id.clone()).collect_tree();
+    let internal_edges: OrderedSet<_> = graph.edges.iter().map(|e| e.id.clone()).collect();
     let owned = |key: &str| {
         if let Some(edge) = key
             .strip_suffix(":source")
@@ -7798,19 +7797,19 @@ fn reflow_component(
             .iter()
             .filter(|(id, _)| members.contains(*id) == inside)
             .map(|(id, r)| (id.clone(), *r))
-            .collect_tree(),
+            .collect(),
         ports: prior
             .ports
             .iter()
             .filter(|(key, _)| owned(key) == inside)
             .map(|(key, p)| (key.clone(), p.clone()))
-            .collect_tree(),
+            .collect(),
         routes: prior
             .routes
             .iter()
             .filter(|(id, _)| internal_edges.contains(*id) == inside)
             .map(|(id, r)| (id.clone(), r.clone()))
-            .collect_tree(),
+            .collect(),
         labels: prior
             .labels
             .iter()
@@ -7924,7 +7923,7 @@ pub(crate) fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<()
             "objective weights must be finite and nonnegative; pin weight must be positive".into(),
         ));
     }
-    let mut ids = BTreeSet::new();
+    let mut ids = OrderedSet::new();
     for node in &scene.nodes {
         if !ids.insert(node.id.as_str()) {
             return Err(Error::Layout(format!("duplicate node ID {}", node.id)));
@@ -7946,7 +7945,7 @@ pub(crate) fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<()
             _ => true,
         }
     };
-    let mut edges = BTreeSet::new();
+    let mut edges = OrderedSet::new();
     for e in &scene.edges {
         if !edges.insert(e.id.as_str()) {
             return Err(Error::Layout(format!("duplicate edge ID {}", e.id)));
@@ -8025,7 +8024,7 @@ pub(crate) fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<()
             || r.members
                 .iter()
                 .map(String::as_str)
-                .collect_tree::<BTreeSet<_>>()
+                .collect::<OrderedSet<_>>()
                 .len()
                 != r.members.len()
             || r.gap_grid.is_some_and(|gap| !gap.is_finite() || gap < 0.)
@@ -8517,13 +8516,13 @@ mod tests {
         let r = Rect::new(200., 100., 320., 180.);
         let base = container_header_rect(grp, r).unwrap();
 
-        let empty_ports = BTreeMap::new();
+        let empty_ports = OrderedMap::new();
         assert_eq!(
             container_header_rect_with_ports(grp, r, &empty_ports),
             Some(base)
         );
 
-        let mut ports = BTreeMap::new();
+        let mut ports = OrderedMap::new();
         ports.insert(
             "ext->grp:target".into(),
             PortPlacement {
@@ -8886,7 +8885,7 @@ distribute row [kubectl, apiserver, reconciler] [gap: 8g]
         };
         let out = layout(&scene, &opts, None).expect("parallel pipeline should compile");
         validate(&scene, &out, &opts).expect("parallel pipeline layout should validate");
-        let distinct_y: BTreeSet<i64> = out.nodes.values().map(|r| r.y.round() as i64).collect();
+        let distinct_y: OrderedSet<i64> = out.nodes.values().map(|r| r.y.round() as i64).collect();
         assert!(
             distinct_y.len() > 1,
             "expected a folded multi-row layout to be chosen over the unfolded strip, got y values: {distinct_y:?}"
