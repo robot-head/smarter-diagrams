@@ -2,8 +2,8 @@
   "status": "complete",
   "reviewer": "Codex visual inspection",
   "reviewedAt": "2027-01-01",
-  "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
-  "method": "I inspected Chromium renderings of each distinct diagram, including new renders after layout changes. I reopened dense or ambiguous cases at a larger scale. To match the review images to the CLI output I ignored outer whitespace in the SVG files. The hashes below and the five confirmation passes cover exact CLI output bytes.",
+  "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
+  "method": "I compared Chromium renderings of all 139 changed drawings with the previous review, opening close-ups to check crossings, repeated captions and closely spaced arrowheads. The other 81 had identical SVG bytes and retain their original assessments. The matching evidence images ignore outer whitespace. The hashes and five confirmation passes cover the exact CLI output.",
   "rubric": {
     "beauty": "A score of 5 means I saw no material issue with whitespace, alignment, shapes, clipping or connector routing at readable zoom.",
     "clarity": "A score of 5 means I could follow the concept, ownership, arrow directions and captions at readable zoom."
@@ -22,7 +22,7 @@
   "images": [
     {
       "id": "01-pipeline",
-      "svgSha256": "8a47e35c243c5c815e0abb35dc2e187a472823becb49e07d58beecc91fd8416e",
+      "svgSha256": "80186b58f927cd96573fa0f7e26d0cece827e019aba915d905c73e5f6169ebd8",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-01.png",
@@ -62,7 +62,7 @@
     },
     {
       "id": "06-feedback",
-      "svgSha256": "b27f2b0546deb16245d074b2f856e90c9587b596ee2e4f6938e1d49009c0d881",
+      "svgSha256": "74412d26fe84ec3da826ffe736d5aa48244c11f9643a9c8109b7b0814e63130d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-01.png",
@@ -94,11 +94,11 @@
     },
     {
       "id": "10-bidirectional",
-      "svgSha256": "0f4a893a9e1411d47e10b3f29f08f0b8dbdbd332e690c4601c9988eb9ecc5a84",
+      "svgSha256": "e0df82928520aacf44346ebf8c30893fb683a6e59ea57f9ad69dfdff32fda33f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-02.png",
-      "notes": "Client, API and Queue share an axis. The two inline captions leave visible shafts and arrows at both ends."
+      "notes": "Client, API and Queue share an axis. “Request / reply” and “publish / ack” fit beside the two-way arrows, leaving both pairs of tips visible."
     },
     {
       "id": "11-disconnected",
@@ -214,7 +214,7 @@
     },
     {
       "id": "fuzz-dag-0",
-      "svgSha256": "46a231d5895c9ee17e115a1a24c9f7caf64a0e75286d6b4fddd876f0cbd01741",
+      "svgSha256": "17eeb5f8937f73580ec361ba9459fb72646991a59ae4ac58cd1ad73f0371a1c7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
@@ -222,7 +222,7 @@
     },
     {
       "id": "fuzz-dag-1",
-      "svgSha256": "ddf118dec9bca9841e69b0fb83ec971af0f064e59905680b894340caded1d2a1",
+      "svgSha256": "e23de6c2b845bda1d8213755a2732ac3f45dba9ba254899114d489e9bb6c5ecf",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
@@ -238,7 +238,7 @@
     },
     {
       "id": "fuzz-dag-3",
-      "svgSha256": "b687b55cb3a6028b31f98e42fb8ec56193b210a5017afa7b1a4634d748fb89e3",
+      "svgSha256": "e3087a4dfbf5005aee1d12fe613ba38b5764ebfb581bbab76d5c46d8630b91a1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
@@ -246,7 +246,7 @@
     },
     {
       "id": "fuzz-dag-4",
-      "svgSha256": "9110be9997656e85d00ad1b0c1ffcfc42e39cea3a5e58132fcf8d2f10d0eb34e",
+      "svgSha256": "a036df60b1257e1673d7d8f7e508ecaf98b49df65dd44192aab31ce157eb7f06",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
@@ -262,7 +262,7 @@
     },
     {
       "id": "fuzz-dag-6",
-      "svgSha256": "0a953677ad1e5f4d694b6682251563eb0d929eabddb2078505563ad5d1f40de6",
+      "svgSha256": "efa0d85df6869b89ea0631123df29369b6161370406c4a29d12b261d0378cc29",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
@@ -278,7 +278,7 @@
     },
     {
       "id": "fuzz-cycle-0",
-      "svgSha256": "3cf7e0d2019eba82e5cd3fa8b2f3bd9fae6233d750fb0f41d627ac3f32f25987",
+      "svgSha256": "7b148b3ca9f7f1fcfb69f531cd51b9dac04ee2ac390c3a6189f47c83befbf455",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
@@ -286,7 +286,7 @@
     },
     {
       "id": "fuzz-cycle-1",
-      "svgSha256": "2b1b04b4aad07fc793d3e139fa9292ab6b603cc5de732f2e13ac1af7e5a6404f",
+      "svgSha256": "d9df9655c5fd2fa9285baa094e96b93989577179d93c7e7f3cff955f146f8b9c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
@@ -294,7 +294,7 @@
     },
     {
       "id": "fuzz-cycle-2",
-      "svgSha256": "445d5f932867fbd68a0a750cd7ff3c204c7b6e7d097646cd1b4a923200b9a711",
+      "svgSha256": "77dc839b161be7044f2bccd15faf01571b5819f772436b3daaa37426dbd4d5ee",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
@@ -302,7 +302,7 @@
     },
     {
       "id": "fuzz-cycle-3",
-      "svgSha256": "d7eabf2dc5a6a12f7021b2bd22c3c25264f81484902f9ee40e9fad3e7781e1af",
+      "svgSha256": "a0f9d62a8a863fff9a1e8654610a82698b435d3882574a90c3345daa99905c87",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
@@ -318,7 +318,7 @@
     },
     {
       "id": "fuzz-cycle-5",
-      "svgSha256": "3747147fddca02deee57dd1c73b972b1192e6c4fa9dfd8ee0a267e16f1eac36b",
+      "svgSha256": "7b8b6b32bac0cba0e53aa0c6ef0cb479f11423581282bdd06e24a2384d02dcec",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
@@ -326,7 +326,7 @@
     },
     {
       "id": "fuzz-cycle-6",
-      "svgSha256": "bd9da4cc3ff80f2ccd5752b486d16b57c25af5a9bafab7dd32d31be429102a44",
+      "svgSha256": "1075477313bf78852848fefc20559aa4934421447b0f1dccb2f6e06acdd273c7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
@@ -342,15 +342,15 @@
     },
     {
       "id": "fuzz-parallel-0",
-      "svgSha256": "a3cfadf0a16016c3796ce9031d964619c81c6e5c102416f7eec61e6204c6018a",
+      "svgSha256": "add917df91ec304c9ebb92cccf74c6cbf6ea243371a536bc67067d8f983966ad",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
-      "notes": "Validate request 8 has five arrivals. On the top face, ack sits in the middle arrow and the longer connection from gateway 4 turns down beside it."
+      "notes": "Validate request 8 has five arrivals. The two-line read through on the left, the inline ack and the longer path from gateway 4 each have a separate landing on top."
     },
     {
       "id": "fuzz-parallel-1",
-      "svgSha256": "f41d7d6d69666bebc5f020f0219488a022a606edad59061703d03105c96b1f4c",
+      "svgSha256": "d13ff81223133dcc30b123276d68019c9fc893915050e83bcf3f8ebdcb65505e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
@@ -366,7 +366,7 @@
     },
     {
       "id": "fuzz-parallel-3",
-      "svgSha256": "d5d211da3c696bf77b6218309715085d6e57496eec2a4af8393064997ee39847",
+      "svgSha256": "7b5bb3ebe831812a250d609817a6ac82179547c4eaaeb62c948c4f47e8a1970d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
@@ -374,7 +374,7 @@
     },
     {
       "id": "fuzz-parallel-4",
-      "svgSha256": "d4d79ec5fcdc44627afdd073e33c1b6fd4c8b95d4bb05535c19e0916172dbf35",
+      "svgSha256": "2589117cf3fbec72bb0938edd33ff593b45b7e8eee1d3a94f57645e10e84c393",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
@@ -382,7 +382,7 @@
     },
     {
       "id": "fuzz-parallel-5",
-      "svgSha256": "4a16af26510eb4201852635601cef48f366509458c684f3065fbd2a6c5cf0404",
+      "svgSha256": "ad3b70e45fc78d6c3b28a3d976ee48a97ebf627ca853b3d2bfe339306e3f7fcd",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
@@ -390,15 +390,15 @@
     },
     {
       "id": "fuzz-parallel-6",
-      "svgSha256": "697830dd843f11d7971540a346e8cf6b1e611e6695e55236b3a3a64919497873",
+      "svgSha256": "d6737bbba11256bd6f222d0c6399a9857cf698875b32e6f2ab3d7066c83617f4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
-      "notes": "The longer of the two access lines takes a free vertical channel to the right of Worker 4. Both captions sit directly on or beside the right line."
+      "notes": "Both read through captions wrap the same way. The two longer checks below Worker 4 use a stem on the left and a gap on the right."
     },
     {
       "id": "fuzz-parallel-7",
-      "svgSha256": "d8444b8961d5148f3098ac5012c2e3b6ac32aef0f7cc0e7c696a829b46cbfc4e",
+      "svgSha256": "8c53bc76eac09944936b8dfa93ecddf9b4e654f86faa1f591c83f6abbaf0df7d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
@@ -470,7 +470,7 @@
     },
     {
       "id": "fuzz-tree-0",
-      "svgSha256": "aa9bd79cbac4d6167adeea12bd97ed97cc95ee9dfb90758811f1fb2a2c5b709a",
+      "svgSha256": "f63cab43f68f8ff760e43689d8ae2b1c75665493a46d798e6f05a98d27d2e1d4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
@@ -478,7 +478,7 @@
     },
     {
       "id": "fuzz-tree-1",
-      "svgSha256": "7b37764b2e924295fef1e7888f5c91e00df627b619038d3eefc39fa377794fbd",
+      "svgSha256": "a52835cac389ce277e0e39bd7ade8fddaf3a74d5c5a69632d1f6230945b0c4b8",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
@@ -486,7 +486,7 @@
     },
     {
       "id": "fuzz-tree-2",
-      "svgSha256": "630e9e177d9ff50c2b85a0ea9d0b695c4e35ff1307947d419ceece17fd7b3a46",
+      "svgSha256": "b3fd451925e8006ea30261211849f6ac43dc1669fce71dde055eed82ec33b7f9",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
@@ -494,7 +494,7 @@
     },
     {
       "id": "fuzz-tree-3",
-      "svgSha256": "2cb70d6a74786f8bdcbe12a70e0b68d21eb654911b84b44055768d274786ffd3",
+      "svgSha256": "59f4d40dcad3156fc0e9c62ae4600cf0a3eb2b27aeff5a899226fffb6d8140f1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
@@ -510,7 +510,7 @@
     },
     {
       "id": "fuzz-tree-5",
-      "svgSha256": "046ee90894cf728d0bc371818d048b7e2bef23e6228ff5f415d85729bceb6f72",
+      "svgSha256": "3841cd0aa6e299a98a069e89ea128ee1f00790317f0c21fa3b8479091456a4cd",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
@@ -518,7 +518,7 @@
     },
     {
       "id": "fuzz-tree-6",
-      "svgSha256": "27cb0b8359d30e38f14c6717e7844b59946d3dafed50e9f4555612464f46fc82",
+      "svgSha256": "71573be260050604aff32fe7d110f432b7cdb397d45b70919c1030874e3b1b7a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
@@ -534,11 +534,11 @@
     },
     {
       "id": "01-dispatch-collect",
-      "svgSha256": "7803d97ec2a47d202116a67a1ff26e6810f6d42bf030013375a3f30feea340b4",
+      "svgSha256": "5cf2a9360fc51f5346953a1fbd0f8b8a11eb290b0de1daa212697450e395a910",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
-      "notes": "Dispatch and result form two clear columns around the five workers. The straight path through Worker 3 anchors the symmetry."
+      "notes": "Dispatch and result form two columns around the five workers. The slightly larger captions still leave room between the labels and the outside turns."
     },
     {
       "id": "02-planar-mesh",
@@ -550,7 +550,7 @@
     },
     {
       "id": "03-dense-mesh",
-      "svgSha256": "183c0fefa41aa30476d93270318a65871a4ef0c5592c4febe4a6aac35cc706cc",
+      "svgSha256": "6ec78eaa4139a00f41fd8bbac6bed378eb1b51e04c6bba0bd0ee368902a61924",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
@@ -566,7 +566,7 @@
     },
     {
       "id": "05-balanced-tree",
-      "svgSha256": "14ecbdb85e8c929ceb09cc3fa80cef74e646c63027d7ba2b50e04ff01a277077",
+      "svgSha256": "4a4def6410dcab266cd814b69033fabe827f1d01bc8baf4bfc6fed82bcf92daf",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
@@ -574,7 +574,7 @@
     },
     {
       "id": "06-unbalanced-tree",
-      "svgSha256": "825865f5469856fdc64ba27d7123c6cf1fb16980ae0218fa59924e9f2e1a01ca",
+      "svgSha256": "55193f65c5d57a9c2d131483be3aec448a890add445fd954d94c7c6077ccf656",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
@@ -614,15 +614,15 @@
     },
     {
       "id": "11-mixed-typography",
-      "svgSha256": "913a13ae756f481003763703d8ce6475f55d45055721c43f15794b398dcd6681",
+      "svgSha256": "f49263ed542aeb796f279b08383e474eaeb425b6623f2cb69bc2023d4df652d5",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
-      "notes": "Three writing systems fit legibly. The two longer decision captions face outward and keep clear of the German and Japanese database title."
+      "notes": "The German and Japanese lines sit within the cylinder. Both long captions below the decision face outward and their marks stay clear of the four lines of text."
     },
     {
       "id": "12-independent-systems",
-      "svgSha256": "b988572291d93835bfa0e3031bb966745bed69f6e50206027c05e9e3e048de23",
+      "svgSha256": "43b66a34b701f9c1545439876ad925f402863b1d134a32170770b62e2a26257c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
@@ -630,7 +630,7 @@
     },
     {
       "id": "c0ffee01-dag",
-      "svgSha256": "052425f17efbeb6ac7a206c0714df5d60756ddd13a4b04fcd6494cb682ad5202",
+      "svgSha256": "aa4efea6b66fe2587ea2446139d5c1cf1d2e4ab37756a50c11a42a6b50888f3e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
@@ -638,7 +638,7 @@
     },
     {
       "id": "c0ffee01-cycle",
-      "svgSha256": "01456c5f179f9b845c7ea00a52f8fa5d70f6b7e0975910d20d47ba74c06b3a8f",
+      "svgSha256": "ea767d6d726986ce2a04b020913211f4165ceb4f26ed948a5bc1671727870cb1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
@@ -646,15 +646,15 @@
     },
     {
       "id": "c0ffee01-parallel",
-      "svgSha256": "5194cc499355d3121c50fdeb38c433c0eeb4785e20825ca415a6a0073cc92af9",
+      "svgSha256": "06a7aab0f2f37f6f9de44d5ca39ad47d9a14263acca0866473ce997eabd9e219",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
-      "notes": "Two arrows enter Event journal 10 from underneath. Only the right one carries retry and its short mark faces away from the other path."
+      "notes": "Two arrows enter Event journal 10 from underneath. Retry faces away from the other path. Read through sits in the elbow from gateway 2 and below the straight line from 東京 API 7."
     },
     {
       "id": "c0ffee01-tree",
-      "svgSha256": "9075d5ed1f6f98a989198ffe8a8846d3f47f399a2f4205bd4c652c286b1f6aea",
+      "svgSha256": "4fffcb0f36fb78e487c1e17c36b39b81715310cc9853e52076c23cae13acaa11",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
@@ -678,7 +678,7 @@
     },
     {
       "id": "c0ffee01-branch-join",
-      "svgSha256": "5e41e48a30675cb2b934264dfdfaefcd6b94b1b52ce87c4e65855c9f5c7c2e0e",
+      "svgSha256": "3a483130ef64c490a4e102bcafeee596e712530ad6e841fb01c2d134b2a6d711",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
@@ -694,7 +694,7 @@
     },
     {
       "id": "a11ce002-dag",
-      "svgSha256": "966b511492cb53940cb79b62f7fa72d267c7ba52114dd2df0728c50ee04b7ec0",
+      "svgSha256": "4c0135c59bf9014ff9e8d071ce3f2857ab949d4e7f20111fc741820b4488772b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
@@ -702,7 +702,7 @@
     },
     {
       "id": "a11ce002-cycle",
-      "svgSha256": "2243b7b5c5416584df84f967113fb221a997f0653e9b05576337c74b7bae14b3",
+      "svgSha256": "63366949513148585f88d2f88f7c4de49b11d909b6d131314b52bc08616369c3",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
@@ -710,7 +710,7 @@
     },
     {
       "id": "a11ce002-parallel",
-      "svgSha256": "7b5b3f11bfa7cc3e9efe64984722a063cdaae429e62b2510ac6c3029d785595b",
+      "svgSha256": "3914baff4193c27248eed3eb297a51663564530527b438d2867a066396176950",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
@@ -718,7 +718,7 @@
     },
     {
       "id": "a11ce002-tree",
-      "svgSha256": "d42f642c8cdf1c48b4a167a8a982c66d76893ce2d3c3f7804b81483e0ec7b853",
+      "svgSha256": "8cf868b0aa6139eff6ab626e5e5f0c0ffb72a0f43e8caddb3c38531cc37c3554",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
@@ -734,7 +734,7 @@
     },
     {
       "id": "a11ce002-sparse-mesh",
-      "svgSha256": "6e1e12c282ce73790a63d7c893f512367b6184f2cc86ee49be2239284055d4d1",
+      "svgSha256": "bf2a5606ee16bfa6dd28041a7e46ee275220e81175469b4ce3196c7b908cbd18",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
@@ -742,7 +742,7 @@
     },
     {
       "id": "a11ce002-branch-join",
-      "svgSha256": "b81619721f1936800e2738e1f562cea57a12d7c90f3622dc25f9390512e98120",
+      "svgSha256": "b2ccbbea5675307356c182ca0e4d555d800d05997afb7a04acd4689b81deef75",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
@@ -758,7 +758,7 @@
     },
     {
       "id": "5eed1203-dag",
-      "svgSha256": "a8061c3fe2bdd14adfebe8d821de28883ad68884b2b7c0bca226d5a080bf7756",
+      "svgSha256": "aaab91ffb9cf4d4680b3e47c57f5f03a3f6151bcac107493089933a7d98d0de7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
@@ -766,7 +766,7 @@
     },
     {
       "id": "5eed1203-cycle",
-      "svgSha256": "b4a61e4fdb4d993f7af0ce6abcdcc134803788f7d84fa17deb71f799b785257d",
+      "svgSha256": "53b23099a87264f027db55d1aa2b1613f69dbe82419cf0eafdc809ed852ce535",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
@@ -774,7 +774,7 @@
     },
     {
       "id": "5eed1203-parallel",
-      "svgSha256": "57a17f72048e73207bb41898bc5054f1ffba16f97504694038e98d8e7e31f780",
+      "svgSha256": "bbdf6360d75841deb988f00a7bb2467c7b965706c82b019552dde7143f88e2a6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
@@ -782,7 +782,7 @@
     },
     {
       "id": "5eed1203-tree",
-      "svgSha256": "1271eadf2db80b56f72da419e252951efef5c4f4143981eb7d9b51bb6bf7a85d",
+      "svgSha256": "02fa4e15d978dc86458eab624343f2b0fea1cdb092d106fa300aca75ad13b206",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
@@ -798,7 +798,7 @@
     },
     {
       "id": "5eed1203-sparse-mesh",
-      "svgSha256": "f05983a1e0fa7f9d84189b68308aa907bc076e539f3e809eb58e32b47a659903",
+      "svgSha256": "9985ec56500d75bf17a26e1b467a4aa383a2f7c85f294ee706d0abe3404175b7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-17.png",
@@ -806,7 +806,7 @@
     },
     {
       "id": "5eed1203-branch-join",
-      "svgSha256": "69692d3c7ae255ac4ada23f1848c680ad2a9de98d7b85e881149e47edeb1730b",
+      "svgSha256": "833774e4718e4df6d07f2d86283c73a62b233b3a68c06b63aa2b88f4b3e1f368",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-17.png",
@@ -822,7 +822,7 @@
     },
     {
       "id": "d1a60001-dag",
-      "svgSha256": "463aed89e4996b139a80a935a64f4aedb4db4ab35cf1ea4153aafb9f02138458",
+      "svgSha256": "238e8558b917ced2fc316ed3078f7841d25bfdf7bf9d89962f99287eced8aa1e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
@@ -830,7 +830,7 @@
     },
     {
       "id": "d1a60001-cycle",
-      "svgSha256": "91a48f6193a21dfdcebe9374e7961c4294bed6c9af2f3845e8cb3c346191f015",
+      "svgSha256": "2b3c043ddc5fd137727dc3cbcd200b70495cf4f267e668be591df68434a9074a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
@@ -838,7 +838,7 @@
     },
     {
       "id": "d1a60001-parallel",
-      "svgSha256": "015ef15ac2c896997201c564cca1b9cfe74d68819a393744bbd357590efc24f1",
+      "svgSha256": "cb77d1cb25e5218f8f99ac24aefb6582793ba256aa76e99a48f30a2af8e8f27b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
@@ -846,7 +846,7 @@
     },
     {
       "id": "d1a60001-tree",
-      "svgSha256": "edc377631541b1c5dcc550b3d9ed80fba99e41103ce83187350a33968c7d43be",
+      "svgSha256": "8999309ee47d6b01c2f3ce6a371a3ff470968d8830e767a77388e63787a728ef",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
@@ -862,7 +862,7 @@
     },
     {
       "id": "d1a60001-sparse-mesh",
-      "svgSha256": "7cd2434e5e58563f63e2e82e8da045ab095da538fb9dea27e2d928ca60ed4a10",
+      "svgSha256": "344d9a7232ac47c0648caf09e66890dd9841bf3e8f473a30584fe7d6dbe2ae47",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
@@ -870,7 +870,7 @@
     },
     {
       "id": "d1a60001-branch-join",
-      "svgSha256": "ea01124c05e47738a8bbc83855015ec736208cd203d1bfd9847e30d3eaac1aaf",
+      "svgSha256": "1a89f82d5809550ec08b99b883ea5d03b08394d07006837e9bdf44fcd7775aa7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
@@ -886,7 +886,7 @@
     },
     {
       "id": "c0ffee77-dag",
-      "svgSha256": "4fd9e31d8b80e18fcfedcb2828d9e6f9193486d24db58792c1db05e751f43f47",
+      "svgSha256": "94fda7de850a9541a968b6329bdc2ab2a3f45d08094132939606467d5ec99eb4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
@@ -894,7 +894,7 @@
     },
     {
       "id": "c0ffee77-cycle",
-      "svgSha256": "88121a0ee272f0417d10d4ee760ca2a9fbe83901d3d0e0b5e256d313031ef592",
+      "svgSha256": "f7e23133bca0fa66dab8666ac781a4819ede9029ab4c9f5c28b5f0b85d4ff489",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
@@ -902,7 +902,7 @@
     },
     {
       "id": "c0ffee77-parallel",
-      "svgSha256": "1e36a6c60c6022153cc1b530f3e641235c3b3f7cb0f9a50d65c64a7c0ce4c79a",
+      "svgSha256": "1320036e7c3e79dfd65508b86a5aaafe378bf7ea3e5516ad9537ff0b74795381",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
@@ -910,7 +910,7 @@
     },
     {
       "id": "c0ffee77-tree",
-      "svgSha256": "dd79b434a878777b1cce0928e99ff2d358eb217039c3b43524787a0b9f46d9a1",
+      "svgSha256": "ebe0886be0910f34c9f307dd0de5be4f43ef3f223878e2280148bfda828fda37",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
@@ -926,7 +926,7 @@
     },
     {
       "id": "c0ffee77-sparse-mesh",
-      "svgSha256": "bd653c5f326370b05e338b21e9e7a49a01cfd90ef149df2e8bc263c4b4dfdc75",
+      "svgSha256": "5d17f108f1ce1e9def66e8bd584fd93a22edb8ab39ffebe2d1104f357db7838f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
@@ -934,11 +934,11 @@
     },
     {
       "id": "c0ffee77-branch-join",
-      "svgSha256": "2c391437bcec721a50d5b96d0171a42944ee2063acbad39e9c5844e5ea71ba6b",
+      "svgSha256": "ba232c36b677a0bddb3b4f25819cfbb7523fe906135665f3f57457836e20f1c1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
-      "notes": "Merge 3 has two horizontal approaches with room for the access text beside the exit. The middle return row preserves the order of Skip and Process."
+      "notes": "Read through wraps the same way on both sides of Skip 3. The exit from Merge 3 has its own access label to the right, clear of the incoming send."
     },
     {
       "id": "c0ffee77-scoped",
@@ -950,7 +950,7 @@
     },
     {
       "id": "5eedf00d-dag",
-      "svgSha256": "b45469a07cd7ff682ca0d9b51d2876b921302781f95677359651d23eb0b72518",
+      "svgSha256": "3a8c01fd6a2064b2d84dce68c9ddb43e2fb897958cccb513d84b0d7fce596d71",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
@@ -958,7 +958,7 @@
     },
     {
       "id": "5eedf00d-cycle",
-      "svgSha256": "e65a1c68d8fbdb3c863ab8a08b1518c45ed0e9f3b7b84a228293186e7633b1b5",
+      "svgSha256": "151f37ac125d184253f507fb90977851ea0c0c372d95ab8f0f9c181f22bb9597",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
@@ -966,7 +966,7 @@
     },
     {
       "id": "5eedf00d-parallel",
-      "svgSha256": "705b967936de74bcd76f808c20c4041e58fcba2b27398d3d6fbae7aa0146793e",
+      "svgSha256": "cbea1e92b3eafe5898dd896db42b0ab33f94c59f8d2757c167413c40c3e5987c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
@@ -974,7 +974,7 @@
     },
     {
       "id": "5eedf00d-tree",
-      "svgSha256": "3dd67728972ba6231776d7678cd664a00e14b9383681f6c170b173e35345172c",
+      "svgSha256": "b7ee97017b4d3e81d02890c2ae465a1423af8ff891a112b0566a13ef4be60c9c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
@@ -990,7 +990,7 @@
     },
     {
       "id": "5eedf00d-sparse-mesh",
-      "svgSha256": "25f3d60f36be7b16c80e6df9ac3136fdc186adb62ea2069b55b5625461c5df0b",
+      "svgSha256": "4c189d1767380ff4e3c114c657dedbc51df9a7b4093ad1e062da2e126026f3e5",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
@@ -998,7 +998,7 @@
     },
     {
       "id": "5eedf00d-branch-join",
-      "svgSha256": "c10ad6c5af1e37d875dfce7ef7880f3f878c848cca1f2a113804f6c0037ddbc2",
+      "svgSha256": "8518f70e64276c45d918886d9c01e7c98e2c9fa88954bf59fdbb29ae4c0c5cac",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
@@ -1014,7 +1014,7 @@
     },
     {
       "id": "10293847-dag",
-      "svgSha256": "7553cd15acb3a8ef69cf3c454168ea13c735ea9a1c02e9506437d56db81ba1ed",
+      "svgSha256": "d40451173cfab4317d8775e3e93bfcd11ad99bf685d422bebd125af0e91a8582",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
@@ -1022,7 +1022,7 @@
     },
     {
       "id": "10293847-cycle",
-      "svgSha256": "82bc7fcd239dd197c4e8a6536d8b9def2da2138ae5a01f2fa7a7be83951d6e69",
+      "svgSha256": "a9448a9f6542705e3aed768ad295ed1e22e1940a3584321d5bb0efe0a2d3531d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
@@ -1030,7 +1030,7 @@
     },
     {
       "id": "10293847-parallel",
-      "svgSha256": "0fe4d154dfc7dc7ecfcc60be7b1a889453b7e1a062e4ce94fea1c01bfcd02fa0",
+      "svgSha256": "5df22c1506ba5aa2520a8911b14ea8e925bde8c57cc4c77f6cee35ec82c543c6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
@@ -1038,7 +1038,7 @@
     },
     {
       "id": "10293847-tree",
-      "svgSha256": "9d39229825ef9a0e8ad6f7e1f8e5854b5225fe5150a0f32815196dd56031969e",
+      "svgSha256": "0c1713f9560a247be0be1ba6d4280b4abad712c9310b7fdf7d717a61a18828b0",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
@@ -1046,7 +1046,7 @@
     },
     {
       "id": "10293847-two-stage",
-      "svgSha256": "13073a718a7e5130ebd230f8b47a24b9b6685333b4cbeaffd46648e61b9e6889",
+      "svgSha256": "6fe3ebb9eb63435cb67cb408b3d5eec620279f109d269ce74a469716ec28b29e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
@@ -1054,7 +1054,7 @@
     },
     {
       "id": "10293847-sparse-mesh",
-      "svgSha256": "6589a0286900af914d5cb3fa9303e2e72dcd5968b6c4d34e3b54dc4ba43d4cb2",
+      "svgSha256": "68d8e74495fbb7ce845cc090d41f7e0e597437479b3c1e9ab2241bb8655dba05",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
@@ -1062,7 +1062,7 @@
     },
     {
       "id": "10293847-branch-join",
-      "svgSha256": "e0ad3063c3448d2cce77c91c8222c2f8ebba47c29644fb1cb0e370bcee30c817",
+      "svgSha256": "cffc9db6e53c63dc15ef94a0e5bab055529e3fac959808ac76577a6e0f593e35",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
@@ -1078,7 +1078,7 @@
     },
     {
       "id": "7f4a7c15-dag",
-      "svgSha256": "7cf4ff0b65a584b635bbfd7542c76bd867b326d194acc8e83ca8358fcdacd61c",
+      "svgSha256": "f7a8871f84196d65e07cb31128eba1852c03c178637a34228cebd14a88d94a0d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
@@ -1086,7 +1086,7 @@
     },
     {
       "id": "7f4a7c15-cycle",
-      "svgSha256": "884d77a332e97966448c9333dd40592210ce6642d4042371b63820202844b88c",
+      "svgSha256": "132cb3008f9e2bab83c50890bc6afea1dd2fb33f066e7d40152dcaf757b1bb0a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
@@ -1094,7 +1094,7 @@
     },
     {
       "id": "7f4a7c15-parallel",
-      "svgSha256": "5c17a60b9a0e57f0ebc487ddd07f368350297ddced91ed3819425fee5901f49c",
+      "svgSha256": "41e4b7c559135bc8798bf226fbd6589ce6f7bba93c37fe76bc5710c91bc0271f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
@@ -1102,7 +1102,7 @@
     },
     {
       "id": "7f4a7c15-tree",
-      "svgSha256": "a659275d73d31ab0544e76197a2a0be94d35c7c5da625a2a5602498f58694f07",
+      "svgSha256": "86de700c71056428db433d9abf1660ff2c2ad6f953151369bd76f15030df1cb1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
@@ -1126,7 +1126,7 @@
     },
     {
       "id": "7f4a7c15-branch-join",
-      "svgSha256": "42c8db9e6e536d4de3f714d161920f8f61b6f450a849d3385b7de9d224a125de",
+      "svgSha256": "0e5be24521a78a86dc31110bb6bb036f3be5ea0dfe948f602370304ee767b642",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
@@ -1142,15 +1142,15 @@
     },
     {
       "id": "91e10da5-dag",
-      "svgSha256": "f73a8d0c22501f33f8626fb7f77df7db38910773b86428e94133c7e47d63825a",
+      "svgSha256": "27714556d40ff473dbc23eb540d25d5347741cc2709e80998d77689589a13b01",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
-      "notes": "The outside check into API 10 is a long detour. The horizontal labels above service 1 and below Worker 3 track the two perimeter paths."
+      "notes": "The three “read through” captions around Worker 9 now use the same break. The outside check into API 10 remains a long detour but both perimeter paths are easy to distinguish."
     },
     {
       "id": "91e10da5-cycle",
-      "svgSha256": "e4e55020711571fc2a2cccfcb782df5aa28c78efda5d8187f579f1b1be313983",
+      "svgSha256": "f7e3ea8c7d1a0bc5e437ec2d252dcd20f82ec7e6e0a5cb0c00da649ded73cffb",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
@@ -1158,7 +1158,7 @@
     },
     {
       "id": "91e10da5-parallel",
-      "svgSha256": "89ff2781c8a797b020e08168e6ba7bd245129dc70ad26231ebe61083d8af5ada",
+      "svgSha256": "a3385ca613d038af153120cb7c3d5851b2158a71f3ed567341e73620e5858eb0",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
@@ -1166,7 +1166,7 @@
     },
     {
       "id": "91e10da5-tree",
-      "svgSha256": "7d25478ab1f5a2cf93736cf4abafe5cbb3e7a79a2168d317577d5a0f58acb1b1",
+      "svgSha256": "0a43bebdb005b37c214caadc205c09459a5d9104e2c57db975c6ea61b605ef27",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
@@ -1182,7 +1182,7 @@
     },
     {
       "id": "91e10da5-sparse-mesh",
-      "svgSha256": "54ee2f84d764ae7f6cc6ac547b2ba14a4673f886883b27b7bfd6d275f24f66c2",
+      "svgSha256": "54f928a4f2549c5b5990e376572edea3b022d6a3115107b3628969f890313263",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
@@ -1190,11 +1190,11 @@
     },
     {
       "id": "91e10da5-branch-join",
-      "svgSha256": "ba878b58d9c0ba3fa178ea293d2feb50db6a79db645e09655954d94271a63afa",
+      "svgSha256": "0a8a4abede56fb0d5a24d6fb3d5ae9f7cb073a89643d045711b65f6bdb73b8d2",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
-      "notes": "Merge 2 has retry on two arrivals and its exit. The horizontal pair lines up and the last retry connects to the drop on the left."
+      "notes": "The two retries coming into Merge 2 sit above separate levels. The third has a short mark to the left of the drop. The repeated two-line labels leave the bends easy to follow."
     },
     {
       "id": "91e10da5-scoped",
@@ -1206,7 +1206,7 @@
     },
     {
       "id": "abc12345-dag",
-      "svgSha256": "ab39e2698c1de6367737c92992c56d0dedc63b83ba8f373b03720ab752defcc6",
+      "svgSha256": "998894d42a50e2d8dc9677fb236d652cdedf58562da3126ed7f4ddd5f1a4a4d8",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
@@ -1214,7 +1214,7 @@
     },
     {
       "id": "abc12345-cycle",
-      "svgSha256": "68cbee504b129285c0609b84e1fb52a57a246ce39c10cfa3af58518b10272d32",
+      "svgSha256": "b5e5240def0aebb70653cd926e36408ac4e0dd8dd654695a1182e0718aa2f116",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
@@ -1222,7 +1222,7 @@
     },
     {
       "id": "abc12345-parallel",
-      "svgSha256": "c81a52bd888b015e9c692a6e9681cc92d5676c65e14105c9854cc9db2f656ffb",
+      "svgSha256": "aa46c6051c09a978ae5489b23a6bfd7c31ef8dc844412d774cb09ac187b05df4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
@@ -1230,7 +1230,7 @@
     },
     {
       "id": "abc12345-tree",
-      "svgSha256": "9c67ea813ce54f886433f1498ba702f837ac9e14404d5d5e263d1ca04056fb0a",
+      "svgSha256": "483fbdddcba5fff98b1a7d29c074a37e3a8784f4cf58e4e3634dff801426a9e7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
@@ -1238,7 +1238,7 @@
     },
     {
       "id": "abc12345-two-stage",
-      "svgSha256": "b4b99dc5d3ce753d114a8e096c63c3ac8630b58d4f0f3c19258d4dca8a463113",
+      "svgSha256": "87cd1bfbae8b9a2fc9c21609bd86be02af692677950efa43dab3d5af13c6077a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
@@ -1254,7 +1254,7 @@
     },
     {
       "id": "abc12345-branch-join",
-      "svgSha256": "85a70759e3f99cddc3e3244964e85ea971c909d7442b41ec04f2043ab9b70658",
+      "svgSha256": "1eb01c7e8c01b97fb56814c823297a7d04d6f6269a0d16eb2c66ffa90538b652",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
@@ -1270,7 +1270,7 @@
     },
     {
       "id": "13579bdf-dag",
-      "svgSha256": "b4afea766fbe81008df01eea953140673d94c0018e9163e46ed41a2e8991c62e",
+      "svgSha256": "48d417c17652105ce5cdc27630d47bb780d2794ebcf9d48348a879f5aa7b0084",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
@@ -1278,7 +1278,7 @@
     },
     {
       "id": "13579bdf-cycle",
-      "svgSha256": "c0250c0a051f5753648629025001d3b064d2415bfb58c9d87cec00b0052a960a",
+      "svgSha256": "5d1ff8514defe4f75f4028c7c5ba152e054168331aa2f14da5b6c7b9d807ef77",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
@@ -1286,15 +1286,15 @@
     },
     {
       "id": "13579bdf-parallel",
-      "svgSha256": "d2ee870abcc962dcaa31727bc7ef4621548395e2cb459b652e820a6aaadbb9bd",
+      "svgSha256": "e1ce302280043e6d3371fd7b986d090753166dfd12c78fa6b75ae817735cbd92",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
-      "notes": "Event journal 10 has closely spaced arrivals on both sides. The two ack captions from API 9 use a stem and a gap respectively, keeping their owners clear."
+      "notes": "The two checks from API 9 use a stem for the upper ack and a gap for the lower one. On the other side, the two read through captions stay clear of the nearby turn."
     },
     {
       "id": "13579bdf-tree",
-      "svgSha256": "ec9fd4bba27ecfa50c0807905e3b6d1be3fbf633dcce422147f1c190e6f2ebdd",
+      "svgSha256": "5793e02276254f94b5b217c4940b8561d30ecce941a735e2554f77dce12b1443",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
@@ -1310,7 +1310,7 @@
     },
     {
       "id": "13579bdf-sparse-mesh",
-      "svgSha256": "df2f776eb3f25757feed582b1f9a9b7623cca6f30e4c3730ec99abb17df3cbbb",
+      "svgSha256": "379f1ee781636595540ee52bef7cda8d01ddce2d9aeb7aedc1703a46b6adef73",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
@@ -1318,7 +1318,7 @@
     },
     {
       "id": "13579bdf-branch-join",
-      "svgSha256": "815e82e717244fafda2b9412b8c5a5deda914c378ef3e639b7d51c006b1340a9",
+      "svgSha256": "b5c0a0385816151141cff3a6e4290b554f976c7693b77353f8b827d53679f501",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
@@ -1342,7 +1342,7 @@
     },
     {
       "id": "2468ace1-cycle",
-      "svgSha256": "55356080311700d886ebb5e1967743110d371345a3b8536d8c975ee6481a06b4",
+      "svgSha256": "07a6d59469993c9a3e9aaddfff8c642dd5ba81f30f7f1d5ace57c4181e625e9f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
@@ -1350,15 +1350,15 @@
     },
     {
       "id": "2468ace1-parallel",
-      "svgSha256": "521682e1edf4355599e54bef92ed03ca86c2a42cdfc48567670440a333c95bd9",
+      "svgSha256": "c92c231100d81536ec419c017454ac787c766cb61973bce1bfb5262d8245b28a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
-      "notes": "Seven paths arrive at Event journal 8. The read through mark below it is close to the arrowhead, but at full size it stays separate from the tip and nearby access caption."
+      "notes": "Event journal 8 receives seven arrows. Two enter from the left and one from above. On the right I can follow both pairs from API 2 and API 5. Each ack sits in its own gap."
     },
     {
       "id": "2468ace1-tree",
-      "svgSha256": "e44d5d6baff2014e93e2f9b57d6ccf0124a937dc8997fb35843a790eb729df04",
+      "svgSha256": "c179f9faaa143eeae13b358b74f9c37c8160db2656375988d65cc3bf55d4711a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
@@ -1374,7 +1374,7 @@
     },
     {
       "id": "2468ace1-sparse-mesh",
-      "svgSha256": "8d7d9ff262d4d9666517173f3c3341d4ed9f7dc2050e25090fa9d8d853293d3a",
+      "svgSha256": "cca03e6f85e65d47e870ff1d5592bd33167e9ce4cad31b80a239d85b4cf8e76c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
@@ -1382,7 +1382,7 @@
     },
     {
       "id": "2468ace1-branch-join",
-      "svgSha256": "6c89dcbcd3b929feaa1bed118db75b59f203d0b5ee802e38857514185a417e54",
+      "svgSha256": "286c26ab87a76bd804c48cd8ac8f18385ff67a6eebe3fbf3d3cf3188ba8e8233",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
@@ -1398,7 +1398,7 @@
     },
     {
       "id": "8badf00d-dag",
-      "svgSha256": "12e32266534ce111198658c8cfcacc40bc135e6de9c3feefc030435856e439c9",
+      "svgSha256": "2d666dc8110cab0e2aee5a097af4489f7fd8f6d2090ccc551030f7ce11c60637",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
@@ -1406,7 +1406,7 @@
     },
     {
       "id": "8badf00d-cycle",
-      "svgSha256": "aecad92668076663d3dce7e2ff8ccf4197830e8b1a798887fb6ecf8083771011",
+      "svgSha256": "3dff813eae7a474e8ef23ac9be61fe032f939bb6716db9957636be843040c924",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
@@ -1414,7 +1414,7 @@
     },
     {
       "id": "8badf00d-parallel",
-      "svgSha256": "7d5912450619c6e499abe760381e93c7ba4573301f344d49cee6c56e309b9c0b",
+      "svgSha256": "ef42aef44c11d07450e8a9b7e03543099f647c6b963dd4e05598c68fc15e4415",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
@@ -1422,7 +1422,7 @@
     },
     {
       "id": "8badf00d-tree",
-      "svgSha256": "760c0b1a998e5781b23105be5cee4159acce9a6de155f5fea78bd47753171dc1",
+      "svgSha256": "df0149e7d755c044d2c1ba16c37b425f0672abbda89364926b7ce738ac75109f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
@@ -1430,7 +1430,7 @@
     },
     {
       "id": "8badf00d-two-stage",
-      "svgSha256": "75a3994b0fb7191567866dd8a48517574758ee3a3bf6648bb47092b8403ed490",
+      "svgSha256": "b334646989b961fccae023c5d26f72de3caa6dfdb1d3029ec90968163f6abef1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
@@ -1438,7 +1438,7 @@
     },
     {
       "id": "8badf00d-sparse-mesh",
-      "svgSha256": "7515abb0a358337d6df8764123e1058a5066eace935a7c6c2c9acb201aaf2b19",
+      "svgSha256": "8d3e77fd8c36fbac25e74482df127e8a287569b2b2f679997aa1c1e7fd7f8d0b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
@@ -1446,7 +1446,7 @@
     },
     {
       "id": "8badf00d-branch-join",
-      "svgSha256": "513c98405b8e3f08dfeca449ed46ebce1efd517b82cfbd4b7dee057652ab9e85",
+      "svgSha256": "b358d740e7116b3853d9c41717b58ffee77a06b83f896ca3fd8a5aacf84133ff",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
@@ -1462,7 +1462,7 @@
     },
     {
       "id": "6c8e9cf5-dag",
-      "svgSha256": "109616f2f65807d068081ce473497fcffa67d4b793a92d960df91f2d48ae34e3",
+      "svgSha256": "7ff5d214ebb1935f154574285aabbbf001905fed4ea271d44c3556d923056d35",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
@@ -1470,7 +1470,7 @@
     },
     {
       "id": "6c8e9cf5-cycle",
-      "svgSha256": "86133cbf791a4e70d87cd61f92a39ef242ea4b4ac1c6c04f7e0da41401dad650",
+      "svgSha256": "83cf24aeeec39918b45eb7caacf76e559dd09bb1873ae41b3ddbd6c307eee8d0",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
@@ -1478,7 +1478,7 @@
     },
     {
       "id": "6c8e9cf5-parallel",
-      "svgSha256": "686794a841df2b08fcf95bef87ccef162e51725f9d52f484a5225705ae164526",
+      "svgSha256": "821d009442062fbbfc09beb8650deb1079c13ba7566100820d9739baed5c7a3a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
@@ -1486,7 +1486,7 @@
     },
     {
       "id": "6c8e9cf5-tree",
-      "svgSha256": "f4ae1df0c7109e4c90eaf22cc8ae313e0d24608110ab6c0e508a1b1c031c3324",
+      "svgSha256": "55a79c28fe3f322c456f2c5227fe09c21f0a584c496c3a5502c429f6c2860f73",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
@@ -1502,7 +1502,7 @@
     },
     {
       "id": "6c8e9cf5-sparse-mesh",
-      "svgSha256": "096a7141c384772f20aa8ea5fad4fd67397f6c60159c5bd85e57f283b4fd92a2",
+      "svgSha256": "f74b43b6cbb8ffee1dfda049635c5238cc9cab516ee311426169a82f11491a01",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
@@ -1510,7 +1510,7 @@
     },
     {
       "id": "6c8e9cf5-branch-join",
-      "svgSha256": "aba7ba3fb7881a882a01d9d9f05c42e6244edae10f3d07c7ba6f839ada966045",
+      "svgSha256": "236e576c082aeece9477d125f7e9f77c4763af9bd9be67f55f8465bdec851076",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
@@ -1534,7 +1534,7 @@
     },
     {
       "id": "a341316c-cycle",
-      "svgSha256": "8d386259704f569516a11997d1dde5e9755a45ac9f3bf6871b86bf9c16aa5185",
+      "svgSha256": "2e31208bb74e2e3583dfb4e7c8b3b0cebddc70697980a6c15c95bf8a5a03db8f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
@@ -1542,15 +1542,15 @@
     },
     {
       "id": "a341316c-parallel",
-      "svgSha256": "2cac8eac6f3f8a3840da860844a58b6507948288abe311c756b7ea116ad432e0",
+      "svgSha256": "6fd2d2ef04bf182b727c9c653b144f751285b55a925940aa3946e7e3e7a4f7d6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
-      "notes": "Four arrows enter the left side of Event journal 11. The two identical access captions use different marks, sideways to the line from Worker 8 and downward to the line from Worker 9."
+      "notes": "The arrows from Workers 8 and 9 turn into Event journal 11 just above the pair from API 10. A sideways mark and a downward mark distinguish the two access checks."
     },
     {
       "id": "a341316c-tree",
-      "svgSha256": "b70df2627d31eac5d38ce3f191d620f0dda6eb4f817b316876c2c9527dfe6e67",
+      "svgSha256": "b77da906ca726edf6f2751d7ff0c90319221ca8dd5ad754b5a1a72af0a54bede",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
@@ -1574,7 +1574,7 @@
     },
     {
       "id": "a341316c-branch-join",
-      "svgSha256": "ad679dce8692c0e80949f1ea2a677f8cd4b3d964c57e645c9298c65fc90da639",
+      "svgSha256": "766b0632b37724836461dffcd205e8d7052a60fa2b322368e3210041d0f06a54",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
@@ -1590,7 +1590,7 @@
     },
     {
       "id": "deadbeef-dag",
-      "svgSha256": "a7c75eb5b1f80978b4de10eedf2d8bdc8362d1e75910c60bb7d7acff4d630496",
+      "svgSha256": "b2a7aa9d9280a6c7a6b1a239ea60457c3745cda2b714d3c88e8f783f5f0f51c8",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
@@ -1598,7 +1598,7 @@
     },
     {
       "id": "deadbeef-cycle",
-      "svgSha256": "540ed596628e7c1fd0edfa90373e12d966bde38c3c1bef63ed464a7b3257f66e",
+      "svgSha256": "77f2e82933dd7de7fea5945563697a87d11c1ce630b7b4f264e75c54ebf84ec3",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
@@ -1606,7 +1606,7 @@
     },
     {
       "id": "deadbeef-parallel",
-      "svgSha256": "cdb1517b0011f302f6b2c34738904b2371803d1f3926ec4b69f04a128d914164",
+      "svgSha256": "ac1e8638ef03cb5b6cdfbdb84f0c11b605ee4cb95a8bf876eaef226eddba21f3",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
@@ -1614,7 +1614,7 @@
     },
     {
       "id": "deadbeef-tree",
-      "svgSha256": "474b94a80f7a561feb181362185103624784d4cc8409adfcc169e3c961ca025c",
+      "svgSha256": "61ba7ddb69019cff08931af5240d495a84baff4364e52d110bfea78c5e48ff1a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
@@ -1630,7 +1630,7 @@
     },
     {
       "id": "deadbeef-sparse-mesh",
-      "svgSha256": "69f997f904efb0a4e8ea306f7bab29f38b33089307272c5bbcf81643ecdcda99",
+      "svgSha256": "352c1da8f01d51a546c771acdb7ee1d09df862b194837ecbc6e24bc65114a187",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
@@ -1638,7 +1638,7 @@
     },
     {
       "id": "deadbeef-branch-join",
-      "svgSha256": "38fac64bb82fdb9b5c86ce71c6cb1c30eee0353d62ffd92ee6230a0640e074bd",
+      "svgSha256": "4b289e0dd6181661d3a51cb67306a127ef8e5c17ff5e294a6298253b7efa61fe",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
@@ -1654,7 +1654,7 @@
     },
     {
       "id": "41c64e6d-dag",
-      "svgSha256": "235bbbc2e1177d5abb12725f3665795d975eeb9c540e535836611f04f5c3ef8a",
+      "svgSha256": "648630759330e828d0cd8d172072dcc9a425b28511a4db8c07dda7eb5640c7f7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
@@ -1662,7 +1662,7 @@
     },
     {
       "id": "41c64e6d-cycle",
-      "svgSha256": "8498e81c1b79534b9b8e1064cbca2b82dcbed65972984643912d655d3e323bb7",
+      "svgSha256": "180c762d06e0929051e3cccfc927e525562b57a2bccd628d225ec1fb4f9074b5",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
@@ -1670,7 +1670,7 @@
     },
     {
       "id": "41c64e6d-parallel",
-      "svgSha256": "fc0f92d46e0d2ecd527d147b7a498dc9e0355cd32a154a64a17eb32def7fc764",
+      "svgSha256": "a1eab9f66682085aaa8ca67846c0f0298bae368cd5167a54f37c9703dd2fc4c2",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
@@ -1678,7 +1678,7 @@
     },
     {
       "id": "41c64e6d-tree",
-      "svgSha256": "5c6b15315ad0a76646b2a2cd7bc4d04a7665857d4fee4f7743c9a76250fe9d32",
+      "svgSha256": "6d6fadfc312406337a18b458003854fbb48b8bcece8dad54d6cb0da7f04034fc",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
@@ -1686,7 +1686,7 @@
     },
     {
       "id": "41c64e6d-two-stage",
-      "svgSha256": "aacd7c5b1a143df514453abcfb7d127e34448455aa3963de6b102be045d1d50f",
+      "svgSha256": "bbc10c87bbcb0392d4e7b565f0193d3b12af50bdd567f768983d5e28cea94303",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
@@ -1694,7 +1694,7 @@
     },
     {
       "id": "41c64e6d-sparse-mesh",
-      "svgSha256": "060178cb78ec6808b2b0a82b9bd6a5318790802c673701b94fdae0ed647c7dff",
+      "svgSha256": "8f5602e7734eb60bd573e185ac38c0c54c4010351fb39d33739ac801294cf78a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
@@ -1702,7 +1702,7 @@
     },
     {
       "id": "41c64e6d-branch-join",
-      "svgSha256": "f988b5c04e688e260fff338c704583ee23037d836e1edfd231d636b177722388",
+      "svgSha256": "c0773acd491d93fdd5033f38be718500c240d0df175f9a4c2617f7f6569db13b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
@@ -1718,7 +1718,7 @@
     },
     {
       "id": "9e3779b9-dag",
-      "svgSha256": "b94fb3a455d8ef02ebb573266c0f3c668927044d62f3bd38de3e05a63ac63b12",
+      "svgSha256": "4cb9033d33475ee6ead02aeb4319e4aa5fc9ce807a37cf1f0edf8470d359a129",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
@@ -1726,7 +1726,7 @@
     },
     {
       "id": "9e3779b9-cycle",
-      "svgSha256": "3a6866679153325830df633fa332a608c68f3c78cf59c41def0ce2a19bb5fcf1",
+      "svgSha256": "1ab8a8abefb224c86e01ca613fedbd2119132659811d9d7427e4adc3b0618075",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
@@ -1734,7 +1734,7 @@
     },
     {
       "id": "9e3779b9-parallel",
-      "svgSha256": "5ceca35ef2e367af3b6aaaa64ff66b68c6934c93121c8ce1a036d4248a52f46e",
+      "svgSha256": "0672ecfc7b2e1a617ae5e0e1ec2b9303676fe963a643419d0329f66c87241463",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
@@ -1742,7 +1742,7 @@
     },
     {
       "id": "9e3779b9-tree",
-      "svgSha256": "6c1a2938541afdedc51852d633879e31c2b5a2dc753e575cb066a99bc1a0d89f",
+      "svgSha256": "d7d8b4d50878006820969ab63735159e619dc004b96e3227379e05561d6f5d5a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
@@ -1758,7 +1758,7 @@
     },
     {
       "id": "9e3779b9-sparse-mesh",
-      "svgSha256": "7fe7d817793106952ad96d61ce67324f62be0e7a5a4e005b5cf230b8cc6d20f5",
+      "svgSha256": "97c8963c34ef1cc7290646b356a113dc4ad06aef714371f36d5a27f6aa24187f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
@@ -1766,11 +1766,11 @@
     },
     {
       "id": "9e3779b9-branch-join",
-      "svgSha256": "55eca271ae2d0cbc05a0d0a7a3c2d7ac6f885c8abe06dc507c6be92ba9b5b867",
+      "svgSha256": "cae3d40900bb74882c62a378df931cb5e0e5822e65117ccaf16aab81ee64d890",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
-      "notes": "The pair of access labels beside Merge 1 sit on different sides of the elbow. The final two sends into Merge 3 have space between them."
+      "notes": "One access label sits above the last turn into Merge 1. The other has a short horizontal mark on the way out. The final sends arrive on two different sides of Merge 3."
     },
     {
       "id": "9e3779b9-scoped",
@@ -1789,7 +1789,7 @@
         "0xc0ffee77",
         "0x5eedf00d"
       ],
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "distinctExampleImages": 124
     },
     {
@@ -1799,7 +1799,7 @@
         "0x7f4a7c15",
         "0x91e10da5"
       ],
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "distinctExampleImages": 124
     },
     {
@@ -1809,7 +1809,7 @@
         "0x13579bdf",
         "0x2468ace1"
       ],
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "distinctExampleImages": 124
     },
     {
@@ -1819,7 +1819,7 @@
         "0x6c8e9cf5",
         "0xa341316c"
       ],
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "distinctExampleImages": 124
     },
     {
@@ -1829,43 +1829,43 @@
         "0x41c64e6d",
         "0x9e3779b9"
       ],
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "distinctExampleImages": 124
     }
   ],
-  "completedAt": "2027-01-01T01:31:30.456Z",
+  "completedAt": "2027-01-01T09:22:16.297Z",
   "distinctImages": 220,
   "consecutiveVisualPasses": 5,
   "confirmationPasses": [
     {
       "pass": 1,
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "images": 220,
-      "elapsedMs": 43372
+      "elapsedMs": 53889
     },
     {
       "pass": 2,
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "images": 220,
-      "elapsedMs": 36914
+      "elapsedMs": 52838
     },
     {
       "pass": 3,
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "images": 220,
-      "elapsedMs": 34429
+      "elapsedMs": 51760
     },
     {
       "pass": 4,
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "images": 220,
-      "elapsedMs": 36435
+      "elapsedMs": 51473
     },
     {
       "pass": 5,
-      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
+      "engineFingerprint": "3a7ed7f53229b1b774918c17512c37d0757e79840d000fa6bbec0ee725c5f734",
       "images": 220,
-      "elapsedMs": 33483
+      "elapsedMs": 54419
     }
   ]
 }

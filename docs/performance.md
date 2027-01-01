@@ -1,6 +1,6 @@
 # Performance measurements
 
-I ran the benchmarks on January 1, 2027 on a shared x86-64 Linux host with an AMD EPYC 9V74, Rust 1.101.0, Node 24.22.1 and Chromium 156.0.8078.79. The build uses locked dependencies, wasm-bindgen 0.2.130 and the Wasm profile with optimization level `z`, LTO, one codegen unit and aborting panics. Timings describe these fixtures on this machine at revision `b29760e`. The size measurements include the subsequent routing and layout changes.
+I ran the benchmarks on January 1, 2027 on a shared x86-64 Linux host with an AMD EPYC 9V74, Rust 1.101.0, Node 24.22.1 and Chromium 156.0.8078.79. The build uses locked dependencies, wasm-bindgen 0.2.130 and the Wasm profile with optimization level `z`, LTO, one codegen unit and aborting panics. The measurements describe these fixtures on this machine at revision `851dd2f`.
 
 ## Native compiler
 
@@ -8,12 +8,12 @@ Each run of `cargo bench --locked --bench pipeline` measures one initial compile
 
 | Case | Nodes | Initial compile (ms) | Incremental median (ms) | CST reparse median (ms) |
 | --- | ---: | ---: | ---: | ---: |
-| chain | 10 | 5.099 | 0.052 | 0.002 |
-| chain | 30 | 3.015 | 0.172 | 0.003 |
-| chain | 100 | 8.283 | 0.682 | 0.028 |
-| chain | 500 | 60.258 | 4.452 | 0.040 |
-| container-local | 550 | 32.197 | 5.508 | n/a |
-| document-local | 550 | 35.580 | 1.577 | n/a |
+| chain | 10 | 2.153 | 0.058 | 0.002 |
+| chain | 30 | 3.036 | 0.264 | 0.003 |
+| chain | 100 | 10.128 | 0.906 | 0.018 |
+| chain | 500 | 74.033 | 7.619 | 0.073 |
+| container-local | 550 | 44.192 | 7.438 | n/a |
+| document-local | 550 | 46.712 | 2.511 | n/a |
 
 The 550-node fixture contains a compound container with nine leaf nodes and an unrelated 540-node chain. Changing `Short` to `A longer service` expands a child while keeping the reserved container bounds feasible. `container-local` passes the full new text to `compile_with`. The `document-local` case applies a versioned source patch to `Document`, reusing both the lowered topology and independent layout query. The benchmark asserts that no more than ten nodes are solved and unrelated world coordinates remain unchanged. Undo occurs outside the timed document patch.
 
@@ -23,7 +23,7 @@ The [CSV file](benchmarks.csv) contains the same medians at millisecond precisio
 
 Build both bundles, serve the repository on port 8765, install the locked browser tooling with `npm ci`, then run `node scripts/browser-benchmark.cjs`. The browser calls `WasmDocument.replace_source` on the same 550-node fixture. Each run starts a fresh browser and allows 30 warmup edits for Wasm tiering. The median for a run uses the next nine edits. Undo occurs outside the timer. Wasm download, module instantiation and SVG serialization are excluded.
 
-The median initial compile across the five runs was **210.6 ms**. The median of the five warm edit results was **3.5 ms**, with individual run medians from 3.4 to 13.4 ms. The [browser report](browser-benchmark.json) includes all 45 timed edits.
+The median initial compile across the five runs was **296.3 ms**. The median of the five warm edit results was **3.2 ms**, with individual run medians from 2.7 to 3.8 ms. The [browser report](browser-benchmark.json) includes all 45 timed edits.
 
 The [synthetic ring benchmark](nmts-synthetic.json) measures larger, nested inputs. Run `npm run bench:nmts` to time the CLI and check the emitted node and edge counts for 24 to 2,560 entities. These runs include process startup and SVG output.
 
@@ -33,13 +33,15 @@ The [synthetic ring benchmark](nmts-synthetic.json) measures larger, nested inpu
 
 | Bundle | Raw bytes | Brotli bytes | Brotli KiB |
 | --- | ---: | ---: | ---: |
-| core | 1,474,136 | 448,515 | 438.0 |
-| runtime | 1,830,017 | 526,588 | 514.2 |
+| core | 1,432,989 | 449,762 | 439.2 |
+| runtime | 1,759,540 | 527,466 | 515.1 |
+
+I measured the bundles again at `52d9391`. The core has 238 bytes of headroom. Browser builds use [sorted vectors](../src/collections.rs) for ordered maps and sets to keep the additional layout choices within budget. Native builds retain the standard library trees. The [comparison in Chromium](audit.md#fitting-branches-and-labels-to-the-page) checks that the change preserves the drawing and the score.
 
 The runtime extension is loaded on demand for simulation and advanced tools. Native raster/PDF export and Tree-sitter dependencies are optional and absent from the browser core. See the [raw measurements](wasm-size.json).
 
 ## Reading the targets
 
-On this 550-node fixture the native document patch took 1.577 ms at the median. The warm browser edit median met the 4 ms local-update target in three of five runs. A cold browser compile and a fresh native layout of the full fixture both exceed the 16 ms frame budget. The time to reparse one identifier in each chain was below 1 ms.
+On this 550-node fixture the native document patch took 2.511 ms at the median. The warm browser edit median met the 4 ms local-update target in all five runs. A cold browser compile and a fresh native layout of the full fixture both exceed the 16 ms frame budget. The time to reparse one identifier in each chain was below 1 ms.
 
 Local reuse requires unchanged container bounds and independence from crossing-boundary edges/constraints. Container expansion, ownership changes, mixed-scope relations and other structural changes can trigger a global solve. The plain leaf-label lowering fast path rejects lexical/structural changes and checks against full-lowering regressions. Cyclic placement and label optimization retain feasible incumbents at explicit search budgets. General quadratic projection uses dense active linear systems, so these timings do not imply asymptotically optimal VPSC or exact global layout optimality after bounded search.

@@ -61,17 +61,19 @@ The separate five-round review includes a counterexample. In `E-13579bdf-dag`, t
 
 ### What if the search is switched off?
 
-I ran both settings on the same compiler with the same weights. These inputs combine the 1,000-case review set, 192 stress cases, 144 fresh examples and two further batches of 144 workflows. The comparison includes 1,418 distinct sources. Repeated sources retain their original place in the count. The table shows how enabling search changes energy. Changes of 0.01 or less count as ties.
+I ran both settings on the same compiler at `851dd2f` with the same weights. These inputs combine the 1,000-case review set, 192 stress cases, 144 fresh examples and two further batches of 144 workflows. The comparison includes 1,418 distinct sources. Repeated sources retain their original place in the count. The table shows how enabling search changes energy. Changes of 0.01 or less count as ties.
 
 | Set | Less | Ties | More |
 | --- | ---: | ---: | ---: |
-| Main | 897 | 11 | 92 |
-| Stress | 186 | 2 | 4 |
-| Fresh | 131 | 0 | 13 |
+| Main | 981 | 8 | 11 |
+| Stress | 188 | 2 | 2 |
+| Fresh | 143 | 0 | 1 |
 | Flows | 286 | 2 | 0 |
-| **1,624** | **1,500** | **15** | **109** |
+| **1,624** | **1,598** | **12** | **14** |
 
-The higher scores mostly came from arrangements with many inputs or outputs. In `63e84d1f-ingest`, four inputs reach Ledger on three sides when search is off. With search on, all the arrivals enter from the left and the four outputs from Worker leave to the right. The diagram is 120 px shorter but 107 px wider. The additional bends raise its energy from 1,746.1 to 2,984.5. I kept the consistent direction. The [paired review](#reproduce-the-review) includes that example and a filter for every higher score.
+In `63e84d1f-ingest` the inputs reach Ledger on three sides with search off. With search on, all four enter from the left and all four outputs from Worker leave to the right. Both arrangements have eight bends. The second one uses 813 px less line and scores 1,582.4 against 2,066.1.
+
+I inspected the 14 higher scores in the [paired review](#reproduce-the-review). Four align independent components, five finish parallel pipelines in complete rows, three group inputs and outputs on opposite sides and two put parents above their children. These choices can cost space. In `3c7d0c84-parallel`, bringing Worker into the second row makes the drawing 205 px wider and reduces the fitted caption size from 14.3 to 12.6 px. In `5b939bfe-tree`, two extra turns make it easier to see which parent owns each leaf. The [comparison between releases](#fitting-branches-and-labels-to-the-page) below keeps search enabled on both sides.
 
 The last 288 workflows exposed three issues during development.
 
@@ -109,6 +111,53 @@ In the first 97 drawings, the extra turns keep inputs and outputs easy to distin
 I ran the [full comparison](#reproduce-the-review) at `b2761c0` and `cb5a3b3` and matched each source by ID. All 1,624 SVGs with search off remained byte for byte identical. With search on, 45 changed, including the 17 here. I inspected the other 28 changes as well. All 45 used less energy and none added crossings. The 17 revised drawings also beat their scores with search off. The other 109 higher scores preserve the drawings I preferred.
 
 I also checked 444 new sources. I used 128 seeds for merges, trees and parallel pipelines, then used the first five seeds for 60 more workflows with linked branches. Of the 38 changed drawings, 37 saved more than 0.01 and one saved 0.006. No score increased. These are results on the sampled diagrams. The bounded search can miss better arrangements.
+
+## Fitting branches and labels to the page
+
+[![Before and after diagrams showing straighter rows through a busy node, a balanced fan and a shorter return path](adaptive-comparison.png)](adaptive-comparison.png)
+
+Select a comparison to see it at full size. In the first pair, follow the arrows from Gateway and Auth into Ledger. Each arrow used to turn twice to reach its port. A slightly taller Ledger takes both arrows horizontally. The same change at Worker removes another four. The [layout tests](../tests/adaptive_layout.rs) also exercise sloping sides, fixed connections and a pinned center.
+
+The next two pairs need different rules for direction. Intake only sends reports. Splitting eight destinations into two ordered columns raises the fitted caption size from 7.5 to 12.5 px. In the [workflow with a return](../tests/fixtures/inside-return.diagram), keeping the users on the left and the destinations on the right exposes the path through Team. The arrow back to Source now runs just above Team. A rigid set of columns left too little room in workflows with an [early exit](../tests/fixtures/early-exit.diagram).
+
+[![Close-ups showing the return to Gateway and two separate labels on parallel arrows into Review 2](attachment-comparison.png)](attachment-comparison.png)
+
+In the first close-up, “Update metadata” sat beside Checkout. A dotted leader traced it back to the arrow from Auth to Gateway. Giving the [reply](../tests/fixtures/opposed-return.diagram) the left lane makes its attachment clear. In the [second example](../tests/fixtures/parallel-captions.diagram), both arrows have the same text. Moving them slightly farther apart makes room for each caption in its own line.
+
+I rendered each source with the defaults at `e035e5e` and `851dd2f`. I scored **both** finished layouts with the same eight terms and weights, including direction. To validate the earlier layout at its original glyph widths I used the evaluator at `c9c918a`. The new version uses the same formula on the new boxes. A tie means a difference of at most 0.01.
+
+| Cases | Distinct sources | Bends | Crossings | Larger / smaller captions | Lower / tied / higher energy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2,000 fresh | 1,863 | 24,971 → 20,972 | 65 → 25 | 1,363 / 0 | 1,212 / 788 / 0 |
+| 1,624 archived | 1,418 | 14,168 → 12,265 | 75 → 75 | 774 / 0 | 589 / 1,035 / 0 |
+| Earlier 126, included in the archive | 126 | 1,667 → 955 | 0 → 0 | 86 / 0 | 95 / 31 / 0 |
+| 80 additional Cyrillic examples | 80 | 1,105 → 991 | 0 → 0 | 78 / 1 | 80 / 0 / 0 |
+| 128 two-way workflows | 128 | 92 → 92 | 0 → 0 | 16 / 0 | 26 / 102 / 0 |
+| All cases, counting each source once | 3,463 | 38,326 → 32,310 | 140 → 100 | 2,231 / 1 | 1,804 / 1,659 / 0 |
+
+Fitted size is the SVG caption font size times the scale needed to fit the viewBox within 720 × 450 px, capped at native scale. The caption columns count drawings with labels. Across distinct sources, the number of drawings with fitted captions below 9 px fell from 828 to 471. Of those 471, all but one gained larger type. The exception has ten arrows sharing one named port. Dense drawings can still need zoom. Both versions drew all 35,448 captions. The earlier layouts used 83 dotted leaders to connect distant captions to their lines. In the new layouts every caption sits on its line or beside it.
+
+I compared random samples in Chromium during development, revisited all 126 earlier cases, checked every increase in bends and examined the largest increases in line length. One fresh drawing, `99d47b57-forks-153`, gained two turns. Grouping the accounts and orders on opposite sides shortened the total line by 532 px and raised the fitted size from 9.0 to 9.8 px. Order 3 still takes a long route. The final 376 cases included new workflows, constrained diagrams and six new seeds for the [sample generator](../scripts/layout-sample-cases.cjs). In that group crossings fell from 14 to four and 278 drawings gained larger captions.
+
+In a [feedback workflow](../tests/fixtures/reflow-feedback.diagram), seven captions used to interrupt short arrows. Reflowing a few phrases made room for all seven users on one side and six destinations on the other. The return arrow now runs straight over Store. The fitted captions grow from 8.3 to 9.1 px.
+
+The extra Cyrillic cases exposed a cost of estimating every Cyrillic letter as a full-width character. With more accurate widths, 18 drawings still have type below 9 px, down from 48. In `8bfec976-forks-25`, putting the third client between the archive and server cuts 939 px of line but reduces the caption size from 10.6 to 9.9 px. In two other cases, eight extra turns in each drawing keep the middle rows apart.
+
+In a narrow column, “request / reply” used to interrupt a short two-way arrow. My first repair split the phrase before the slash. A better candidate uses the margin and keeps the phrase together beside the arrow. I inspected all 39 changed pairs in this batch. Across 757 captions the number of inline gaps fell from 69 to 22. In the wider `738bc581-duplex-126`, wrapping the repeated “accept / reject” instead gives the entire diagram 10.6 px type at page fit, up from 8.3 px.
+
+I replayed all 3,463 distinct inputs with both CLI builds. All 6,926 drawings matched the saved SVGs after removing trailing whitespace. I opened the editor in Chromium and compared its Wasm output with the native engine on all 3,463 sources and 114 more examples. All 3,577 SVGs matched byte for byte. Each of the eight costs and the total agreed to within 0.000001. I also checked the 28 hand-written examples. Eight changed, including larger text in [conditional stages](../examples/conditional-stages.diagram) and [dispatch and collect](../examples/dispatch-collect.diagram). All 28 kept their routes.
+
+I also compared PNG and PDF exports of ten examples. The [multilingual workflow](../tests/fixtures/multilingual-branches.diagram) exposed a font that the PDF writer could display but could not subset. In that case it now draws the letters as vector outlines. Text extraction still worked on the other nine PDFs. With each PDF rendered at 72 dpi, every dark mark in either version had a corresponding mark within two pixels in the other.
+
+The separate [visual review](layout-quality-review.json) covers 220 distinct drawings. I compared all 139 changed pairs and checked the crowded paths at larger scale. I retained the earlier assessments for the 81 identical SVGs. These are visual judgments at readable zoom. Neither the samples nor the energy function establish a universal preference.
+
+### Editing a branch and repeating an arrow
+
+The editor exposed a problem that fresh renders missed. Adding a sixth consumer left it stranded below the other five. At `52d9391` the editor recomputes the rows around the event log and puts three consumers on each side. I tried the [regression](../tests/adaptive_layout.rs) and 48 generated additions and deletions with seed `0x2091b26c`. In all 49 edits, the hub stayed in place and the relative centers agreed with a fresh render to within 0.02 px. Undo and redo reproduced both SVGs exactly.
+
+I compared all 49 pairs visually against `efc818d`. At page fit, 38 drawings gained larger captions, eight stayed the same and three lost between 0.2 and 0.6 px. Each of those three had lost a seventh input. In two, all six remaining inputs now feed one side. In the [third](../tests/fixtures/incoming-edit.diagram), two even groups of three replace an uneven split and the middle captions move off the elbows.
+
+I also compared 34 drawings with parallel arrows. Two narrower caption widths could spend most of the search budget on routes the solver would ultimately discard. Bounding the work on already clear captions preserved all 34 SVGs. The [dispatch example](../tests/fixtures/parallel-dispatch.diagram) went from 4,047 states to 1,033. A second example, `474c9806-parallel-21`, went from 3,680 to 774.
 
 ## Following connections between layers
 
@@ -178,7 +227,7 @@ npm run test:layout-quality
 npm run test:layout-review
 ```
 
-To compare search settings and examine the seven cost terms, run `npm run audit:energy`. This quick sample generates 54 pairs. Open `artifacts/layout-energy/index.html` in a current browser. The HTML file includes the drawings, sources and matching review notes and works offline. The adjacent `results.json` contains the measurements. Use the arrow keys to move between examples. Select a drawing to inspect at its original size. The full run and a custom sample use the following commands.
+To compare search settings and examine the eight cost terms, run `npm run audit:energy`. This quick sample generates 54 pairs. Open `artifacts/layout-energy/index.html` in a current browser. The HTML file includes the drawings, sources and matching review notes and works offline. The adjacent `results.json` contains the measurements. Use the arrow keys to move between examples. Select a drawing to inspect at its original size. The full run and a custom sample use the following commands.
 
 ```sh
 npm run audit:energy -- --review-set

@@ -32,6 +32,8 @@ smarter-diagrams examples/architecture.diagram --format pdf -o architecture.pdf
 
 `--view` projects the canonical graph before laying out the selected entities. Use `--variant` to select a named `@layout`. Use either `--view` or `--step` to measure a particular drawing.
 
+In `--format json`, each label’s `text` includes the visible line breaks and its `feature` identifies the connection. The optional `typography` object records the chosen wrapping and type size. When it is absent, the drawing uses natural line breaks, 15 px captions and 16 px titles. When `enlarged` is true, those sizes are 16 and 17 px. Soft breaks leave the authored source unchanged.
+
 The [layout energy](/language/layout#layout-energy) report has a `total` and a `components` object. Each component already includes its weight. To see the effect of searching for alternatives, run the same command with `--no-explore-candidates` and compare both reports. Inspect the SVGs alongside the numbers.
 
 ## Source edits from a process

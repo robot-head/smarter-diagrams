@@ -1,7 +1,7 @@
 case,nodes,initial_ms,incremental_median_ms,reparse_median_ms
-chain,10,5.099,0.052,0.002
-chain,30,3.015,0.172,0.003
-chain,100,8.283,0.682,0.028
-chain,500,60.258,4.452,0.040
-container-local,550,32.197,5.508,n/a
-document-local,550,35.580,1.577,n/a
+chain,10,2.153,0.058,0.002
+chain,30,3.036,0.264,0.003
+chain,100,10.128,0.906,0.018
+chain,500,74.033,7.619,0.073
+container-local,550,44.192,7.438,n/a
+document-local,550,46.712,2.511,n/a

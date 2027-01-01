@@ -40,6 +40,8 @@ bus -> c3: event
 bus -> c4: event
 ```
 
+Try this example in the [Playground](/playground). Add `c5: Consumer 6` and `bus -> c5: event` on separate lines. At the default page shape, five consumers fit in one column. With six, the engine puts three on each side of the event log. Each arrow still points away from the log.
+
 ### Five producers converge at one sink
 
 ```diagram guides
@@ -54,6 +56,23 @@ p1 -> warehouse: upload
 p2 -> warehouse: upload
 p3 -> warehouse: upload
 p4 -> warehouse: upload
+```
+
+### Four arrivals and four departures
+
+Follow the two middle rows into Ledger and out of Worker. The engine makes both boxes a little taller so those arrows run straight. Each “update metadata” caption fits on two lines without a line break in the source.
+
+```diagram guides
+Browser -> Ledger: update metadata
+Gateway -> Ledger: accept
+Auth -> Ledger: update metadata
+Checkout -> Ledger: write
+Ledger -> API: parse
+API -> Worker: index
+Worker -> Cache: update metadata
+Worker -> Events: events
+Worker -> Billing: apply
+Worker -> Search: accept
 ```
 
 ### Three protocols share the same endpoints
@@ -129,19 +148,26 @@ smarter-diagrams tests/fixtures/5d96c045-dag.diagram --format energy
 smarter-diagrams tests/fixtures/5d96c045-dag.diagram --format energy --no-explore-candidates
 ```
 
-The report includes a `total` and seven weighted `components`. Lower is better when comparing the same diagram with the same weights, target size and prior layout.
+The report includes a `total` and eight weighted `components`. Lower is better when comparing the same diagram with the same weights, target size and prior layout.
 
 | Component | What adds cost |
 | --- | --- |
 | `wire` | More connector length, measured in grid units |
 | `bends` | More changes of direction |
 | `detours` | Excess travel between nodes and very short interior segments |
+| `direction` | Arrivals or departures scattered across different sides of a branch |
 | `crossings` | Intersections, crowded crossings and misleading junctions |
 | `captions` | Ambiguous attachment, long leaders or interruptions of a short line |
 | `frame` | Extra space or a smaller text size when scaled to fit |
 | `movement` | Shifts, order reversals and changes in spacing after an edit |
 
 The search tries different arrangements and port assignments within its budget. A final pass on eligible drawings closes empty strips in steps, checking clearance, labels and energy at each step. A smaller step can preserve familiar positions after an edit. The result is a local improvement. It carries no guarantee that every possible arrangement was considered.
+
+For a group of connections, the engine can make a junction a little taller or wider so the middle arrows run straight. If a source or sink connects only to leaves, it can put one column on each side to use a wide page. On narrow pages a single column often reads better.
+
+On unconstrained diagrams, the engine also tries a larger type size when it can fit the lettering inside every box. If width limits legibility, it can split a long caption across two lines and route the drawing again. A short arrow can also get a two-line caption beside the shaft when a single line would cover most of it. The source and accessible description keep the full phrase. An explicit line break stays where you put it.
+
+Compare [three complete layouts](/evidence/adaptive-comparison.png) or [look closely at two pairs of arrows](/evidence/attachment-comparison.png). In the second close-up each arrow carries its own copy of “move to queue”.
 
 In Rust, use `diagram.energy(&options)?` with the options used to compile it. In [Wasm](/guide/wasm), call `JSON.parse(doc.energy_json())` on the document. A fresh layout has zero movement cost. Translating the whole drawing by the same amount is free too.
 

@@ -32,7 +32,7 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
-RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps
+RUSTDOCFLAGS='-D warnings --html-in-header docs/rustdoc-header.html' cargo doc --locked --all-features --no-deps
 npm run docs:check
 npm run docs:build
 npm run docs:preview
