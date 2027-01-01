@@ -714,6 +714,29 @@ fn adding_a_terminal_rebalances_the_fan_around_the_same_hub() {
 }
 
 #[test]
+fn removing_an_input_restores_the_middle_rows_without_moving_the_log() {
+    let six = include_str!("fixtures/incoming-edit.diagram");
+    let seven = compile(&format!("{six}c6: Gateway\nc6 -> bus: commit\n")).unwrap();
+    let o = LayoutOptions::default();
+    let edited = compile_with(six, &o, Some(&seven.layout)).unwrap();
+    let center = edited.layout.nodes["bus"].center();
+    assert_eq!(center, seven.layout.nodes["bus"].center());
+    assert_eq!(edited.layout.labels.len(), 6);
+    for (i, side) in [Side::W, Side::W, Side::W, Side::E, Side::E, Side::E]
+        .into_iter()
+        .enumerate()
+    {
+        let port = &edited.layout.ports[&format!("c{i}->bus:target")];
+        assert_eq!(port.side, side);
+    }
+    for edge in ["c1->bus", "c4->bus"] {
+        assert!(is_straight(&edited, edge));
+    }
+    assert_eq!(common::crossings(&edited), 0);
+    layout::validate(&edited.scene, &edited.layout, &o).unwrap();
+}
+
+#[test]
 fn the_layout_budget_and_authored_text_take_precedence() {
     for shape_budget in [0, 1, 2, 3, 4, 8] {
         let o = LayoutOptions {
