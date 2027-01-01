@@ -3976,32 +3976,55 @@ mod tests {
         let source = "hub: Browser; gw; auth; checkout; ledger [shape: cache]; api [shape: cache]; worker\n\
             gw -> hub; auth -> hub: retry; checkout -> hub: update metadata\n\
             ledger -> hub: write; api -> hub; hub -> worker: events";
-        let d = crate::compile(source).unwrap();
-        let l = &d.layout;
-        let middle = l
-            .labels
-            .iter()
-            .find(|p| p.feature == "checkout->hub")
-            .unwrap();
-        assert!(
-            l.labels.iter().all(|p| !p.callout && !interrupted(l, p)),
-            "{:?}",
-            l.labels
-        );
-        assert!(middle.bounds.y > l.nodes["checkout"].bottom());
-        assert!(middle.bounds.y < l.nodes["hub"].top());
-        // An otherwise empty position beyond the neighboring shaft gives
-        // the wrong association, with or without an explicit leader.
-        let mut misplaced = middle.clone();
-        let elbow = crate::routing::coalesced(&l.routes["auth->hub"].points);
-        let anchor = Point::new(middle.anchor.x, (elbow[2].y + l.nodes["hub"].top()) * 0.5);
-        misplaced.anchor = anchor;
-        misplaced.bounds.x = elbow[2].x - misplaced.bounds.w * 0.5 - 4.;
-        misplaced.bounds.y = anchor.y;
-        misplaced.knockout = false;
-        for leader in [false, true] {
-            misplaced.callout = leader;
-            assert!(interrupted(l, &misplaced));
+        let wide = LayoutOptions {
+            target_aspect_ratio: 2.,
+            ..Default::default()
+        };
+        // A wider page puts the inputs in a row instead of a column.
+        // Exercise the same join and the same bad attachment on both axes.
+        for (options, horizontal) in [(LayoutOptions::default(), true), (wide, false)] {
+            let d = crate::compile_with(source, &options, None).unwrap();
+            let l = &d.layout;
+            let middle = l
+                .labels
+                .iter()
+                .find(|p| p.feature == "checkout->hub")
+                .unwrap();
+            assert_eq!(middle.horizontal, horizontal);
+            assert!(
+                l.labels.iter().all(|p| !p.callout && !interrupted(l, p)),
+                "{:?}",
+                l.labels
+            );
+            let (checkout, hub) = (l.nodes["checkout"], l.nodes["hub"]);
+            let r = middle.bounds;
+            if horizontal {
+                assert!(r.left() > checkout.right() && r.right() < hub.left());
+            } else {
+                assert!(r.top() > checkout.bottom() && r.bottom() < hub.top());
+            }
+
+            // Move the label just past the neighboring shaft nearest the hub.
+            // Its mark or leader would have to cross that shaft.
+            let mut misplaced = middle.clone();
+            let neighbor = crate::routing::coalesced(&l.routes["auth->hub"].points);
+            let [.., a, b] = neighbor.as_slice() else {
+                panic!("missing auth route");
+            };
+            if horizontal {
+                misplaced.anchor.x = (a.x + b.x) * 0.5;
+                misplaced.bounds.x = misplaced.anchor.x;
+                misplaced.bounds.y = b.y - r.h * 0.5 - 4.;
+            } else {
+                misplaced.anchor.y = (a.y + b.y) * 0.5;
+                misplaced.bounds.x = b.x - r.w * 0.5 - 4.;
+                misplaced.bounds.y = misplaced.anchor.y;
+            }
+            misplaced.knockout = false;
+            for leader in [false, true] {
+                misplaced.callout = leader;
+                assert!(interrupted(l, &misplaced));
+            }
         }
     }
 
