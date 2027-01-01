@@ -90,6 +90,28 @@ module.exports=async function visualRegressions(browser,page,base){
   assert.deepEqual(await highlighted(), []);
   await page.locator('#canvas a:has([data-label="hub->one"])').focus();
   assert.deepEqual(await highlighted(), Array(3).fill('hub->one'));
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await highlighted(), []);
+  await page.locator('#source').focus();
+  assert.deepEqual(await highlighted(), []);
+
+  // A single canvas tab stop must also reach ordinary, unlinked labels.
+  const frame = page.locator('#canvas');
+  const ids = await frame.locator('[data-draggable-label="true"]').evaluateAll(
+    labels => labels.map(label => label.dataset.label));
+  assert.equal(ids.length, 3);
+  await frame.focus();
+  for (const id of ids) {
+    await page.keyboard.press('Shift+ArrowRight');
+    assert.deepEqual(await highlighted(), Array(3).fill(id));
+  }
+  await page.keyboard.press('Shift+ArrowRight');
+  assert.deepEqual(await highlighted(), Array(3).fill(ids[0]));
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await highlighted(), []);
+  await page.keyboard.press('Shift+ArrowLeft');
+  assert.deepEqual(await highlighted(), Array(3).fill(ids.at(-1)));
+  assert.match(await page.locator('.diagram-caption-reader').textContent(), /3 \/ 3 .*hub → .*event/);
   await page.locator('#source').focus();
   assert.deepEqual(await highlighted(), []);
 
@@ -222,9 +244,55 @@ module.exports=async function visualRegressions(browser,page,base){
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   }
   const viewportBox=await canvas.boundingBox(),svgBox=await canvas.locator('svg').boundingBox();
+  const trace = () => canvas.locator('[data-highlighted]').evaluateAll(parts =>
+    [...new Set(parts.map(part => part.dataset.edge ?? part.dataset.calloutFor ?? part.dataset.label))]);
+  const firstCaption = canvas.locator('[data-label="client->gateway"] text');
+  await firstCaption.tap();
+  assert.deepEqual(await trace(), ['client->gateway']);
+  const badges = await canvas.evaluate(el => {
+    const style = selector => getComputedStyle(el.querySelector(selector));
+    return {
+      active: style('[data-label="client->gateway"] rect').fill,
+      other: style('[data-label="gateway->worker"] rect').fill,
+      text: style('[data-label="gateway->worker"] text').fill,
+      line: style('.edge[data-highlighted]').stroke,
+    };
+  });
+  assert.equal(badges.active, badges.line);
+  assert.notEqual(badges.active, badges.other);
+  assert.notEqual(badges.other, badges.text);
+  await firstCaption.tap();
+  assert.deepEqual(await trace(), []);
+  await firstCaption.tap();
   await swipe(viewportBox.x+viewportBox.width-35,svgBox.y+8,-160,0);
   await mobile.waitForFunction(()=>document.querySelector('#canvas').scrollLeft>80);
+  assert.deepEqual(await trace(), ['client->gateway'], 'panning keeps the selected connection');
+  const secondCaption = canvas.locator('[data-label="gateway->worker"] text');
+  await secondCaption.tap();
+  assert.deepEqual(await trace(), ['gateway->worker']);
+  const box = await secondCaption.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await cdp.send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[{x, y}]});
+  await cdp.send('Input.dispatchTouchEvent', {type:'touchCancel', touchPoints:[]});
+  assert.deepEqual(await trace(), ['gateway->worker'], 'canceling a touch must not toggle the trace');
+  await cdp.send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[{x, y}, {x, y:y+40}]});
+  await cdp.send('Input.dispatchTouchEvent', {type:'touchMove', touchPoints:[{x, y}, {x, y:y+58}]});
+  await cdp.send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
+  assert.deepEqual(await trace(), ['gateway->worker'], 'pinching must not toggle the trace');
+  await canvas.tap({position:{x:26, y:25}});
+  assert.deepEqual(await trace(), []);
+  await mobile.getByRole('button',{name:'Actual size (100%)',exact:true}).click();
   assert.equal(await mobile.locator('#source').inputValue(),source,'touch panning must not edit source');
+  await canvas.evaluate(el=>el.scrollLeft=0);
+  await canvas.focus();
+  await mobile.keyboard.press('Shift+ArrowLeft');
+  assert.deepEqual(await trace(), ['worker->db']);
+  assert(await canvas.evaluate(el => {
+    const label = el.querySelector('[data-label="worker->db"]').getBoundingClientRect();
+    const view = el.getBoundingClientRect();
+    return el.scrollLeft > 0 && label.left >= view.left && label.right <= view.right;
+  }), 'keyboard navigation should reveal an offscreen label');
+  await mobile.keyboard.press('Escape');
   await canvas.evaluate(el=>el.scrollLeft=0);
   await mobile.getByRole('button',{name:'Move nodes',exact:true}).click();
   const client=await mobile.locator('[data-node="client"]').boundingBox();await swipe(client.x+client.width/2,client.y+client.height/2,0,80);

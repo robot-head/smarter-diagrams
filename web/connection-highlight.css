@@ -1,10 +1,26 @@
+.diagram-caption-reader {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Preserve the width and position of the words while following a route.
    The renderer sets custom edge paints inline, including simulation cuts. */
 .diagram-viewport [data-highlighted] {
   --sd-highlight: var(--sd-flow, #356bd9);
 }
-/* A selected flow may already have the accent color. Leave text at
-   full contrast and de-emphasize the unselected strokes only. */
+/* A numbered flow already uses the accent color on every badge. Give
+   other badges a neutral background while keeping full text contrast.
+   Keep their anchor dots and stems visible in the original line color. */
+.diagram-viewport svg:has([data-highlighted]) [data-draggable-label]:not([data-highlighted]) > rect {
+  --sd-flow: var(--sd-container, #f0f4f9);
+}
+.diagram-viewport svg:has([data-highlighted]) [data-draggable-label]:not([data-highlighted]) > text {
+  --sd-flow-text: var(--sd-fg, #192838);
+}
 .diagram-viewport svg:has([data-highlighted]) :is([data-edge], [data-callout-for]):not([data-highlighted]) {
   opacity: .5;
 }
