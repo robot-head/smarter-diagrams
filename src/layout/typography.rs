@@ -485,13 +485,37 @@ fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
 }
 
 fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
-    let mut best = fit_captions(scene, o)?;
+    let mut retry = None;
+    let mut best = fit_captions(scene, o, &mut retry)?;
     fans::align_fold(scene, o, &mut best);
     parallel::uncover(scene, o, &mut best, o.shape_budget);
+    // A different wrap can hide more of a shorter shaft. Retry that
+    // wrap only after the ordinary search, using the remaining budget.
+    // Spending even one state earlier can change the final routing pass.
+    if let Some(mut trial) = retry
+        && best.shape_search_states < o.shape_budget
+    {
+        let size = |l: &Layout| l.reading_size() * o.page_scale(crate::render::bounds(scene, l));
+        trial.shape_search_states = best.shape_search_states;
+        parallel::uncover(scene, o, &mut trial, o.shape_budget);
+        best.shape_search_states = trial.shape_search_states;
+        if size(&trial) > size(&best)
+            && gaps(&trial) <= gaps(&best)
+            && prefer(scene, o, &best, &trial, false, false)
+            && validate(scene, &trial, o).is_ok()
+        {
+            trial.cache_config = best.cache_config;
+            return Ok(*trial);
+        }
+    }
     Ok(best)
 }
 
-fn fit_captions(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
+fn fit_captions(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    retry: &mut Option<Box<Layout>>,
+) -> Result<Layout, Error> {
     let mut best = layout_pass(scene, o, None, 1., Packing::Normal, Sizing::Automatic)?;
     let (mut size, wide) = fit(scene, o, &mut best);
     // On a small page even 0.4 px can be a large fraction of a letter.
@@ -524,6 +548,7 @@ fn fit_captions(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> 
     // preserve the cooling schedule for the last full attempt.
     let n = scene.nodes.len();
     let swaps = n * n.saturating_sub(1) / 2;
+    let mut retry_size = target;
     let mut last = None;
     for (wrap, focused) in [
         (CaptionWrap::Long, false),
@@ -617,37 +642,19 @@ fn fit_captions(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> 
                 trial.typography = style.clone();
                 trial
             };
-            let (mut new_size, _) = fit(scene, o, &mut trial);
+            let (new_size, _) = fit(scene, o, &mut trial);
             if new_size < size {
                 continue;
             }
             if !prefer(scene, o, &best, &trial, new_size < target, focused) {
-                // Shortening a shaft increases the fraction hidden by its
-                // label. Before discarding a substantially larger wrap,
-                // try placing the pair outside. Keep a sweep in reserve
-                // for the incumbent if this candidate still loses.
-                if local
-                    || new_size < target
-                    || o.shape_budget.saturating_sub(best.shape_search_states) < 2 * parallel::SWEEP
-                    || !parallel::has_gap(scene, &trial)
+                // Keep only the best projected size. A provisional win
+                // here could hide a clearer solution at the next width.
+                if !local && !focused && new_size >= retry_size && parallel::has_gap(scene, &trial)
                 {
-                    continue;
+                    retry_size = new_size;
+                    *retry = Some(Box::new(trial));
                 }
-                trial.shape_search_states = best.shape_search_states;
-                let limit = best.shape_search_states + parallel::SWEEP;
-                parallel::uncover(scene, o, &mut trial, limit);
-                best.shape_search_states = trial.shape_search_states;
-                new_size =
-                    trial.reading_size() * o.page_scale(crate::render::bounds(scene, &trial));
-                // A repaired pair must not hide new gaps elsewhere. A
-                // shorter route with extra gaps can otherwise block a
-                // tighter wrap that clears all the arrows.
-                if new_size < target
-                    || gaps(&trial) > gaps(&best)
-                    || !prefer(scene, o, &best, &trial, false, focused)
-                {
-                    continue;
-                }
+                continue;
             }
             if validate(scene, &trial, o).is_ok() {
                 trial.cache_config = std::mem::take(&mut best.cache_config);

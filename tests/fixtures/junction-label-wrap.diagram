@@ -1,0 +1,20 @@
+hub: "Dispatch" [shape: actor]
+dest0: "Store 1" [shape: actor]
+dest1: "Billing 2" [shape: rect]
+dest2: "Accounts 3" [shape: rect]
+dest3: "Confirm 4" [shape: rect]
+dest4: "Approve 5" [shape: decision]
+dest5: "Payment 6" [shape: queue]
+dest6: "Check 7" [shape: actor]
+dest7: "Check 8" [shape: rect]
+hub -> dest0: "approve request"
+hub -> dest1: "pay deposit"
+hub -> dest1: "create order"
+hub -> dest2: "pay deposit"
+hub -> dest3: "create order"
+hub -> dest4: "synchronize details"
+hub -> dest4: "move to queue"
+hub -> dest5: "verify account"
+hub -> dest6: "await approval"
+hub -> dest7: "verify account"
+hub -> dest7: "final check"

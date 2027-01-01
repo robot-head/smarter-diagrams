@@ -998,6 +998,46 @@ fn a_narrower_wrap_can_move_both_captions_outside_before_it_is_scored() {
 }
 
 #[test]
+fn retrying_a_pair_preserves_the_full_search_for_a_better_wrap() {
+    // An early repair can win at the first width. Even a losing
+    // repair can consume a state needed by the next routing pass.
+    // The ten-way junction fell from 11.43 to 8.44 px that way.
+    let options = LayoutOptions::default();
+    for (source, min_px, bends, gaps) in [
+        (
+            include_str!("fixtures/junction-label-wrap.diagram"),
+            12.5,
+            8.,
+            0,
+        ),
+        (
+            include_str!("fixtures/junction-route-budget.diagram"),
+            11.4,
+            16.,
+            1,
+        ),
+        (
+            include_str!("fixtures/junction-sloped-port.diagram"),
+            11.88,
+            4.,
+            0,
+        ),
+    ] {
+        let d = compile(source).unwrap();
+        let frame = render::bounds(&d.scene, &d.layout);
+        let fit = (720. / frame.w).min(450. / frame.h).min(1.);
+        let px = fit * d.layout.typography.caption_size();
+        assert!(px >= min_px, "fitted size {px} below {min_px}");
+        assert!(d.energy(&options).unwrap().bends <= bends * options.weights.bend);
+        assert!(d.layout.labels.iter().filter(|p| p.knockout).count() <= gaps);
+        assert!(d.layout.labels.iter().all(|p| !p.callout));
+        assert_eq!(common::crossings(&d), 0);
+        assert!(d.layout.shape_search_states <= options.shape_budget);
+        layout::validate(&d.scene, &d.layout, &options).unwrap();
+    }
+}
+
+#[test]
 fn clearing_two_pairs_can_reuse_height_from_another_row() {
     let d = compile(include_str!("fixtures/parallel-rows.diagram")).unwrap();
     let o = LayoutOptions::default();
