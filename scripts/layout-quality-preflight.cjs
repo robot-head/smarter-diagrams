@@ -2,7 +2,7 @@
 require('./layout-audit-metrics-test.cjs');
 const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
 const root=path.resolve(__dirname,'..'),out=path.join(root,'artifacts/layout-quality/preflight'),seen=new Set(),results=[];
-const {binary}=require('./layout-binaries.cjs')();
+const {binary}=require('./layout-binaries.cjs').build();
 // A cyclic containment record must not erase a component or create
 // implicit nodes when the benchmark emits the surviving connections.
 {

@@ -10,7 +10,7 @@ const checkSvg = require('./check-rendered-svg.cjs');
 
 const root = path.resolve(__dirname, '..');
 const hugoBin = process.env.HUGO_BIN || 'hugo';
-const cliBin = process.env.SMARTER_DIAGRAMS_BIN || path.join(root, 'target/debug/smarter-diagrams');
+const cliBin = require('./layout-binaries.cjs').integrationBinary();
 const wasmSrc = path.join(root, 'web/pkg');
 const prerenderScript = path.join(root, 'extensions/hugo/scripts/prerender.mjs');
 

@@ -49,10 +49,11 @@ for (const file of samplePages) {
     if(group.length>1)comparisons.push(group.map(key));
   }
 }
+const {binary: cliBin, probe: renderDocs} = require('./layout-binaries.cjs').build('render_docs');
 for (const file of fs.readdirSync(path.join(root, 'examples')).filter(file => file.endsWith('.diagram'))) {
   copy(path.join(root, 'examples', file), path.join(publicDir, 'examples', file));
   copy(path.join(root, 'examples', file), path.join(publicDir, 'demo/examples', file));
-  const result = spawnSync(path.join(root, 'target/debug/smarter-diagrams'), [path.join(root, 'examples', file)], { encoding: 'utf8' });
+  const result = spawnSync(cliBin, [path.join(root, 'examples', file)], { encoding: 'utf8' });
   if (result.status !== 0) throw Error(`Cannot render ${file}: ${result.stderr || result.error}`);
   const output = path.join(publicDir, 'generated', file.replace(/\.diagram$/, '.svg'));
   fs.mkdirSync(path.dirname(output), { recursive: true }); fs.writeFileSync(output, themed(result.stdout));
@@ -61,10 +62,8 @@ for (const file of fs.readdirSync(path.join(root, 'examples')).filter(file => fi
   const sample = samples(fs.readFileSync(path.join(root, 'examples', file), 'utf8').replace(/\r\n/g, '\n'))[0];
   languageSamples.set(key(sample), { ...sample, label: file });
 }
-const build = spawnSync('cargo', ['build', '--locked', '--all-features', '--example', 'render_docs'], { cwd: root, encoding: 'utf8' });
-if (build.status !== 0) throw Error(build.stderr || build.error);
 const requests = [...languageSamples.values()];
-const rendered = spawnSync(path.join(root, 'target/debug/examples/render_docs'), [], { input: JSON.stringify(requests), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+const rendered = spawnSync(renderDocs, [], { input: JSON.stringify(requests), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 if (rendered.status !== 0) throw Error(rendered.stderr || rendered.error);
 const manifest = {}, images = JSON.parse(rendered.stdout);
 const results=new Map(requests.map((request,i)=>[key(request),images[i]]));
@@ -75,7 +74,6 @@ for(const group of comparisons){
   for(const id of group){const result=results.get(id);result.viewBox=[left,top,right-left,bottom-top];result.svg=result.svg.replace(/viewBox="[^"]+" width="[^"]+" height="[^"]+"/,`viewBox="${result.viewBox.join(' ')}" width="${right-left}" height="${bottom-top}"`);}
 }
 const destination = path.join(publicDir, 'generated/language'); fs.mkdirSync(destination, { recursive: true });
-const cliBin = path.join(root, 'target/debug/smarter-diagrams');
 const themeDump = spawnSync(cliBin, ['--dump-themes'], { encoding: 'utf8' });
 if (themeDump.status !== 0) throw Error(`Cannot dump built-in themes: ${themeDump.stderr || themeDump.error}`);
 fs.writeFileSync(path.join(publicDir, 'generated/themes.json'), themeDump.stdout);

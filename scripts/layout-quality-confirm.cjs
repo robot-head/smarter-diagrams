@@ -5,7 +5,7 @@ function confirm(){
  const root=path.resolve(__dirname,'..'),folder=path.join(root,'artifacts/layout-quality/final'),file=path.join(folder,'manifest.json');
  const manifest=JSON.parse(fs.readFileSync(file));assert(manifest.completedAt,'Generate the five discovery rounds first');
  const fingerprint=require('./layout-fingerprint.cjs');
- const {binary}=require('./layout-binaries.cjs')();
+ const {binary}=require('./layout-binaries.cjs').build();
  const engineFingerprint=fingerprint(),images=new Map();
  for(const round of manifest.rounds){assert.equal(round.engineFingerprint,engineFingerprint);for(const family of ['baseline','exploration'])for(const c of round[family].cases){if(c.control)continue;if(!images.has(c.svgSha256))images.set(c.svgSha256,{id:c.id,source:fs.readFileSync(path.join(root,round[family].directory,c.id+'.diagram'),'utf8')});}}
  manifest.confirmationPasses=[];
