@@ -1,0 +1,36 @@
+hub: "Dispatch" [shape: queue]
+src: "Source" [shape: database]
+in0: "User 1" [shape: rect]
+in1: "User 2" [shape: cache]
+in2: "User 3" [shape: actor]
+in3: "User 4" [shape: actor]
+in4: "User 5" [shape: cache]
+in5: "User 6" [shape: diamond]
+in6: "User 7" [shape: decision]
+stage0: "Team" [shape: database]
+dest0: "Worker 1" [shape: rect]
+dest1: "Store 2" [shape: cache]
+dest2: "Accounts 3" [shape: database]
+dest3: "Approve 4" [shape: rect]
+dest4: "Assign 5" [shape: rect]
+dest5: "Payment 6" [shape: rect]
+dest6: "Store 7" [shape: rect]
+dest7: "Verify 8" [shape: decision]
+in0 -> src: "update metadata"
+in1 -> src: "synchronize details"
+in2 -> src: "final check"
+in3 -> src: "reserve inventory"
+in4 -> src: "update metadata"
+in5 -> src: "reserve inventory"
+in6 -> src: "reserve inventory"
+src -> stage0: "create order"
+stage0 -> hub: "final check"
+hub -> src: "synchronize details"
+hub -> dest0: "notify user"
+hub -> dest1: "final check"
+hub -> dest2: "synchronize details"
+hub -> dest3: "notify user"
+hub -> dest4: "await approval"
+hub -> dest5: "pay deposit"
+hub -> dest6: "final check"
+hub -> dest7: "final check"

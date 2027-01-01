@@ -105,7 +105,7 @@ fn via_caption(edge: &Edge) -> String {
 }
 
 mod rows;
-fn translate(layout: &mut Layout, delta: impl Fn(&str) -> Point) {
+pub(crate) fn translate(layout: &mut Layout, delta: impl Fn(&str) -> Point) {
     layout.cache_key.clear();
     for (id, r) in &mut layout.nodes {
         let d = delta(id);

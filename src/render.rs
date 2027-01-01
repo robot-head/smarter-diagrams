@@ -1333,13 +1333,22 @@ pub(crate) fn svg_themed_with_bounds(
         } else if matches!(n.shape.as_str(), "initial" | "final") {
             // Initial and final pseudostate markers render only geometry and accessible labels.
         } else {
+            // Inline sizes keep adjacent SVGs in the same document independent.
+            let title_style = if l.typography.enlarged {
+                r#" style="font-size:17px""#
+            } else {
+                ""
+            };
             let title_text = crate::labels::node_title(n);
             let _ = write!(
                 s,
-                "<text class=\"node-title\" text-anchor=\"middle\" dominant-baseline=\"central\" x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+                "<text class=\"node-title\"{title_style} text-anchor=\"middle\" dominant-baseline=\"central\" x=\"{:.2}\" y=\"{:.2}\">{}</text>",
                 r.x + crate::shapes::title_gutter(&n.shape) / 2.,
                 r.y + if n.shape == "database" {
+                    // Center larger type between the cap and the curved
+                    // base, allowing for the rise at the outside corners.
                     crate::shapes::CYLINDER_RY.min(r.h / 2.)
+                        * if l.typography.enlarged { 0.625 } else { 1. }
                         - if n.annotations.iter().any(|a| a.name == "sim") {
                             12.
                         } else {
@@ -1493,7 +1502,7 @@ pub(crate) fn svg_themed_with_bounds(
         {
             let color = edge_color(edge, flow);
             let a = label.anchor;
-            let b = crate::labels::toward_caption(label);
+            let b = crate::labels::toward_caption(label, l.typography.extra_clearance(bounds));
             let _ = write!(
                 s,
                 r#"<path class="label-stem" d="M {:.2} {:.2} L {:.2} {:.2}" stroke="{color}" stroke-width="1.4" stroke-linecap="round"/><circle class="label-anchor" cx="{:.2}" cy="{:.2}" r="2.7" fill="{color}"/>"#,
@@ -1549,6 +1558,8 @@ pub(crate) fn svg_themed_with_bounds(
             "<text class=\"{class}\" style=\"{}\" x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             if flow {
                 "fill:var(--sd-flow-text,#ffffff)"
+            } else if l.typography.enlarged {
+                "font-size:16px"
             } else {
                 ""
             },

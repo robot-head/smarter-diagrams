@@ -1,0 +1,503 @@
+//! Fit captions to the export frame. Line breaks change how much room a
+//! route needs, so compare fully routed drawings before choosing a wrap.
+use super::*;
+use crate::labels::{connection_text, node_title, text_width, wrap_text};
+
+const ENLARGE_BELOW: f64 = 12.;
+const REFLOW_BELOW: f64 = 10.5;
+
+/// Candidate widths for a single soft break in an edge caption.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptionWrap {
+    #[default]
+    Natural,
+    Long,
+    Compact,
+}
+
+/// Layout-owned typography. Source labels and accessible descriptions always
+/// retain the original wording, including any explicit line breaks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Typography {
+    pub wrap: CaptionWrap,
+    pub enlarged: bool,
+    /// Repeated phrases that fit on every one of their final straight runs.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub single_line: BTreeSet<String>,
+}
+
+impl Typography {
+    pub(super) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn caption_size(&self) -> f64 {
+        if self.enlarged { 16. } else { 15. }
+    }
+
+    pub(crate) fn extra_clearance(&self, frame: Rect) -> bool {
+        // At less than half scale, pixel rounding can close the last
+        // gap between a round stroke cap and the text above it.
+        self.enlarged || frame.h.max(frame.w / PAGE_ASPECT) > 2. * PAGE_HEIGHT
+    }
+
+    pub(crate) fn connection_text(&self, scene: &SceneGraph, edge: &Edge) -> String {
+        let text = connection_text(scene, edge);
+        self.soft_break(edge, &text).unwrap_or(text)
+    }
+
+    fn soft_break(&self, edge: &Edge, text: &str) -> Option<String> {
+        let width = match self.wrap {
+            CaptionWrap::Natural => return None,
+            CaptionWrap::Long => 128.,
+            CaptionWrap::Compact => 96.,
+        };
+        if text != edge.label || text.contains('\n') || self.single_line.contains(text) {
+            return None;
+        }
+        let span = text_width(text);
+        if span <= width {
+            return None;
+        }
+        if !text.contains(' ') {
+            return break_identifier(text, span);
+        }
+        // Only introduce a single soft break. Preserve repeated spaces,
+        // unbreakable words, manual formatting and generated badges.
+        let wrapped = wrap_text(text, width);
+        (wrapped.split('\n').count() == 2
+            && wrapped.replace('\n', " ") == text
+            && text_width(&wrapped) <= 0.8 * span)
+            .then_some(wrapped)
+    }
+
+    fn reflow(&self, scene: &SceneGraph) -> Option<SceneGraph> {
+        if self.wrap == CaptionWrap::Natural {
+            return None;
+        }
+        let mut working = None;
+        for (i, edge) in scene.edges.iter().enumerate() {
+            if let Some(text) = self.soft_break(edge, &connection_text(scene, edge)) {
+                working.get_or_insert_with(|| scene.clone()).edges[i].label = text;
+            }
+        }
+        working
+    }
+}
+
+/// Keep names intact unless even the normal 180px line is too narrow.
+/// At a field separator or a lower-to-upper case change the two spans
+/// can concatenate exactly, with no inserted space or hyphen.
+fn break_identifier(s: &str, width: f64) -> Option<String> {
+    if !(180. < width && width <= 360.)
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+    {
+        return None;
+    }
+    let (i, _) = s
+        .as_bytes()
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| {
+            matches!(pair[0], b'_' | b'.') && pair[1].is_ascii_alphabetic()
+                || pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase()
+        })
+        .map(|(i, _)| {
+            let (a, b) = s.split_at(i + 1);
+            (i + 1, text_width(a).max(text_width(b)))
+        })
+        .filter(|&(_, span)| span <= 180. && span <= 0.8 * width)
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(format!("{}\n{}", &s[..i], &s[i..]))
+}
+
+pub(super) fn plain(scene: &SceneGraph) -> bool {
+    scene.flows.is_empty()
+        && scene.strata.is_empty()
+        && scene.zones.is_empty()
+        && scene.nodes.iter().all(|n| {
+            !n.container
+                && n.parent.is_none()
+                && n.ports.is_empty()
+                && !is_record_shape(&n.shape)
+                && !crate::shapes::circular(&n.shape)
+                && !crate::highlight::has_code_blocks(&n.label)
+        })
+        && scene.edges.iter().all(|e| !e.attrs.contains_key("summary"))
+}
+
+/// Spend only the available padding. Check every caption and title so the
+/// whole diagram can use one type scale, including the sloped silhouettes.
+pub(super) fn room_for_type(scene: &SceneGraph, l: &Layout) -> bool {
+    plain(scene)
+        && l.labels
+            .iter()
+            .all(|p| text_width(&p.text) * 16. / 15. + 4. <= p.bounds.w + 1e-6)
+        && scene.nodes.iter().all(|n| {
+            let r = l.nodes[&n.id];
+            let text = node_title(n);
+            let height = 20. * text.split('\n').count() as f64 + 4.;
+            let width = text_width(&text) * 17. / 15. + 4.;
+            let available = match n.shape.as_str() {
+                "diamond" | "decision" => r.w * (1. - height / r.h),
+                "cache" => r.w - 10. * (1. + height / r.h),
+                shape => r.w - crate::shapes::title_gutter(shape),
+            };
+            height <= r.h && width <= available
+        })
+}
+
+fn fit(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> (f64, bool) {
+    let frame = crate::render::bounds(scene, l);
+    let height = frame.w / o.target_aspect_ratio;
+    let scale = (PAGE_HEIGHT / frame.h.max(height)).min(1.);
+    let size = if l.labels.is_empty() { 16. } else { 15. };
+    l.typography.enlarged = size * scale < ENLARGE_BELOW && room_for_type(scene, l);
+    (l.typography.caption_size() * scale, height > frame.h)
+}
+
+fn needs_repair(l: &Layout) -> bool {
+    l.labels
+        .iter()
+        .any(|p| p.callout || crate::labels::interrupted(l, p))
+}
+
+/// A wide neighbor can leave enough space for a shorter phrase on one
+/// line. Keep the anchor and the gap to its shaft. A repeated caption
+/// should look the same on every route.
+fn rejoin(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
+    let mut phrases = Vec::new();
+    for (i, p) in l.labels.iter().enumerate() {
+        if p.text.contains('\n')
+            && let Some(e) = scene.edge(&p.feature)
+            && p.text != connection_text(scene, e)
+        {
+            phrases.push((&e.label, i));
+        }
+    }
+    if phrases.is_empty() {
+        return;
+    }
+    phrases.stable_sort_by_key(|&(text, _)| text);
+    let mut trial = l.clone();
+    for group in phrases.chunk_by(|a, b| a.0 == b.0) {
+        let text = group[0].0;
+        let width = text_width(text);
+        let fits = group.iter().all(|&(_, i)| {
+            let p = &l.labels[i];
+            p.horizontal
+                && !p.knockout
+                && !p.callout
+                && (p.anchor.x - p.bounds.x).abs() < 1e-6
+                && crate::routing::coalesced(&l.routes[&p.feature].points)
+                    .windows(2)
+                    .any(|s| {
+                        (s[0].y - p.anchor.y).abs() < 1e-6
+                            && (s[1].y - p.anchor.y).abs() < 1e-6
+                            && s[0].x.min(s[1].x) + width * 0.5 <= p.anchor.x
+                            && s[0].x.max(s[1].x) - width * 0.5 >= p.anchor.x
+                    })
+        });
+        if !fits {
+            continue;
+        }
+        for &(_, i) in group {
+            let p = &mut trial.labels[i];
+            p.text.clone_from(text);
+            let height = crate::labels::text_height(text);
+            p.bounds.y += (p.anchor.y - p.bounds.y).signum() * (p.bounds.h - height) * 0.5;
+            p.bounds.h = height;
+            p.bounds.w = width + 2. * crate::labels::CAPTION_PADDING;
+        }
+        if crate::labels::placements_clear(scene, &trial)
+            && (!trial.typography.enlarged || room_for_type(scene, &trial))
+            && group.iter().all(|&(_, i)| {
+                let p = &trial.labels[i];
+                !crate::labels::interrupted(&trial, p) && !crate::labels::detached(&trial, p)
+            })
+        {
+            trial.typography.single_line.insert(text.clone());
+        } else {
+            for &(_, i) in group {
+                trial.labels[i] = l.labels[i].clone();
+            }
+        }
+    }
+    if !trial.typography.single_line.is_empty()
+        && validate(scene, &trial, o).is_ok()
+        && total_energy(scene, o, &trial) <= total_energy(scene, o, l) + 1e-6
+    {
+        let copy = trial.typography.reflow(scene);
+        if copy.is_none() {
+            trial.typography.wrap = CaptionWrap::Natural;
+            trial.typography.single_line.clear();
+        }
+        trial.entity_keys = query_keys(copy.as_ref().unwrap_or(scene), o).0;
+        *l = trial;
+    }
+}
+
+fn prefer(scene: &SceneGraph, o: &LayoutOptions, best: &Layout, trial: &Layout, gain: f64) -> bool {
+    if gain < 0. {
+        return false;
+    }
+    // Even a small gain can be worthwhile if a caption no longer
+    // needs a leader or a long stem, or another line blocked its mark.
+    if gain < 0.4 && crate::labels::caption_defects(trial) >= crate::labels::caption_defects(best) {
+        return false;
+    }
+    let cost = energy::evaluate(scene, o, best, false);
+    let work = energy::evaluate(scene, o, trial, false);
+    let gaps = |l: &Layout| l.labels.iter().filter(|p| p.knockout).count();
+    work.bends <= cost.bends
+        && work.direction <= cost.direction
+        && work.captions <= cost.captions + 0.5 * o.weights.pill
+        && (work.bends < cost.bends || gaps(trial) <= gaps(best))
+        && work.detours <= cost.detours + 1e-6
+        && work.total() < cost.total() - 1e-6
+        && drawing_defects(scene, o, trial)
+            .into_iter()
+            .zip(drawing_defects(scene, o, best))
+            .all(|(a, b)| a <= b)
+}
+
+pub(super) fn layout_with_fit(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    previous: Option<&Layout>,
+) -> Result<Layout, Error> {
+    let solve = |s: &SceneGraph, options: &LayoutOptions| {
+        layout_pass(s, options, previous, 1., Packing::Normal, Sizing::Minimum)
+    };
+    let enabled = o.explore_candidates && o.shape_budget > 0 && o.max_layer_width == 0;
+    // During a drag keep the line breaks used to measure the existing
+    // drawing. The cache keys record those same measured dimensions.
+    if let Some(prior) = previous.filter(|p| enabled && !p.typography.is_default())
+        && plain(scene)
+    {
+        let copy = prior.typography.reflow(scene);
+        if let Ok(mut l) = solve(copy.as_ref().unwrap_or(scene), o) {
+            l.typography = if copy.is_some() {
+                prior.typography.clone()
+            } else {
+                Typography::default()
+            };
+            l.typography.enlarged = prior.typography.enlarged && room_for_type(scene, &l);
+            if copy.is_none() || crate::labels::captions_match(scene, &l, o) {
+                return Ok(l);
+            }
+        }
+    }
+    if !enabled
+        || previous.is_some()
+        || scene.edges.is_empty()
+        || !scene.relations.is_empty()
+        || !plain(scene)
+        || scene.nodes.iter().any(|n| !n.annotations.is_empty())
+        || scene.edges.iter().any(|e| !e.annotations.is_empty())
+    {
+        return solve(scene, o);
+    }
+    if scene.edges.iter().any(|e| {
+        e.source.constraint != PortConstraint::Free || e.target.constraint != PortConstraint::Free
+    }) {
+        let mut l = solve(scene, o)?;
+        if fans::fixed_face(scene) {
+            fit(scene, o, &mut l);
+        }
+        return Ok(l);
+    }
+    if scene.layout_rules.is_empty() {
+        automatic(scene, o)
+    } else if let Some(saved) = reopen(scene, o) {
+        Ok(saved)
+    } else {
+        solve(scene, o)
+    }
+}
+
+fn small(scene: &SceneGraph) -> bool {
+    scene.nodes.len() <= 32 && scene.edges.len() <= 2 * scene.nodes.len()
+}
+
+/// A gesture records the centers, enlarged dimensions and moved caption,
+/// but not the temporary soft breaks. Replay the automatic layout as a
+/// candidate only for saved canvases with every center fixed. Check all
+/// authored constraints before reusing even an exact match.
+fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
+    if !small(scene)
+        || scene
+            .layout_rules
+            .iter()
+            .flat_map(|r| &r.annotations)
+            .any(|a| !matches!(a.name.as_str(), "label" | "pin"))
+    {
+        return None;
+    }
+    let annotations: Vec<_> = scene
+        .nodes
+        .iter()
+        .map(|n| effective_annotations(scene, &n.id, &n.annotations, o.variant.as_deref()))
+        .collect();
+    let pins = position_pins(scene, &annotations, o).ok()?.pins;
+    if pins.iter().any(|(x, y)| x.is_none() || y.is_none()) {
+        return None;
+    }
+    let mut free = scene.clone();
+    free.layout_rules.clear();
+    let mut seed = automatic(&free, o).ok()?;
+    if seed.typography.is_default() {
+        return None;
+    }
+    let copy = seed.typography.reflow(scene);
+    let measured = copy.as_ref().unwrap_or(scene);
+    let origin = seed.nodes[&scene.nodes[0].id];
+    let delta = Point::new(pins[0].0? - origin.x, pins[0].1? - origin.y);
+    let key = std::mem::take(&mut seed.cache_key);
+    crate::spatial::translate(&mut seed, |_| delta);
+    seed.cache_key = key;
+    let mut l = if validate_geometry(scene, &seed, o).is_ok() {
+        seed.labels = crate::labels::place_with_prior(scene, o, &seed, Some(&seed)).ok()?;
+        (seed.entity_keys, seed.cache_config) = query_keys(measured, o);
+        seed
+    } else {
+        // Recompute ports when the saved centers include a node move.
+        let mut l = layout_pass(
+            measured,
+            o,
+            Some(&seed),
+            1.,
+            Packing::Normal,
+            Sizing::Minimum,
+        )
+        .ok()?;
+        l.typography = seed.typography;
+        l.stability = StabilityMetrics::default();
+        l.shape_search_states += seed.shape_search_states;
+        if l.shape_search_states > o.shape_budget {
+            return None;
+        }
+        l
+    };
+    if l.typography.enlarged && !room_for_type(scene, &l) {
+        l.typography.enlarged = false;
+    }
+    validate(scene, &l, o).ok()?;
+    Some(l)
+}
+
+fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
+    let mut best = layout_pass(scene, o, None, 1., Packing::Normal, Sizing::Minimum)?;
+    let (mut size, wide) = fit(scene, o, &mut best);
+    if best.labels.is_empty() || !small(scene) || (!wide && !needs_repair(&best)) {
+        return Ok(best);
+    }
+    let mut last = None;
+    for wrap in [CaptionWrap::Long, CaptionWrap::Compact] {
+        if best.shape_search_states >= o.shape_budget
+            || size >= REFLOW_BELOW && !needs_repair(&best)
+        {
+            break;
+        }
+        let style = Typography {
+            wrap,
+            ..Default::default()
+        };
+        let Some(copy) = style.reflow(scene) else {
+            continue;
+        };
+        if last.as_ref().is_some_and(|s: &SceneGraph| {
+            s.edges
+                .iter()
+                .zip(&copy.edges)
+                .all(|(a, b)| a.label == b.label)
+        }) {
+            continue;
+        }
+        // Clearing an obstruction may need a different port and a
+        // shorter caption together. Keep the existing arrangement in
+        // contention before trying a new one measured at this width.
+        for local in [true, false] {
+            if best.shape_search_states >= o.shape_budget {
+                break;
+            }
+            let mut trial = if local {
+                if !needs_repair(&best) {
+                    continue;
+                }
+                best.shape_search_states += 1;
+                let mut trial = best.clone();
+                trial.typography.wrap = wrap;
+                let Ok(labels) = crate::labels::place(scene, o, &trial) else {
+                    continue;
+                };
+                trial.labels = labels;
+                let cost = total_energy(scene, o, &trial);
+                crate::routing::improve_attachments(scene, o, &mut trial, Some(cost));
+                fit_short_captions(scene, o, &mut trial, true);
+                trial.entity_keys = query_keys(&copy, o).0;
+                trial
+            } else {
+                best.shape_search_states += 1;
+                let options = LayoutOptions {
+                    shape_budget: o.shape_budget - best.shape_search_states,
+                    ..o.clone()
+                };
+                let sizing = Sizing::Reflow {
+                    direction_limit: fans::direction_cost(scene, &best, o),
+                };
+                let Ok(mut trial) = layout_pass(&copy, &options, None, 1., Packing::Normal, sizing)
+                else {
+                    // Failed solves do not return their counters.
+                    best.shape_search_states = o.shape_budget;
+                    break;
+                };
+                best.shape_search_states += trial.shape_search_states;
+                trial.typography.wrap = wrap;
+                trial
+            };
+            let (new_size, _) = fit(scene, o, &mut trial);
+            if prefer(scene, o, &best, &trial, new_size - size)
+                && validate(scene, &trial, o).is_ok()
+            {
+                trial.cache_config = std::mem::take(&mut best.cache_config);
+                trial.shape_search_states = best.shape_search_states;
+                best = trial;
+                size = new_size;
+            }
+        }
+        last = Some(copy);
+    }
+    if best.typography.wrap != CaptionWrap::Natural {
+        rejoin(scene, o, &mut best);
+    }
+    // Prefer a natural reflow to moving a second connection. If even
+    // the best text layout needs a leader, try sharing the clearance.
+    if let Some(mut trial) = best
+        .labels
+        .iter()
+        .filter(|p| p.callout && p.horizontal)
+        .find_map(|p| crate::routing::separate_captions(scene, o, &best, p))
+        && let Ok(labels) = crate::labels::place(scene, o, &trial)
+    {
+        trial.labels = labels;
+        let (new_size, _) = fit(scene, o, &mut trial);
+        let defects = crate::labels::caption_defects(&best);
+        if crate::labels::caption_defects(&trial)[1] < defects[1]
+            && new_size >= size
+            && energy::improves(
+                scene,
+                &trial,
+                energy::evaluate(scene, o, &trial, false),
+                &energy::evaluate(scene, o, &best, false),
+                defects,
+            )
+            && validate(scene, &trial, o).is_ok()
+        {
+            best = trial;
+        }
+    }
+    Ok(best)
+}

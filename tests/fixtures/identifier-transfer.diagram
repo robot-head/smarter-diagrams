@@ -1,0 +1,37 @@
+hub: "Dispatch" [shape: rect]
+src: "Source" [shape: decision]
+in0: "User 1" [shape: diamond]
+in1: "User 2" [shape: queue]
+in2: "User 3" [shape: rect]
+in3: "User 4" [shape: diamond]
+in4: "User 5" [shape: queue]
+in5: "User 6" [shape: rect]
+in6: "User 7" [shape: rect]
+stage0: "Approve" [shape: rect]
+stage1: "Store" [shape: rect]
+stage2: "Store" [shape: rect]
+dest0: "Review 1" [shape: cache]
+dest1: "Approve 2" [shape: diamond]
+dest2: "Verify 3" [shape: rect]
+dest3: "Team 4" [shape: queue]
+dest4: "Billing 5" [shape: queue]
+dest5: "Exchange 6" [shape: actor]
+dest6: "Billing 7" [shape: actor]
+in0 -> src: "resubmission.request.authorised"
+in1 -> src: "VerifyRequestHasBeenSuccessful"
+in2 -> src: "merge with active project"
+in3 -> src: "synchronize account details"
+in4 -> src: "end customer authorisation required"
+in5 -> src: "update metadata"
+in6 -> src: "synchronize account details"
+src -> stage0: "resubmission.request.authorised"
+stage0 -> stage1: "VerifyRequestHasBeenSuccessful"
+stage1 -> stage2: "VerifyRequestHasBeenSuccessful"
+stage2 -> hub: "end customer authorisation required"
+hub -> dest0: "update metadata"
+hub -> dest1: "merge with active project"
+hub -> dest2: "end customer authorisation required"
+hub -> dest3: "resubmission.request.authorised"
+hub -> dest4: "end customer authorisation required"
+hub -> dest5: "synchronize account details"
+hub -> dest6: "merge with active project"

@@ -4,6 +4,9 @@
 //! one term never licenses violating a pin, visibility or clearance rule.
 use super::*;
 
+/// Maximum travel between centers before a route pays for a detour.
+pub(super) const FREE_STRETCH: f64 = 1.6;
+
 /// Weighted contributions to the work of drawing and reading one layout.
 /// Compare solutions of the same graph with the same options and history.
 /// A lower total is better. The sum has no physical units.
@@ -15,6 +18,8 @@ pub struct LayoutEnergy {
     pub bends: f64,
     /// Excess travel relative to center separation, and short zigzags.
     pub detours: f64,
+    /// Isolated departures or arrivals on a different face of a branch.
+    pub direction: f64,
     /// Proper crossings, clearance at each crossing and false junctions.
     pub crossings: f64,
     /// Distance to the owning connector, ambiguous placements and text gaps.
@@ -31,6 +36,7 @@ impl LayoutEnergy {
         self.wire
             + self.bends
             + self.detours
+            + self.direction
             + self.crossings
             + self.captions
             + self.frame
@@ -89,6 +95,12 @@ pub(super) fn leader_cost(o: &LayoutOptions, label: &crate::labels::LabelPlaceme
     }
 }
 
+// Tracing a caption across an intervening line is at least as costly as
+// tracing a crossing. Keep the existing penalty for high caption weights.
+pub(super) fn interruption_cost(o: &LayoutOptions) -> f64 {
+    o.weights.crossing.max(8. * o.weights.pill)
+}
+
 /// Compare routed candidates in the same units as the router. A port stub
 /// can subdivide a straight run at an intersection or in the middle of a
 /// usable caption slot. Evaluate each complete run once.
@@ -111,6 +123,11 @@ pub(super) fn evaluate(
     let mut work = route_energy(scene, o, layout, &route_list);
     if !work.total().is_finite() {
         return work;
+    }
+    // Partial route sets are lower bounds during pair search. A missing
+    // route might complete a balanced fan, so defer this term until then.
+    if route_list.len() == scene.edges.len() {
+        work.direction = fans::direction_cost(scene, layout, o);
     }
     let mut boxes = Vec::with_capacity(layout.labels.len());
     for label in &layout.labels {
@@ -157,7 +174,7 @@ pub(crate) fn path_energy(
         let travel =
             length + a.manhattan_distance(*first) + b.manhattan_distance(*run.last().unwrap());
         let direct = a.manhattan_distance(b).max(2. * o.stub);
-        work.detours += (travel / direct - 1.6).max(0.) * o.weights.bend * 4.;
+        work.detours += (travel / direct - FREE_STRETCH).max(0.) * o.weights.bend * 4.;
     }
     for p in run.windows(4) {
         if p[1].distance(p[2]) < (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6 {
@@ -240,7 +257,7 @@ fn caption_cost(o: &LayoutOptions, layout: &Layout, label: &crate::labels::Label
     let mut cost = 0.;
     let r = label.bounds;
     if crate::labels::interrupted(layout, label) {
-        cost += 8. * o.weights.pill;
+        cost += interruption_cost(o);
     }
     if let Some(route) = layout.routes.get(&label.feature) {
         cost += o.weights.centeredness * (2. * label.slide - 1.).abs();
@@ -373,13 +390,13 @@ fn frame_cost(
     // Fit to a nominal 30 lines of text at the requested aspect ratio.
     // A continuous penalty keeps subpixel changes from outweighing several
     // crossings at an arbitrary zoom threshold.
-    let vh = 30. * 15.;
+    let vh = super::PAGE_HEIGHT;
     let vw = vh * o.target_aspect_ratio;
     let extent = (bw / vw).max(bh / vh);
     // The worse axis sets the zoom. Rewarding a particular bounding-box
     // ratio directly can make adding empty space reduce the score.
     let shrink = (extent - 1.).max(0.);
-    let text = 15. / extent.max(1.);
+    let text = layout.typography.caption_size() / extent.max(1.);
     // Huber loss for critical readability. Below 8 px the additional
     // cost per pixel is bounded, even on very large diagrams.
     let deficit = (9. - text).max(0.);
@@ -529,7 +546,7 @@ fn preserves_clearance(layout: &Layout) -> bool {
 }
 
 // Keep both kinds of edit within the same visibility constraints.
-fn improves(
+pub(super) fn improves(
     scene: &SceneGraph,
     trial: &Layout,
     work: LayoutEnergy,

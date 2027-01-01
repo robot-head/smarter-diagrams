@@ -26,6 +26,13 @@ pub(crate) enum Comparison {
     Pipeline(Box<pipeline::Pipeline>),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum StagePath {
+    Auto,
+    Across,
+    Down,
+}
+
 #[derive(Clone)]
 pub(crate) struct Placement {
     pub rects: Vec<Rect>,
@@ -171,6 +178,20 @@ pub(crate) fn port_fan(
             } else {
                 Side::W
             })
+    } else if let PortConstraint::FixedSide { side } = hub.constraint
+        && scene.edges.iter().all(|e| {
+            let p = if e.source.node == hub.node {
+                &e.source
+            } else {
+                &e.target
+            };
+            p.port.is_none() && p.constraint == PortConstraint::FixedSide { side }
+        })
+    {
+        // All exits on one fixed face make a bank, even if they don't
+        // share a named port. Check the opposite ends below.
+        stem = None;
+        side
     } else {
         // Only use a stem where every other end of the star is free.
         let (id, side) = stem?;
@@ -214,9 +235,20 @@ pub(crate) fn port_fan(
     let along = |s: Point| if horizontal { s.x } else { s.y };
     let across = |s: Point| if horizontal { s.y } else { s.x };
     let length = sizes.iter().copied().map(along).fold(0., f64::max);
-    let width = sizes.iter().copied().map(across).fold(0., f64::max);
     let count = n - 1 - usize::from(stem.is_some());
-    let pitch = width + (across(captions) + o.margin).max(4. * o.margin) * spacing;
+    let pitch = if horizontal && count >= 3 && o.explore_candidates {
+        let heights = sizes
+            .iter()
+            .zip(&leaves)
+            .enumerate()
+            .filter_map(|(i, (size, &leaf))| {
+                (leaf && stem.is_none_or(|(id, _)| i != id)).then_some(size.y)
+            });
+        branch_pitch(o, heights, captions.y, spacing)
+    } else {
+        let width = sizes.iter().copied().map(across).fold(0., f64::max);
+        width + (across(captions) + o.margin).max(4. * o.margin) * spacing
+    };
     let port_run = crate::labels::port_caption_run(scene, hub, o, horizontal);
     let gap = (along(sizes[root]) + length) * 0.5
         + (port_run + branch_gap(o, count, along(captions))) * spacing;
@@ -327,6 +359,30 @@ fn paired_ports(
         branches: true,
         comparison: Comparison::None,
     })
+}
+
+/// A single tall decision only needs room beside its actual neighbors.
+/// Use the largest adjacent pair to set one rhythm for the whole column.
+pub(crate) fn branch_pitch(
+    o: &LayoutOptions,
+    heights: impl Iterator<Item = f64>,
+    caption: f64,
+    spacing: f64,
+) -> f64 {
+    let heights: Vec<_> = heights.collect();
+    if !o.explore_candidates {
+        let h = heights.into_iter().fold(0., f64::max);
+        return h + (caption + o.margin).max(4. * o.margin) * spacing;
+    }
+    let h = heights
+        .windows(2)
+        .map(|p| (p[0] + p[1]) / 2.)
+        .fold(0., f64::max);
+    // An above-line caption can share the top half of its leaf's row.
+    // Keep at least three margins between evenly spaced silhouettes.
+    let shared = heights.into_iter().fold(f64::INFINITY, f64::min) / 2.;
+    let gutter = (10. * o.margin - h).clamp(3. * o.margin, 4. * o.margin);
+    h + (caption + o.margin - shared).max(gutter) * spacing
 }
 
 /// A fan needs one elbow per lane, followed by a single caption column.
@@ -494,7 +550,7 @@ impl<'a> Graph<'a> {
         let n = self.sizes.len();
         let m = self.edges.len();
         if m + 1 == n
-            && let Some(tree) = self.wide_fan().or_else(|| self.tree())
+            && let Some(tree) = self.fan_columns(false).or_else(|| self.tree())
         {
             return Some(tree);
         }
@@ -523,7 +579,7 @@ impl<'a> Graph<'a> {
         {
             return Some(grid);
         }
-        self.stages(true).or_else(|| self.feedback_stages())
+        self.stages(true).or_else(|| self.feedback_stages(false))
     }
 
     fn blank(&self) -> Placement {
@@ -654,7 +710,13 @@ impl<'a> Graph<'a> {
         // Grow each arm out from the middle, using the actual height of
         // each neighbor. Only the innermost turn has to clear both hubs.
         let middle = rows / 2;
-        let gap = 2. * o.stub * self.spacing;
+        // When all connectors meet a horizontal face, no vertical
+        // stubs occupy the spaces between adjacent siblings.
+        let gap = if bundle {
+            (2. * o.margin + o.lane_spacing).min(2. * o.stub)
+        } else {
+            2. * o.stub
+        } * self.spacing;
         let caption = (label_h + 2. * o.margin) * self.spacing;
         let reach = if bundle {
             0.
@@ -711,9 +773,14 @@ impl<'a> Graph<'a> {
     /// Preserve a single reading direction for ordinary fans. Once the
     /// sibling column exceeds the viewing height at normal reading size,
     /// put a second bank of leaves on the far side of the same hub.
-    fn wide_fan(&self) -> Option<Placement> {
+    /// The initial estimate uses the largest leaf and caption. On a
+    /// borderline page, allow the other choice to compete after routing.
+    fn fan_columns(&self, alternate: bool) -> Option<Placement> {
         let n = self.sizes.len();
         let count = n - 1;
+        if self.edges.len() != count || count < 5 {
+            return None;
+        }
         let o = self.options;
         let hub =
             (0..n).find(|&i| self.children[i].len() == count || self.parents[i].len() == count)?;
@@ -725,28 +792,41 @@ impl<'a> Graph<'a> {
         let h = leaves.iter().map(|&i| self.sizes[i].y).fold(0., f64::max);
         let label_w = self.edges.iter().map(|e| e.2.x).fold(0., f64::max);
         let label_h = self.edges.iter().map(|e| e.2.y).fold(0., f64::max);
-        let step = h + (label_h + o.margin).max(4. * o.margin) * self.spacing;
+        let step = branch_pitch(
+            o,
+            leaves.iter().map(|&i| self.sizes[i].y),
+            label_h,
+            self.spacing,
+        );
         let tall = h + step * (count - 1) as f64;
         let rows = count.div_ceil(2);
-        let gap = branch_gap(o, rows, label_w) * self.spacing;
-        let across = w + gap;
-        if count <= 8
-            || tall < 640.
-            || self.extent_cost(
+        let across = w + branch_gap(o, rows, label_w) * self.spacing;
+        let split = count > 8
+            && tall >= 640.
+            && self.extent_cost(
                 self.sizes[hub].x + 2. * across,
                 h + step * (rows - 1) as f64,
-            ) >= self.extent_cost(
+            ) < self.extent_cost(
                 self.sizes[hub].x + w + branch_gap(o, count, label_w) * self.spacing,
                 tall,
-            )
-        {
+            );
+        if !split && !alternate {
             return None;
         }
+        let two_columns = split != alternate;
+        let rows = if two_columns { rows } else { count };
+        let gap = branch_gap(o, rows, label_w) * self.spacing;
         let mut out = self.blank();
+        out.search_states = usize::from(alternate);
         let dx = (self.sizes[hub].x + w) * 0.5 + gap;
         for (bank, group) in leaves.chunks(rows).enumerate() {
+            let left = if two_columns {
+                bank == 0
+            } else {
+                self.parents[hub].len() == count
+            };
             for (row, &i) in group.iter().enumerate() {
-                out.rects[i].x = if bank == 0 { -dx } else { dx };
+                out.rects[i].x = if left { -dx } else { dx };
                 out.rects[i].y = (row as f64 - (group.len() - 1) as f64 * 0.5) * step;
             }
         }
@@ -1162,21 +1242,30 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
-    /// A collector feeding its dispatcher does not change the direction
-    /// of the main pipeline. Peel off that return edge only if the entire
-    /// fan has single-input, single-output workers. Then verify the whole
-    /// remaining graph as a sequence of stages.
-    fn feedback_stages(&self) -> Option<Placement> {
+    /// A return arrow need not scatter the workers on either side.
+    /// Verify both banks and the entire forward path before giving
+    /// feedback its own lane above the branches.
+    fn feedback_stages(&self, transfer_only: bool) -> Option<Placement> {
         let mut returns = Vec::new();
         for (i, &(collector, dispatcher, _)) in self.edges.iter().enumerate() {
             let workers = &self.children[dispatcher];
-            if collector != dispatcher
-                && workers.len() >= 2
+            let parallel = workers.len() >= 2
                 && self.parents[collector].len() == workers.len()
                 && workers.iter().all(|&worker| {
                     self.parents[worker] == [dispatcher] && self.children[worker] == [collector]
-                })
-            {
+                });
+            let transfer = self.edges.len() == self.sizes.len()
+                && workers.len() == 1
+                && self.parents[collector].len() == 1
+                && self.parents[dispatcher].len() >= 3
+                && self.children[collector].len() >= 3
+                && self.parents[dispatcher]
+                    .iter()
+                    .all(|&j| j == collector || self.parents[j].is_empty())
+                && self.children[collector]
+                    .iter()
+                    .all(|&j| j == dispatcher || self.children[j].is_empty());
+            if collector != dispatcher && (if transfer_only { transfer } else { parallel }) {
                 returns.push(i);
             }
         }
@@ -1200,7 +1289,13 @@ impl<'a> Graph<'a> {
                 forward.edges.push((a, b, label));
             }
         }
-        let mut out = forward.stages(false)?;
+        let mut out = if transfer_only {
+            forward
+                .branch_stages(StagePath::Down)
+                .or_else(|| forward.stages(false))?
+        } else {
+            forward.stages(false)?
+        };
         let hints = out.sides.as_mut()?;
         for i in returns {
             hints.insert(i, Some((Side::N, Side::N)));
@@ -1358,13 +1453,48 @@ impl<'a> Graph<'a> {
         Some(if h < v { left } else { down })
     }
 
-    /// Keep nodes from parallel branches in the same column. Only
-    /// admit adjacent layers if their branch order can be verified.
+    /// For a pure star compare the other number of columns. Along a
+    /// through path, collect all arrivals or departures on one face.
+    pub fn grouped_arms(&self, scattered: bool, wide: bool) -> Option<Placement> {
+        if let Some(star) = self.fan_columns(true) {
+            return Some(star);
+        }
+        let mut p = if self.edges.len() == self.sizes.len()
+            && let Some(cyclic) = self.feedback_stages(true)
+        {
+            cyclic
+        } else if (wide || scattered)
+            && self.edges.len() + 1 == self.sizes.len()
+            && self.parents.iter().any(|v| v.len() > 1)
+            && self.children.iter().any(|v| v.len() > 1)
+            && let Some(transfer) = self.branch_stages(StagePath::Down)
+        {
+            transfer
+        } else if scattered {
+            self.branch_stages(StagePath::Across)?
+        } else {
+            return None;
+        };
+        p.search_states = 1;
+        Some(p)
+    }
+
     fn stages(&self, allow_fold: bool) -> Option<Placement> {
-        let n = self.sizes.len();
         if !self.parents.iter().any(|p| p.len() > 1) || !self.children.iter().any(|p| p.len() > 1) {
             return None;
         }
+        self.branch_stages(if allow_fold {
+            StagePath::Auto
+        } else {
+            StagePath::Across
+        })
+    }
+
+    /// Keep nodes from parallel branches in the same column. Only
+    /// admit adjacent layers if their branch order can be verified.
+    fn branch_stages(&self, path: StagePath) -> Option<Placement> {
+        let allow_fold = path == StagePath::Auto;
+        let n = self.sizes.len();
         let mut waiting: Vec<_> = self.parents.iter().map(Vec::len).collect();
         let mut ready: Vec<_> = (0..n).filter(|&i| waiting[i] == 0).collect();
         let mut rank = vec![usize::MAX; n];
@@ -1389,6 +1519,25 @@ impl<'a> Graph<'a> {
         if allow_fold && let Some(p) = self.parallel_paths(&rank, &groups) {
             return Some(p);
         }
+        // One source joining a later split can be placed directly above
+        // that split. Keep the other inputs together at the beginning.
+        let mut side_feed = None;
+        let split = groups.len() - 2;
+        if path == StagePath::Across
+            && self.edges.len() + 1 == n
+            && split >= 3
+            && groups[0].len() >= 3
+            && groups[split + 1].len() >= 2
+            && groups[1..=split].iter().all(|v| v.len() == 1)
+            && self.parents[groups[split][0]].len() == 2
+            && let Some(&leaf) = groups[0]
+                .iter()
+                .find(|&&i| self.children[i] == groups[split])
+        {
+            groups[0].retain(|&i| i != leaf);
+            rank[leaf] = split - 1;
+            side_feed = Some(leaf);
+        }
         if self.edges.iter().any(|&(a, b, _)| rank[a] + 1 != rank[b]) {
             return None;
         }
@@ -1398,11 +1547,28 @@ impl<'a> Graph<'a> {
         let adjacent = groups
             .windows(2)
             .position(|g| g[0].len() > 1 && g[1].len() > 1);
+        // One branch can end at a notification while all its siblings
+        // continue to a common collector.
+        let early_exit = path == StagePath::Across
+            && groups[split + 1].len() == 1
+            && groups[split].len() >= 3
+            && groups[split - 1].len() == 1
+            && groups[split].iter().any(|&i| self.children[i].is_empty());
         for (i, &k) in rank.iter().enumerate() {
-            if (k > 0 && adjacent != Some(k - 1) && self.parents[i].len() != groups[k - 1].len())
-                || (k + 1 < groups.len()
-                    && adjacent != Some(k)
-                    && self.children[i].len() != groups[k + 1].len())
+            if side_feed == Some(i) {
+                continue;
+            }
+            if k > 0 && adjacent != Some(k - 1) {
+                let expected = groups[k - 1].len() + usize::from(side_feed.is_some() && k == split)
+                    - usize::from(early_exit && k == split + 1);
+                if self.parents[i].len() != expected {
+                    return None;
+                }
+            }
+            if k + 1 < groups.len()
+                && adjacent != Some(k)
+                && !(early_exit && k == split && self.children[i].is_empty())
+                && self.children[i].len() != groups[k + 1].len()
             {
                 return None;
             }
@@ -1413,42 +1579,92 @@ impl<'a> Graph<'a> {
         }
         let o = self.options;
         let count = groups.len();
+        // A vertical run needs two or more intermediate steps between
+        // the collector and dispatcher, with all branches outside.
+        let transfer = groups[0].len() >= 2 && groups[count - 1].len() >= 2;
+        if path == StagePath::Down && (!transfer || count < 6) {
+            return None;
+        }
         let mut widths = vec![0_f64; count];
         let mut heights = vec![0_f64; count];
         let mut gaps = vec![0_f64; count];
-        let mut pitch = vec![0_f64; count];
-        for &(a, _, label) in &self.edges {
+        let mut captions = vec![0_f64; n];
+        let compact = transfer && path == StagePath::Across && side_feed.is_none();
+        for (k, group) in groups.iter().enumerate() {
+            for &i in group {
+                widths[k] = widths[k].max(self.sizes[i].x);
+            }
+        }
+        for &(a, b, label) in &self.edges {
             let k = rank[a];
             let branches = groups[k].len().max(groups[k + 1].len());
-            let gap = if branches > 1 {
+            let gap = if (early_exit || compact && (k == 0 || k == split))
+                && groups[k].len().min(groups[k + 1].len()) == 1
+                && branches > 1
+            {
+                // The outermost row uses the first turn next to the hub.
+                // Reserve the actual span of each leaf plus its own label
+                // and turns. The widest body and longest text can differ.
+                let (leaf, bank) = if groups[k].len() == branches {
+                    (a, k)
+                } else {
+                    (b, k + 1)
+                };
+                let i = groups[bank].iter().position(|&id| id == leaf)?;
+                let lane = (i + 1).min(branches - i) as f64 * o.lane_spacing.max(1.);
+                let slack = (widths[bank] - self.sizes[leaf].x) * 0.5;
+                let run = label.x + 2. * crate::labels::CAPTION_PADDING + o.margin;
+                (o.stub + lane + run.max(2. * o.stub + o.margin)) * self.spacing - slack
+            } else if branches > 1 {
                 branch_gap(o, branches, label.x) * self.spacing
+            } else if compact {
+                self.edge_gap((label.x - 1.5 * o.margin).max(0.))
             } else {
                 self.edge_gap(label.x)
             };
             gaps[k] = gaps[k].max(gap);
-            pitch[k] = pitch[k].max(label.y);
-            pitch[k + 1] = pitch[k + 1].max(label.y);
+            captions[a] = captions[a].max(label.y);
+            captions[b] = captions[b].max(label.y);
         }
         let mut out = self.blank();
         out.branches = true;
+        let mut fold_reserve = 0.;
         for (k, group) in groups.iter().enumerate() {
-            // Space the actual silhouettes. A single tall decision should
-            // only push apart its two neighbors. Keep the middle branch
-            // on the trunk, or put the central gutter there for even fans.
-            let gap = (pitch[k] + o.margin).max(3. * o.margin) * self.spacing;
-            let mut bottom = 0.;
-            for &i in group {
-                widths[k] = widths[k].max(self.sizes[i].x);
-                out.rects[i].y = bottom + self.sizes[i].y * 0.5;
-                bottom += self.sizes[i].y + gap;
-            }
-            let mid = out.rects[group[group.len() / 2]];
-            let origin = if group.len().is_multiple_of(2) {
-                mid.top() - gap * 0.5
+            // Space the neighboring silhouettes and captions. A four-line
+            // label should not set the spacing of every single-line row.
+            let pitch = group.iter().map(|&i| captions[i]).fold(0., f64::max);
+            let line = if path == StagePath::Auto {
+                pitch.min(text_height(""))
             } else {
-                mid.y
+                0.
             };
-            heights[k] = 2. * origin.max(bottom - gap - origin);
+            let mut bottom = 0.;
+            for (row, &i) in group.iter().enumerate() {
+                if row > 0 {
+                    let prev = group[row - 1];
+                    let half = self.sizes[prev].y.min(self.sizes[i].y) * 0.5;
+                    let cap = captions[i].max(captions[prev]);
+                    let gap = ((cap - half).max(line) + o.margin).max(3. * o.margin) * self.spacing;
+                    // Leave room for both approaches when estimating the
+                    // cost of a fold. Only pack the chosen bank tightly.
+                    if transfer {
+                        let full = (pitch + o.margin).max(3. * o.margin) * self.spacing;
+                        fold_reserve += full - gap;
+                    }
+                    bottom += gap;
+                }
+                out.rects[i].y = bottom + self.sizes[i].y * 0.5;
+                bottom += self.sizes[i].y;
+            }
+            // Put the middle row on the trunk, or center the gutter for
+            // an even number of branches.
+            let mid = group.len() / 2;
+            let origin = if group.len().is_multiple_of(2) {
+                (out.rects[group[mid - 1]].bottom() + out.rects[group[mid]].top()) * 0.5
+            } else {
+                out.rects[group[mid]].y
+            };
+            heights[k] = 2. * origin.max(bottom - origin);
             for &i in group {
                 out.rects[i].y -= origin;
             }
@@ -1464,7 +1680,66 @@ impl<'a> Graph<'a> {
                 out.rects[i].y = (lo + hi) * 0.5;
             }
         }
+        if let Some(leaf) = side_feed {
+            widths[split] = widths[split].max(self.sizes[leaf].x);
+            for (k, count) in [(1, groups[0].len()), (split, groups[split + 1].len())] {
+                heights[k] =
+                    heights[k].max(crate::layout::busy_face_length(count, o) + o.port_spacing);
+            }
+        }
         let xs = rank_centers(&widths, &gaps);
+        if path == StagePath::Down || side_feed.is_some() {
+            // Turn at the transfer boxes themselves, preserving the two
+            // outer banks. A later input puts the first junction at the
+            // top of the stack and enters the last junction from above.
+            let first = if side_feed.is_some() { 1 } else { 2 };
+            let last = split - 1;
+            let width = widths[first..=last].iter().copied().fold(0., f64::max);
+            let center = xs[first] + (width - widths[first]) * 0.5;
+            let shift = center - xs[last] + (width - widths[last]) * 0.5;
+            for &(a, _, label) in &self.edges {
+                if (first..last).contains(&rank[a]) {
+                    gaps[rank[a]] = self.edge_gap(label.y);
+                }
+            }
+            let mut ys = rank_centers(&heights[first..=last], &gaps[first..=last]);
+            if let Some(leaf) = side_feed {
+                let feed = self.edges.iter().find(|e| e.0 == leaf)?.2;
+                ys[last - first] = ys[last - first]
+                    .max((self.sizes[leaf].y + heights[split]) * 0.5 + self.edge_gap(feed.y));
+            }
+            for (i, r) in out.rects.iter_mut().enumerate() {
+                if Some(i) == side_feed {
+                    r.x = xs[split] + shift;
+                    r.y = 0.;
+                    continue;
+                }
+                let k = rank[i];
+                r.x = if k < first {
+                    xs[k]
+                } else if k > last {
+                    xs[k] + shift
+                } else {
+                    center
+                };
+                r.y += ys[k.clamp(first, last) - first];
+            }
+            out.sides = Some(
+                self.edges
+                    .iter()
+                    .map(|&(a, _, _)| {
+                        Some(
+                            if Some(a) == side_feed || (first..last).contains(&rank[a]) {
+                                (Side::S, Side::N)
+                            } else {
+                                (Side::E, Side::W)
+                            },
+                        )
+                    })
+                    .collect(),
+            );
+            return Some(out);
+        }
         for (i, r) in out.rects.iter_mut().enumerate() {
             r.x = xs[rank[i]];
         }
@@ -1492,7 +1767,7 @@ impl<'a> Graph<'a> {
             let clearance = heights[k] + 2. * (o.stub + 2. * o.margin) * self.spacing;
             let width = widths[k] * 0.5
                 + (xs[k] + widths[0] * 0.5).max(xs[count - 1] - xs[k] + widths[count - 1] * 0.5);
-            let cost = self.extent_cost(width, top + clearance + bottom) * 1.1;
+            let cost = self.extent_cost(width, top + clearance + bottom + fold_reserve) * 1.1;
             if cost < best {
                 best = cost;
                 fold = Some((k, -(top + clearance) * 0.5, (bottom + clearance) * 0.5));

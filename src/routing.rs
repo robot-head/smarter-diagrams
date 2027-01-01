@@ -1422,6 +1422,50 @@ fn batch_proximity_violations(
     }
     (count, severity)
 }
+
+/// Two horizontal arrows can both carry inline text if their four free
+/// ports share the extra clearance. Moving either arrow alone can push
+/// its ports too close to the next slots on the same face.
+pub(crate) fn separate_captions(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &Layout,
+    label: &crate::labels::LabelPlacement,
+) -> Option<Layout> {
+    let e = scene.edge(&label.feature)?;
+    let other = l.labels.iter().find(|p| {
+        p.knockout
+            && !p.callout
+            && p.horizontal
+            && p.feature != label.feature
+            && scene
+                .edge(&p.feature)
+                .is_some_and(|f| e.source.node == f.source.node && e.target.node == f.target.node)
+    })?;
+    let distance = label.anchor.y - other.anchor.y;
+    let gap = (label.bounds.h + other.bounds.h) * 0.5 + 2. * crate::labels::INLINE_CLEARANCE;
+    if distance.abs() >= gap || distance.abs() < 1e-6 {
+        return None;
+    }
+    let shift = (gap - distance.abs()) * 0.5 * distance.signum();
+    let move_one = |layout: &Layout, id: &str, delta| {
+        let pts = coalesced(&layout.routes[id].points);
+        if pts.len() != 2 || (pts[0].y - pts[1].y).abs() > 1e-6 {
+            return None;
+        }
+        shift_runs(
+            scene,
+            o,
+            layout,
+            true,
+            delta,
+            vec![(scene.edge(id)?, pts, vec![0])],
+        )
+    };
+    let trial = move_one(l, &label.feature, shift)?;
+    move_one(&trial, &other.feature, -shift)
+}
+
 /// A label can appear to belong to a neighboring return lane. Slide
 /// parallel runs together, or move a free endpoint of the crowded
 /// route. Reject any new overlap, crossing or tight pair.
@@ -1432,20 +1476,30 @@ pub(crate) fn open_caption_band(
     label: &crate::labels::LabelPlacement,
     horizontal: bool,
     opposite: bool,
+    inline: Option<Point>,
 ) -> Option<Layout> {
     let normal = |p: Point| if horizontal { p.y } else { p.x };
     let along = |p: Point| if horizontal { p.x } else { p.y };
-    let at = normal(label.anchor);
-    let side = (normal(label.bounds.center()) - at).signum();
+    let anchor = inline.unwrap_or(label.anchor);
+    let at = normal(anchor);
+    let side = if inline.is_some() {
+        1.
+    } else {
+        (normal(label.bounds.center()) - at).signum()
+    };
     let dir = if opposite { -side } else { side };
     let (w, h) = if horizontal {
         (label.bounds.w, label.bounds.h)
     } else {
         (label.bounds.h, label.bounds.w)
     };
-    let gap = (h + 3. * o.margin).max(1.25 * h + 2. * o.margin);
-    let lo = along(label.anchor) - w * 0.5 - o.margin;
-    let hi = along(label.anchor) + w * 0.5 + o.margin;
+    let gap = if inline.is_some() {
+        h * 0.5 + o.margin
+    } else {
+        (h + 3. * o.margin).max(1.25 * h + 2. * o.margin)
+    };
+    let lo = along(anchor) - w * 0.5 - o.margin;
+    let hi = along(anchor) + w * 0.5 + o.margin;
     let mut nearest = gap;
     let mut fixed = gap;
     let mut moves = Vec::new();
@@ -1478,7 +1532,12 @@ pub(crate) fn open_caption_band(
     }
     // If the adjacent lane ends at a port, it may have no interior
     // run to move. Slide our own free attachment to open the gap.
-    if moves.is_empty() && fixed < gap && !opposite && !label.feature.starts_with("summary:") {
+    if moves.is_empty()
+        && fixed < gap
+        && !opposite
+        && inline.is_none()
+        && !label.feature.starts_with("summary:")
+    {
         let e = scene.edge(&label.feature)?;
         let pts = coalesced(&l.routes[&e.id].points);
         let i = pts.windows(2).position(|p| {
@@ -2851,7 +2910,14 @@ pub(crate) fn improve_attachments(
             let (mut best_cross, _) = route_conflict_counts(scene, l, &e.id, &path);
             let mut jogs = crate::labels::interior_micro_jog_count(&path, threshold);
             let leader = l.labels.iter().any(|lb| lb.feature == e.id && lb.callout);
+            // The crowded caption may have no other side to use. Try
+            // moving the connector between its mark and its words.
+            let blocks_mark = finalist.is_some()
+                && l.labels
+                    .iter()
+                    .any(|p| crate::labels::blocks_mark(&l.routes[&e.id], p));
             let change_side = best_cross > 0
+                || blocks_mark
                 || wraps
                 || pass == 2
                 || (finalist.is_some() && (jogs > 0 || leader));

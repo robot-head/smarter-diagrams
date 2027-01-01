@@ -30,9 +30,11 @@ struct Candidate {
     cost: f64,
 }
 
+pub(crate) const INLINE_CLEARANCE: f64 = 3.;
+
 fn clearance(label: &LabelPlacement) -> Rect {
     label.bounds.inflate(if label.knockout && !label.callout {
-        3.
+        INLINE_CLEARANCE
     } else {
         2.
     })
@@ -112,14 +114,16 @@ fn node_title_rect(node: &Node, r: Rect) -> Rect {
         text_height(&title).min(r.h),
     )
 }
-pub(crate) fn toward_caption(label: &LabelPlacement) -> Point {
+pub(crate) fn toward_caption(label: &LabelPlacement, extra_clearance: bool) -> Point {
     // The visible words are inset in the clearance box. Stop short of
     // their ink, including when the attachment moves during a drag.
     let mut r = label.bounds;
     if label.callout {
         r = r.inflate(2.);
+    } else if label.horizontal && extra_clearance {
+        r.h += 4.;
     } else if !label.horizontal {
-        r.w -= 2. * (CAPTION_PADDING - 3.);
+        r.w -= 2. * (CAPTION_PADDING - if extra_clearance { 5. } else { 3. });
     }
     let dx = label.anchor.x - r.x;
     let dy = label.anchor.y - r.y;
@@ -138,7 +142,7 @@ pub fn leader_path(label: &LabelPlacement) -> Vec<Point> {
     if !label.callout {
         return Vec::new();
     }
-    let (a, b) = (label.anchor, toward_caption(label));
+    let (a, b) = (label.anchor, toward_caption(label, false));
     if !label.orthogonal_leader {
         return vec![a, b];
     }
@@ -680,7 +684,7 @@ pub(crate) fn captions_match(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) 
             })
     };
     for e in &scene.edges {
-        let text = connection_text(scene, e);
+        let text = l.typography.connection_text(scene, e);
         if text.is_empty() {
             continue;
         }
@@ -724,7 +728,7 @@ fn place_inner(
         .unwrap_or(0.);
     let mut features = Vec::new();
     for e in &scene.edges {
-        let text = connection_text(scene, e);
+        let text = l.typography.connection_text(scene, e);
         if text.is_empty() {
             continue;
         }
@@ -2410,26 +2414,33 @@ fn separates(label: &LabelPlacement, a: Point, b: Point) -> bool {
         && start.max(end) > lo + 6.
 }
 
+/// An intervening connector can touch the mark itself or separate the
+/// words from their line outside the center of a long caption.
+pub(crate) fn blocks_mark(r: &Route, label: &LabelPlacement) -> bool {
+    if label.knockout || r.edge == label.feature {
+        return false;
+    }
+    if label.callout {
+        return intervenes(r, &label.feature, &leader_path(label));
+    }
+    intervenes(r, &label.feature, &[label.anchor, label.bounds.center()])
+        || r.points.windows(2).any(|p| separates(label, p[0], p[1]))
+}
+
 /// A label can clear every line and still appear to belong to the wrong
 /// connector. Trace the visual association back to its attachment point.
 pub(crate) fn interrupted(l: &Layout, label: &LabelPlacement) -> bool {
     if label.knockout || !l.routes.contains_key(&label.feature) {
         return false;
     }
-    let path = [label.anchor, label.bounds.center()];
-    let leader;
-    let path: &[Point] = if label.callout {
-        leader = leader_path(label);
-        &leader
+    if label.callout {
+        let leader = leader_path(label);
+        l.routes
+            .values()
+            .any(|r| intervenes(r, &label.feature, &leader))
     } else {
-        &path
-    };
-    l.routes.values().any(|r| {
-        intervenes(r, &label.feature, path)
-            || (!label.callout
-                && r.edge != label.feature
-                && r.points.windows(2).any(|p| separates(label, p[0], p[1])))
-    })
+        l.routes.values().any(|r| blocks_mark(r, label))
+    }
 }
 
 // A caption between parallel lines should sit visibly closer to its

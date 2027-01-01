@@ -11,11 +11,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod corridors;
 mod energy;
+mod fans;
+mod typography;
 use corridors::Corridors;
 use energy::leader_cost;
 pub use energy::{LayoutEnergy, energy};
 pub(crate) use energy::{fixed_energy, path_energy, total_energy};
+pub use typography::{CaptionWrap, Typography};
 pub const GRID: f64 = 16.;
+// Compare page fit on a frame thirty lines of normal caption text high.
+const PAGE_HEIGHT: f64 = 30. * 15.;
+const PAGE_ASPECT: f64 = 1.6;
 pub(crate) fn is_class_shape(shape: &str) -> bool {
     matches!(shape, "class" | "uml_class")
 }
@@ -314,7 +320,7 @@ impl Default for LayoutOptions {
             polish_steps: 20,
             shape_budget: 4096,
             max_layer_width: 0,
-            target_aspect_ratio: 1.6,
+            target_aspect_ratio: PAGE_ASPECT,
             explore_candidates: true,
         }
     }
@@ -375,6 +381,8 @@ pub struct Layout {
     pub ports: BTreeMap<String, PortPlacement>,
     pub routes: BTreeMap<EdgeId, Route>,
     pub labels: Vec<crate::labels::LabelPlacement>,
+    #[serde(default, skip_serializing_if = "Typography::is_default")]
+    pub typography: Typography,
     pub zones: BTreeMap<String, Vec<Point>>,
     pub stability: StabilityMetrics,
     pub diagnostics: Vec<String>,
@@ -2842,14 +2850,7 @@ pub fn layout(
             return Ok(layout);
         }
     }
-    layout_pass(
-        scene,
-        options,
-        previous,
-        1.,
-        Packing::Normal,
-        Sizing::Minimum,
-    )
+    typography::layout_with_fit(scene, options, previous)
 }
 
 /// Project only the edges internal to a stratum. Its terminal dimensions
@@ -2872,6 +2873,9 @@ pub(crate) fn layout_plane(
 enum Sizing<'a> {
     Roomy,
     Minimum,
+    // Preserve a coherent branch direction while comparing new line
+    // breaks. A disqualified finalist should not displace a usable one.
+    Reflow { direction_limit: f64 },
     Plane(&'a [Point]),
 }
 struct CandidateInput<'a> {
@@ -3481,6 +3485,18 @@ pub(crate) fn intrinsic_sizes(scene: &SceneGraph, o: &LayoutOptions) -> Result<V
     compute_base_sizes(scene, &parse_pin_locks(&annotations, o)?, o)
 }
 
+fn drawing_defects(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> [usize; 6] {
+    let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, l);
+    let [interrupted, leaders, detached] = crate::labels::caption_defects(l);
+    let minimum = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+    let jogs = l
+        .routes
+        .values()
+        .map(|r| crate::labels::interior_micro_jog_count(&r.points, minimum))
+        .sum();
+    [crossings, overlaps, interrupted, leaders, detached, jogs]
+}
+
 fn layout_pass(
     scene: &SceneGraph,
     options: &LayoutOptions,
@@ -3547,6 +3563,17 @@ fn layout_pass(
         packing,
     };
     let fresh = previous.is_none() && !locks.has_pos_pin;
+    if locks.has_pos_pin
+        && previous.is_none()
+        && o.explore_candidates
+        && o.shape_budget > 0
+        && matches!(sizing, Sizing::Minimum)
+        && let Some(mut fan) = fans::pinned(scene, &annotations, o)
+    {
+        fan.cache_key = cache_key;
+        fan.cache_config = cache_config;
+        return Ok(fan);
+    }
     let can_arrange = fresh && o.explore_candidates && o.shape_budget != 0;
     let graph = if can_arrange {
         crate::presentation::eligible(scene, &base_sizes, o, spacing, false)
@@ -3695,7 +3722,7 @@ fn layout_pass(
         let mut leaders = 0.;
         for p in &layout.labels {
             if crate::labels::interrupted(layout, p) {
-                recoverable += 8. * o.weights.pill;
+                recoverable += energy::interruption_cost(o);
                 leaders += leader_cost(o, p);
             }
         }
@@ -3723,17 +3750,7 @@ fn layout_pass(
             *drawing = trial;
         }
     };
-    let defects = |l: &Layout| {
-        let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, l);
-        let [interrupted, leaders, detached] = crate::labels::caption_defects(l);
-        let minimum = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
-        let jogs = l
-            .routes
-            .values()
-            .map(|r| crate::labels::interior_micro_jog_count(&r.points, minimum))
-            .sum();
-        [crossings, overlaps, interrupted, leaders, detached, jogs]
-    };
+    let defects = |l: &Layout| drawing_defects(scene, o, l);
     let finish = |drawing: &mut Layout, cost: f64| {
         crate::routing::improve_attachments(scene, o, drawing, Some(cost));
         fit_short_captions(scene, o, drawing, true);
@@ -3763,7 +3780,8 @@ fn layout_pass(
         // Even a crossing-free candidate can collapse into a strip with
         // unreadable captions when fit to the requested viewport.
         let width = frame.w / o.target_aspect_ratio;
-        let strip = width.max(frame.h) > 450. && width.max(frame.h) > 1.6 * width.min(frame.h);
+        let strip =
+            width.max(frame.h) > PAGE_HEIGHT && width.max(frame.h) > 1.6 * width.min(frame.h);
         let needs_search = crossings > 0
             || overlaps > 0
             || bends > 2 * scene.edges.len()
@@ -4154,6 +4172,11 @@ fn layout_pass(
             energy::relax(scene, o, None, &mut trial);
         }
         let work = energy::evaluate(scene, o, &trial, false);
+        if let Sizing::Reflow { direction_limit } = sizing
+            && work.direction > direction_limit
+        {
+            return;
+        }
         if work.total() < best.total() - 1e-6
             && (matches!(comparison, Comparison::CoupledBranches)
                 || work.frame <= best.frame + 1e-6)
@@ -4206,6 +4229,41 @@ fn layout_pass(
                 out.shape_search_states += seed.search_states;
                 if let Some((trial, _, _)) = project(seed) {
                     consider(&mut out, trial);
+                }
+            }
+        }
+    }
+    let refine = scene.relations.is_empty() && !matches!(sizing, Sizing::Plane(_));
+    if refine && can_arrange && coordinated_fan && (graph.is_some() || fans::fixed_face(scene)) {
+        fans::straighten(scene, o, &mut out);
+    }
+    if refine && let Some(g) = &graph {
+        // Keep one reading direction unless another arrangement buys
+        // actual space at page fit. Compare the finished lettering too.
+        if n <= 32
+            && out.shape_search_states < o.shape_budget
+            && let Some(seed) = g.grouped_arms(
+                fans::direction_cost(scene, &out, o) > 0.
+                    || (coordinated_fan && out.ports.values().any(|p| p.side == Side::N)),
+                coordinated_fan && {
+                    let b = crate::render::bounds(scene, &out);
+                    b.w / o.target_aspect_ratio > b.h.max(PAGE_HEIGHT)
+                },
+            )
+        {
+            out.shape_search_states += seed.search_states;
+            if let Some((mut trial, true, _)) = project(seed)
+                && score(&mut trial, f64::INFINITY, 0).is_finite()
+            {
+                trial.shape_search_states = out.shape_search_states;
+                fit_short_captions(scene, o, &mut trial, true);
+                if o.polish_steps != 0 {
+                    energy::relax(scene, o, None, &mut trial);
+                }
+                fans::straighten(scene, o, &mut trial);
+                out.shape_search_states = trial.shape_search_states;
+                if fans::prefer(scene, o, &out, &trial) {
+                    out = trial;
                 }
             }
         }
@@ -4322,11 +4380,46 @@ pub(crate) fn fit_short_captions(
                 *out = trial;
                 continue;
             }
+            // A neighboring label may fill the space on the far side.
+            // Open a strip just inside one port so the two arrows have
+            // space for both labels without splitting a nearby box.
+            if can_stretch && !horizontal && label.callout {
+                let dy = (p[1].y - p[0].y).signum() * o.margin * 0.5;
+                for cut in [p[0].y + dy, p[1].y - dy] {
+                    if let Some(mut wider) =
+                        crate::routing::stretch_band(scene, &trial, false, cut, 2. * o.stub)
+                        && acceptable(&mut wider)
+                        && total_energy(scene, o, &wider) < total_energy(scene, o, out)
+                    {
+                        *out = wider;
+                        continue 'caption;
+                    }
+                }
+            }
         }
         for opposite in [false, true] {
             if let Some(mut trial) =
-                crate::routing::open_caption_band(scene, o, out, label, horizontal, opposite)
+                crate::routing::open_caption_band(scene, o, out, label, horizontal, opposite, None)
                 && acceptable(&mut trial)
+            {
+                *out = trial;
+                continue 'caption;
+            }
+        }
+        // A return with two short stubs has a much longer middle run.
+        // A small shift of the neighboring return can clear enough space
+        // for a centered caption without moving either endpoint.
+        if let [a, b, c, d] = p.as_slice()
+            && horizontal
+            && (b.x - c.x).abs() < 1e-6
+            && (a.x - b.x) * (d.x - c.x) > 0.
+            && b.distance(*c) >= label.bounds.h + 2. * o.stub
+        {
+            let mid = Point::new(b.x, (b.y + c.y) / 2.);
+            if let Some(mut trial) =
+                crate::routing::open_caption_band(scene, o, out, label, false, a.x > b.x, Some(mid))
+                && acceptable(&mut trial)
+                && total_energy(scene, o, &trial) < total_energy(scene, o, out)
             {
                 *out = trial;
                 continue 'caption;
@@ -5452,6 +5545,12 @@ fn port_indices(requests: &[PortRequest]) -> BTreeMap<&str, usize> {
         .collect_tree()
 }
 
+/// Reserve a full pitch at the corners, including when estimating a
+/// junction's height before assigning the individual ports.
+pub(crate) fn busy_face_length(count: usize, o: &LayoutOptions) -> f64 {
+    count.saturating_sub(1) as f64 * (o.port_spacing + o.margin) + 2. * o.corner.max(o.port_spacing)
+}
+
 pub(crate) fn side_index(side: Side) -> usize {
     match side {
         Side::N => 0,
@@ -5742,13 +5841,8 @@ fn grow_port_perimeters(
                 .iter()
                 .filter(|p| !matches!(p.spec, PortConstraint::FixedPos { .. }))
                 .count();
-            // Reserve a full pitch at the corners of busy faces. It can
-            // also let two branches on the far face run straight.
             if !locked && unconstrained_ports > 3 {
-                length = length.max(
-                    (unconstrained_ports - 1) as f64 * (o.port_spacing + o.margin)
-                        + 2. * o.corner.max(o.port_spacing),
-                );
+                length = length.max(busy_face_length(unconstrained_ports, o));
             }
             let mut ratios = Vec::new();
             let movable = ports
@@ -6943,6 +7037,9 @@ pub fn validate(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(),
 
 fn validate_drawing(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(), Error> {
     validate_geometry(scene, l, o)?;
+    if l.typography.enlarged && !typography::room_for_type(scene, l) {
+        return Err(Error::Layout("enlarged lettering does not fit".into()));
+    }
     if scene.zones.len() != l.zones.len()
         || scene.zones.iter().any(|z| {
             l.zones
@@ -7313,6 +7410,7 @@ pub(crate) fn project_geometry(
         .iter()
         .all(|e| canonical.routes.contains_key(&e.id))
     {
+        out.typography = canonical.typography.clone();
         for e in &scene.edges {
             out.routes
                 .insert(e.id.clone(), canonical.routes[&e.id].clone());
@@ -7337,6 +7435,9 @@ pub(crate) fn project_geometry(
         refresh_labels(scene, &mut out);
         if !crate::labels::captions_match(scene, &out, o) {
             out.labels = crate::labels::place_with_prior(scene, o, &out, Some(canonical))?;
+        }
+        if out.typography.enlarged && !typography::room_for_type(scene, &out) {
+            out.typography.enlarged = false;
         }
         out.reused_routes = out.routes.len();
     } else {
@@ -7493,7 +7594,7 @@ fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (BTreeMap<String, String
 fn refresh_labels(scene: &SceneGraph, layout: &mut Layout) {
     for label in &mut layout.labels {
         if let Some(edge) = scene.edge(&label.feature) {
-            label.text = crate::labels::connection_text(scene, edge);
+            label.text = layout.typography.connection_text(scene, edge);
         } else if let Some(node) = scene.node(&label.feature) {
             label.text = crate::labels::node_title(node);
         } else if let Some((node, port)) = label.feature.rsplit_once('#')

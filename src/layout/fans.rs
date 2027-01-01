@@ -1,0 +1,463 @@
+//! Optimize a whole face at once. Independent snaps can reverse two
+//! neighboring ports or push the last port around a corner.
+use super::*;
+
+/// A single absolute hub pin fixes the translation, leaving the choice
+/// of bank and all relative positions free. Keep every other kind of
+/// constraint on the normal pinned layout path.
+pub(super) fn pinned(
+    scene: &SceneGraph,
+    annotations: &[Vec<Annotation>],
+    o: &LayoutOptions,
+) -> Option<Layout> {
+    if scene.edges.len() + 1 != scene.nodes.len()
+        || scene.edges.len() < 3
+        || !scene.relations.is_empty()
+        || !scene.layout_rules.is_empty()
+        || o.max_layer_width != 0
+        || !typography::plain(scene)
+        || scene.edges.iter().any(|e| {
+            !e.annotations.is_empty()
+                || e.source.constraint != PortConstraint::Free
+                || e.target.constraint != PortConstraint::Free
+        })
+    {
+        return None;
+    }
+    let mut pinned = annotations
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !a.is_empty());
+    let (i, rules) = pinned.next()?;
+    let hub = &scene.nodes[i].id;
+    if pinned.next().is_some()
+        || rules.len() != 1
+        || rules[0].name != "pin"
+        || rules[0].attrs.contains_key("lock")
+        || !(scene.edges.iter().all(|e| &e.source.node == hub)
+            || scene.edges.iter().all(|e| &e.target.node == hub))
+    {
+        return None;
+    }
+    let (x, y) = position_pins(scene, annotations, o).ok()?.pins[i];
+    let center = Point::new(x?, y?);
+    let mut free = scene.clone();
+    free.nodes[i].annotations.clear();
+    let mut l = typography::layout_with_fit(&free, o, None).ok()?;
+    let old = l.nodes[hub];
+    crate::spatial::translate(&mut l, |_| Point::new(center.x - old.x, center.y - old.y));
+    l.entity_keys
+        .insert(format!("n:{hub}"), node_key(&scene.nodes[i]));
+    validate(scene, &l, o).ok()?;
+    Some(l)
+}
+
+/// A side constraint still permits sliding along the face. A named
+/// port, fixed position or order must stay with the normal port solver.
+pub(super) fn fixed_face(scene: &SceneGraph) -> bool {
+    scene.edges.len() + 1 == scene.nodes.len()
+        && scene.layout_rules.is_empty()
+        && typography::plain(scene)
+        && scene.nodes.iter().all(|n| n.annotations.is_empty())
+        && scene.edges.iter().all(|e| {
+            e.annotations.is_empty()
+                && [&e.source, &e.target].iter().all(|p| {
+                    matches!(
+                        p.constraint,
+                        PortConstraint::Free | PortConstraint::FixedSide { .. }
+                    )
+                })
+        })
+}
+
+/// A bank of inputs and a bank of outputs each have a reading direction.
+/// A source or sink with no through-flow can also use two facing columns.
+/// Count neighbors, excluding parallel sends, self-loops and fixed choices.
+pub(super) fn direction_cost(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> f64 {
+    if scene.edges.len() < 3 || o.weights.backward == 0. {
+        return 0.;
+    }
+    let mut groups = vec![[Vec::new(), Vec::new()]; scene.nodes.len()];
+    for e in &scene.edges {
+        if !e.kind.reversible() && e.source.node != e.target.node {
+            groups[scene.index(&e.source.node).unwrap()][0].push(e);
+            groups[scene.index(&e.target.node).unwrap()][1].push(e);
+        }
+    }
+    let mut cost = 0.;
+    for pair in &groups {
+        'roles: for (role, edges) in pair.iter().enumerate() {
+            if edges.len() < 3 {
+                continue;
+            }
+            let mut counts = [0usize; 4];
+            let mut facing = true;
+            let mut continuation = None;
+            for e in edges {
+                let (here, there) = if role == 0 {
+                    (&e.source, &e.target)
+                } else {
+                    (&e.target, &e.source)
+                };
+                if [here, there]
+                    .iter()
+                    .any(|p| p.port.is_some() || p.constraint != PortConstraint::Free)
+                {
+                    continue 'roles;
+                }
+                // Only compare interchangeable arms of a fork. Each peer
+                // is either a leaf or one step from the same other hub.
+                // A mesh, a parallel send or a feedback loop is different.
+                let peer = &groups[scene.index(&there.node).unwrap()];
+                if peer[1 - role].len() != 1 || peer[role].len() > 1 {
+                    continue 'roles;
+                }
+                let next = peer[role].first().map(|e| {
+                    if role == 0 {
+                        &e.target.node
+                    } else {
+                        &e.source.node
+                    }
+                });
+                if next == Some(&here.node) || continuation.replace(next).is_some_and(|v| v != next)
+                {
+                    continue 'roles;
+                }
+                let Some(p) = l.ports.get(&port_key(e, role == 0)) else {
+                    continue 'roles;
+                };
+                let side = side_index(p.side);
+                counts[side] += 1;
+                facing &= l
+                    .ports
+                    .get(&port_key(e, role != 0))
+                    .is_some_and(|q| side_index(q.side) == (side + 2) % 4);
+            }
+            let other = pair[1 - role].len();
+            let outliers = edges.len() - *counts.iter().max().unwrap();
+            if outliers == 0 {
+                continue;
+            }
+            if other == 0
+                && continuation == Some(None)
+                && facing
+                && (0..2).any(|i| {
+                    counts[i] + counts[i + 2] == edges.len()
+                        && counts[i].abs_diff(counts[i + 2]) <= 1
+                })
+            {
+                continue;
+            }
+            // A split along a continuing path interrupts the reading
+            // direction more than a group with no preceding/following step.
+            cost += outliers as f64 * o.weights.backward * if other == 0 { 0.5 } else { 1. };
+        }
+    }
+    cost
+}
+
+/// A change of reading direction should buy a noticeable increase in
+/// page scale. At equal scale, prefer fewer outliers or fewer corners.
+pub(super) fn prefer(scene: &SceneGraph, o: &LayoutOptions, out: &Layout, trial: &Layout) -> bool {
+    let best = energy::evaluate(scene, o, out, false);
+    let work = energy::evaluate(scene, o, trial, false);
+    let extent = |l: &Layout| {
+        let b = crate::render::bounds(scene, l);
+        (b.w / o.target_aspect_ratio).max(b.h)
+    };
+    let (a, b) = (extent(out), extent(trial));
+    let (before, after) = (
+        drawing_defects(scene, o, out),
+        drawing_defects(scene, o, trial),
+    );
+    (b < a * 0.94
+        || (work.direction < best.direction || work.bends < best.bends) && b <= a + 1e-6
+        || after[2] < before[2])
+        && work.total() < best.total() - 1e-6
+        && work.bends <= best.bends
+        && work.detours <= best.detours + 1e-6
+        && after.into_iter().zip(before).all(|(a, b)| a <= b)
+        && crate::labels::placements_clear(scene, trial)
+        && validate_geometry(scene, trial, o).is_ok()
+}
+
+struct Lane {
+    key: String,
+    outgoing: bool,
+    y: f64,
+    peer: usize,
+    peer_x: f64,
+    target: f64,
+    facing: bool,
+}
+
+/// Anchor the middle rows to their opposite ports. Sweep outwards from
+/// these anchors, moving the remaining ports only as far as necessary.
+/// The room left at the corners sets the minimum new height.
+fn align(lanes: &mut [Lane], hub: Rect, cap: f64, o: &LayoutOptions) -> Option<f64> {
+    let n = lanes.len();
+    if n < 2
+        || lanes.iter().any(|p| {
+            !p.facing
+                || p.outgoing != lanes[0].outgoing
+                || (p.peer_x - lanes[0].peer_x).abs() > 1e-5
+        })
+    {
+        return None;
+    }
+    if lanes
+        .windows(2)
+        .any(|p| p[1].target - p[0].target < o.port_spacing - 1e-6)
+        || lanes
+            .iter()
+            .enumerate()
+            .any(|(i, p)| lanes[..i].iter().any(|q| p.peer == q.peer))
+    {
+        return None;
+    }
+    // A small group may use the space made by a larger opposite face.
+    // Limit the visual weight of a hub even when it has many neighbors.
+    let m = n / 2;
+    let growth = if n <= 3 {
+        0.
+    } else {
+        (m + 1).clamp(4, 6) as f64 * o.port_spacing
+    };
+    let limit = (hub.h + (2. * hub.h / 3.).min(growth)).min(cap);
+    // Row i needs i slots above it and n-i-1 below. Since the targets
+    // are at least one pitch apart, the feasible rows form one interval.
+    let reach = limit * 0.5 - o.corner;
+    let first =
+        (0..n).find(|&i| lanes[i].target >= hub.y - reach + i as f64 * o.port_spacing - 1e-6)?;
+    let last = (first..n).rfind(|&i| {
+        lanes[i].target <= hub.y + reach - (n - 1 - i) as f64 * o.port_spacing + 1e-6
+    })?;
+    if first >= last
+        || first > (n - 1) / 2
+        || last < m
+        || lanes[first..=last]
+            .iter()
+            .all(|p| (p.y - p.target).abs() < 1e-6)
+    {
+        return None;
+    }
+    for p in &mut lanes[first..=last] {
+        p.y = p.target;
+    }
+    let gap = (o.port_spacing + o.margin / m as f64)
+        .min((reach + lanes[first].y - hub.y) / first.max(1) as f64)
+        .min((reach + hub.y - lanes[last].y) / (n - 1 - last).max(1) as f64)
+        .max(o.port_spacing);
+    for i in (0..first).rev() {
+        lanes[i].y = lanes[i].y.min(lanes[i + 1].y - gap);
+    }
+    for i in last + 1..n {
+        lanes[i].y = lanes[i].y.max(lanes[i - 1].y + gap);
+    }
+    let h = 2. * (o.corner + (hub.y - lanes[0].y).max(lanes[n - 1].y - hub.y));
+    Some(h.max(hub.h))
+}
+
+/// Two tall junctions can sometimes carry a return on their inner faces.
+/// Clear every intervening box, leaving the forward path on the centerline.
+fn inside_return(scene: &SceneGraph, o: &LayoutOptions, out: &Layout) -> Option<Layout> {
+    if scene.edges.len() != scene.nodes.len() {
+        return None;
+    }
+    for e in &scene.edges {
+        let (s, t) = (port_key(e, true), port_key(e, false));
+        if out.ports[&s].side != Side::N
+            || out.ports[&t].side != Side::N
+            || e.source.constraint != PortConstraint::Free
+            || e.target.constraint != PortConstraint::Free
+        {
+            continue;
+        }
+        let a = out.nodes[&e.source.node];
+        let b = out.nodes[&e.target.node];
+        if a.x <= b.x || (a.y - b.y).abs() > 1e-6 {
+            continue;
+        }
+        let y = out
+            .nodes
+            .values()
+            .filter(|r| b.x < r.x && r.x < a.x)
+            .map(|r| r.top())
+            .fold(a.y - o.port_spacing, f64::min)
+            - 2. * o.margin;
+        if y < a.top().max(b.top()) + o.corner {
+            continue;
+        }
+        let mut trial = out.clone();
+        for (id, key, r, side) in [
+            (&e.source.node, s, a, Side::W),
+            (&e.target.node, t, b, Side::E),
+        ] {
+            let port = PortPlacement::at(scene.node(id)?, r, side, y - r.top(), &key, o);
+            trial.ports.insert(key, port);
+        }
+        return Some(trial);
+    }
+    None
+}
+
+/// Only fresh, coordinated bundles enter this pass. Rebuild every
+/// attachment on a resized box, including the unchanged opposite face.
+pub(super) fn straighten(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout) {
+    if !(5..=64).contains(&scene.nodes.len())
+        || scene.edges.len() > 128
+        || out.shape_search_states >= o.shape_budget
+    {
+        return;
+    }
+    if let Some(trial) = inside_return(scene, o, out) {
+        try_bundle(scene, o, out, trial);
+        if out.shape_search_states >= o.shape_budget {
+            return;
+        }
+    }
+    let mut faces = vec![];
+    faces.resize_with(scene.nodes.len(), || [Vec::new(), Vec::new()]);
+    let mut fixed = vec![false; scene.nodes.len()];
+    let mut returns = vec![None; scene.nodes.len()];
+    for edge in &scene.edges {
+        for outgoing in [true, false] {
+            let (here, there) = if outgoing {
+                (&edge.source, &edge.target)
+            } else {
+                (&edge.target, &edge.source)
+            };
+            let i = scene.index(&here.node).unwrap();
+            let key = port_key(edge, outgoing);
+            let port = &out.ports[&key];
+            let peer = &out.ports[&port_key(edge, !outgoing)];
+            if matches!(
+                (port.side, peer.side),
+                (Side::N, Side::N) | (Side::N, Side::S) | (Side::S, Side::N)
+            ) && returns[i].is_none()
+                && !edge.kind.reversible()
+                && here.node != there.node
+                && here.port.is_none()
+            {
+                // A return over both hubs pays twice for every pixel
+                // above the higher center. Reserve its stub and clearance
+                // before choosing how many middle lanes we can align.
+                let a = out.nodes[&here.node];
+                let b = out.nodes[&there.node];
+                let cap = if port.side == peer.side {
+                    let spare =
+                        (energy::FREE_STRETCH - 1.) * a.center().manhattan_distance(b.center());
+                    spare + 2. * (a.y - a.y.min(b.y) - o.stub - o.margin)
+                } else {
+                    2. * ((a.y - b.y).abs() - 2. * o.stub - o.margin) - b.h
+                };
+                returns[i] = Some((key, cap.max(a.h)));
+                continue;
+            }
+            if !matches!(port.side, Side::E | Side::W)
+                || edge.kind.reversible()
+                || here.node == there.node
+                || here.port.is_some()
+            {
+                fixed[i] = true;
+                continue;
+            }
+            faces[i][usize::from(port.side == Side::E)].push(Lane {
+                key,
+                outgoing,
+                y: port.stub.y,
+                peer: scene.index(&there.node).unwrap(),
+                peer_x: out.nodes[&there.node].x,
+                target: peer.stub.y,
+                facing: matches!(
+                    (port.side, peer.side),
+                    (Side::E, Side::W) | (Side::W, Side::E)
+                ),
+            });
+        }
+    }
+    let mut change = None;
+    for (i, mut sides) in faces.into_iter().enumerate() {
+        let node = &scene.nodes[i];
+        if fixed[i] || crate::shapes::circular(&node.shape) {
+            continue;
+        }
+        let mut r = out.nodes[&node.id];
+        let mut moved = false;
+        // Process the larger face first so a pair on either side can
+        // take advantage of the space it created.
+        if sides[0].len() < sides[1].len() {
+            sides.swap(0, 1);
+        }
+        for lanes in &mut sides {
+            lanes.stable_sort_by(|a, b| a.y.total_cmp(&b.y));
+        }
+        // In a free star, asymmetric leaf shapes sometimes move the
+        // projected center a few pixels off the middle of the two rows.
+        // A through path or a return edge must keep its original axis.
+        let count = sides[0].len();
+        if count == scene.edges.len() && count >= 4 && count.is_multiple_of(2) {
+            let mid = (sides[0][count / 2 - 1].target + sides[0][count / 2].target) / 2.;
+            if (r.y - mid).abs() <= o.margin {
+                r.y = mid;
+            }
+        }
+        let hub = r;
+        let cap = returns[i].as_ref().map_or(f64::INFINITY, |p| p.1);
+        for lanes in &mut sides {
+            let available = if lanes.len() <= 3 { r } else { hub };
+            if let Some(height) = align(lanes, available, cap, o) {
+                r.h = r.h.max(height);
+                moved = true;
+            }
+        }
+        if !moved {
+            continue;
+        }
+        let trial = change.get_or_insert_with(|| out.clone());
+        trial.nodes.insert(node.id.clone(), r);
+        if let Some((key, _)) = &returns[i] {
+            let p = trial.ports.get_mut(key).unwrap();
+            *p = PortPlacement::at(node, r, p.side, p.stub.x - r.left(), key, o);
+        }
+        for lane in sides.into_iter().flatten() {
+            let port = trial.ports.get_mut(&lane.key).unwrap();
+            *port = PortPlacement::at(node, r, port.side, lane.y - r.top(), &lane.key, o);
+        }
+    }
+    if let Some(trial) = change {
+        try_bundle(scene, o, out, trial);
+    }
+}
+
+fn try_bundle(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout, mut trial: Layout) {
+    out.shape_search_states += 1;
+    trial.shape_search_states = out.shape_search_states;
+    trial.labels.clear();
+    if !crate::routing::coordinate_fan(scene, o, &mut trial)
+        || validate_geometry(scene, &trial, o).is_err()
+    {
+        return;
+    }
+    let Ok(labels) = crate::labels::place(scene, o, &trial) else {
+        return;
+    };
+    trial.labels = labels;
+    let cost = energy::evaluate(scene, o, out, false);
+    let work = energy::evaluate(scene, o, &trial, false);
+    let before = crate::render::bounds(scene, out);
+    let after = crate::render::bounds(scene, &trial);
+    if work.bends < cost.bends
+        && after.w <= before.w + 1e-5
+        && after.h <= before.h + 1e-5
+        && energy::improves(
+            scene,
+            &trial,
+            work,
+            &cost,
+            crate::labels::caption_defects(out),
+        )
+    {
+        *out = trial;
+    }
+}

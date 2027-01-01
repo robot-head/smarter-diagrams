@@ -1,0 +1,13 @@
+hub @pin(grid: 28, 25)
+dest0: "Verify 1" [shape: database]
+dest1: "Review 2" [shape: rect]
+dest2: "Check 3" [shape: decision]
+dest3: "Review 4" [shape: actor]
+dest4: "Team 5" [shape: decision]
+dest5: "Store 6" [shape: database]
+hub -> dest0: "verify account"
+hub -> dest1: "synchronize details"
+hub -> dest2: "approve request"
+hub -> dest3: "verify account"
+hub -> dest4: "reserve inventory"
+hub -> dest5: "synchronize details"

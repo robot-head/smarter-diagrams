@@ -1,0 +1,572 @@
+//! Verify visible improvements independently from the score that selected them.
+mod common;
+use smarter_diagrams::{
+    Diagram, Document, Layout, LayoutOptions, compile, compile_with,
+    edit::Drag,
+    layout::{self, CaptionWrap, Typography},
+    model::Side,
+    render,
+};
+
+const TRANSFER: &str = "\
+Browser -> Ledger
+Gateway -> Ledger: update metadata
+Auth -> Ledger: input
+Checkout -> Ledger
+Ledger -> API: parse
+API -> Worker: index
+Worker -> Cache: read
+Worker -> Events: apply
+Worker -> Billing: input
+Worker -> Search: notify
+";
+
+fn is_straight(d: &Diagram, edge: &str) -> bool {
+    let pts = &d.layout.routes[edge].points;
+    pts.iter().all(|p| (p.y - pts[0].y).abs() < 1e-6)
+}
+
+#[test]
+fn middle_lanes_align_without_growing_the_hub_to_the_size_of_its_column() {
+    let d = compile(TRANSFER).unwrap();
+    let o = LayoutOptions::default();
+    for edge in [
+        "Gateway->Ledger",
+        "Auth->Ledger",
+        "Ledger->API",
+        "API->Worker",
+        "Worker->Events",
+        "Worker->Billing",
+    ] {
+        assert!(is_straight(&d, edge), "{edge}");
+    }
+    for (hub, col, side) in [
+        (
+            "Ledger",
+            ["Browser", "Gateway", "Auth", "Checkout"],
+            Side::W,
+        ),
+        ("Worker", ["Cache", "Events", "Billing", "Search"], Side::E),
+    ] {
+        let r = d.layout.nodes[hub];
+        assert!(r.h < d.layout.nodes[col[3]].y - d.layout.nodes[col[0]].y);
+        let mut heights = Vec::new();
+        for leaf in col {
+            let key = if side == Side::W {
+                format!("{leaf}->{hub}:target")
+            } else {
+                format!("{hub}->{leaf}:source")
+            };
+            let p = &d.layout.ports[&key];
+            assert_eq!(p.side, side);
+            assert!((r.top() + o.corner - 1e-6..=r.bottom() - o.corner + 1e-6).contains(&p.stub.y));
+            heights.push(p.stub.y);
+        }
+        assert!(
+            heights
+                .windows(2)
+                .all(|p| p[1] - p[0] >= o.port_spacing - 1e-6)
+        );
+    }
+    assert_eq!(common::crossings(&d), 0);
+    assert_eq!(d.energy(&o).unwrap().direction, 0.);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn a_terminal_fan_can_use_two_columns_or_one_depending_on_page_shape() {
+    for incoming in [false, true] {
+        let s = ('a'..='g')
+            .map(|leaf| {
+                if incoming {
+                    format!("{leaf} -> Hub: read\n")
+                } else {
+                    format!("Hub -> {leaf}: read\n")
+                }
+            })
+            .collect::<String>();
+        let draw = |aspect| {
+            let o = LayoutOptions {
+                target_aspect_ratio: aspect,
+                ..Default::default()
+            };
+            let d = compile_with(&s, &o, None).unwrap();
+            assert_eq!(d.energy(&o).unwrap().direction, 0.);
+            assert_eq!(common::crossings(&d), 0);
+            let cx = d.layout.nodes["Hub"].x;
+            d.layout.nodes.values().filter(|p| p.x < cx).count()
+        };
+        assert!(matches!(draw(1.6), 3 | 4));
+        assert_eq!(draw(0.6), if incoming { 7 } else { 0 });
+    }
+}
+
+#[test]
+fn group_departures_when_the_hub_has_an_incoming_path() {
+    let mut s = "Queue -> Manager: remove\nManager -> Hub: apply\n".to_string();
+    for leaf in 'a'..='f' {
+        s.push_str(&format!("Hub -> {leaf}: read\n"));
+    }
+    let o = LayoutOptions::default();
+    let d = compile(&s).unwrap();
+    let e = d.energy(&o).unwrap();
+    let limited = LayoutOptions {
+        shape_budget: 1,
+        ..o.clone()
+    };
+    let a = compile_with(&s, &limited, None).unwrap();
+    assert!(a.energy(&o).unwrap().direction > e.direction);
+    assert_eq!(e.direction, 0.);
+    assert!(d.energy(&o).unwrap().total() < a.energy(&o).unwrap().total());
+    assert_eq!(d.layout.ports["Manager->Hub:target"].side, Side::W);
+    for leaf in 'a'..='f' {
+        assert_eq!(d.layout.ports[&format!("Hub->{leaf}:source")].side, Side::E);
+    }
+    assert_eq!(common::crossings(&d), 0);
+}
+
+#[test]
+fn a_wide_transfer_turns_at_the_boxes_and_keeps_both_banks_in_order() {
+    let mut s = String::new();
+    for i in 0..7 {
+        s.push_str(&format!("Input{i} -> Source: verify account\n"));
+    }
+    s.push_str(
+        "Source -> stage0: check inputs\nstage0 -> stage1: check inputs\nstage1 -> Sink: approve\n",
+    );
+    for i in 0..7 {
+        s.push_str(&format!("Sink -> Dest{i}: assign worker\n"));
+    }
+    let d = compile(&s).unwrap();
+    let n = &d.layout.nodes;
+    assert!((n["stage0"].x - n["stage1"].x).abs() < 1e-6);
+    assert!(n["stage0"].bottom() < n["stage1"].top());
+    assert!(n["Source"].x < n["stage0"].x && n["stage1"].x < n["Sink"].x);
+    assert!(is_straight(&d, "Source->stage0") && is_straight(&d, "stage1->Sink"));
+    for i in 2..=4 {
+        assert!(is_straight(&d, &format!("Input{i}->Source")));
+        assert!(is_straight(&d, &format!("Sink->Dest{i}")));
+    }
+    for i in 1..7 {
+        for bank in ["Input", "Dest"] {
+            let a = n[&format!("{bank}{}", i - 1)];
+            let b = n[&format!("{bank}{i}")];
+            assert!(a.bottom() < b.top() && (a.x - b.x).abs() < 1e-6);
+        }
+    }
+    let wide = LayoutOptions {
+        target_aspect_ratio: 4.,
+        ..Default::default()
+    };
+    let flat = compile_with(&s, &wide, None).unwrap();
+    assert!(is_straight(&flat, "stage0->stage1"));
+    assert_eq!(common::crossings(&d), 0);
+    assert!(render::bounds(&d.scene, &d.layout).w < render::bounds(&flat.scene, &flat.layout).w);
+}
+
+#[test]
+fn a_return_can_use_the_space_above_a_shorter_intermediate_step() {
+    let d = compile(include_str!("fixtures/inside-return.diagram")).unwrap();
+    let l = &d.layout;
+    for edge in ["src->stage0", "stage0->hub", "hub->src"] {
+        assert!(is_straight(&d, edge), "{edge}");
+    }
+    let back = &l.routes["hub->src"].points;
+    assert!(back[0].y + LayoutOptions::default().margin <= l.nodes["stage0"].top());
+    assert_eq!(l.ports["hub->src:source"].side, Side::W);
+    assert_eq!(l.ports["hub->src:target"].side, Side::E);
+    for i in 0..7 {
+        assert_eq!(l.ports[&format!("in{i}->src:target")].side, Side::W);
+    }
+    for i in 0..8 {
+        assert_eq!(l.ports[&format!("hub->dest{i}:source")].side, Side::E);
+    }
+    assert!(l.labels.iter().all(|p| !p.callout));
+    assert_eq!(common::crossings(&d), 0);
+    layout::validate(&d.scene, l, &LayoutOptions::default()).unwrap();
+}
+
+#[test]
+fn the_return_lane_leaves_each_destination_caption_on_its_own_row() {
+    let d = compile(include_str!("fixtures/dispatch-feedback.diagram")).unwrap();
+    let l = &d.layout;
+    assert_eq!(l.ports["hub->src:source"].side, Side::N);
+    assert_eq!(l.ports["hub->src:target"].side, Side::N);
+    for i in 0..10 {
+        let to = format!("dest{i}");
+        let edge = format!("hub->{to}");
+        let p = l.labels.iter().find(|p| p.feature == edge).unwrap();
+        assert_eq!(l.ports[&format!("{edge}:source")].side, Side::E);
+        assert!(p.horizontal && !p.callout);
+        assert!((p.anchor.y - l.ports[&format!("{edge}:target")].stub.y).abs() < 1e-6);
+        assert!(p.anchor.x < l.nodes[&to].left());
+    }
+    assert_eq!(common::crossings(&d), 0);
+    layout::validate(&d.scene, l, &LayoutOptions::default()).unwrap();
+}
+
+#[test]
+fn a_single_pinned_hub_translates_the_whole_fan() {
+    let source = "hub\nleaf1: Exchange [shape: queue]\nleaf2: Store [shape: decision]\n"
+        .to_string()
+        + &(0..8)
+            .map(|i| format!("hub -> leaf{i}: verify account\n"))
+            .collect::<String>();
+    let a = compile(&source).unwrap();
+    let pinned = source.replacen("hub\n", "hub @pin(grid: 28, 25)\n", 1);
+    let d = compile(&pinned).unwrap();
+    let center = d.layout.nodes["hub"].center();
+    assert_eq!((center.x, center.y), (448., 400.));
+    let old = a.layout.nodes["hub"];
+    for (id, node) in &a.layout.nodes {
+        let target = node.center().offset(center.x - old.x, center.y - old.y);
+        assert!(d.layout.nodes[id].center().distance(target) < 1e-6);
+    }
+    let o = LayoutOptions::default();
+    let warm = compile_with(&pinned, &o, Some(&d.layout)).unwrap();
+    assert_eq!(warm.layout.solved_nodes, 0);
+    assert_eq!(warm.to_svg(), d.to_svg());
+    let delta = a.energy(&o).unwrap().total() - d.energy(&o).unwrap().total();
+    assert!(delta.abs() < 1e-6);
+    assert_eq!(common::crossings(&d), 0);
+}
+
+#[test]
+fn explicit_endpoints_and_parallel_sends_are_not_direction_outliers() {
+    for s in [
+        "a.E -> b\na.S -> c\na.W -> d\na.N -> e\n",
+        "a -> b.W\na -> c.S\na -> d.N\na -> e.E\n",
+        "a -> b: action\na -> b: retry\na -> c: wait\na -> d: notify\n",
+        "a -> b\na -> c\na -> d\nb -> a\nc -> a\nd -> a\n",
+        "a { port one [side: E, pos: 2] }\na#one -> b: verify\na#one -> c: pass\na#one -> d: stop\n",
+    ] {
+        let d = compile(s).unwrap();
+        assert_eq!(d.energy(&Default::default()).unwrap().direction, 0., "{s}");
+    }
+}
+
+#[test]
+fn wrapping_is_a_geometry_choice_and_keeps_the_source_caption() {
+    let normal = LayoutOptions::default();
+    let d = compile(TRANSFER).unwrap();
+    let label = d
+        .layout
+        .labels
+        .iter()
+        .find(|l| l.feature == "Gateway->Ledger")
+        .unwrap();
+    assert_eq!(label.text, "update\nmetadata");
+    assert_eq!(
+        d.scene.edge("Gateway->Ledger").unwrap().label,
+        "update metadata"
+    );
+    assert!(d.layout.typography.enlarged);
+    assert!(d.to_svg().contains("update metadata"));
+    assert!(d.to_svg().contains("font-size:17px"));
+    let wide = LayoutOptions {
+        target_aspect_ratio: 3.8,
+        ..Default::default()
+    };
+    let natural = compile_with(TRANSFER, &wide, None).unwrap();
+    assert_eq!(natural.layout.typography, Typography::default());
+    assert!(
+        render::bounds(&d.scene, &d.layout).w < render::bounds(&natural.scene, &natural.layout).w
+    );
+    assert!(d.energy(&normal).unwrap().frame < natural.energy(&normal).unwrap().frame);
+    let encoded = serde_json::to_string(&d.layout).unwrap();
+    let mut decoded: Layout = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.typography, d.layout.typography);
+    layout::validate(&d.scene, &decoded, &normal).unwrap();
+    decoded.typography.wrap = CaptionWrap::Natural;
+    assert!(layout::validate(&d.scene, &decoded, &normal).is_err());
+    assert!(
+        serde_json::to_value(&natural.layout)
+            .unwrap()
+            .get("typography")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_branch_that_ends_early_stays_in_the_dispatch_column() {
+    let d = compile(include_str!("fixtures/early-exit.diagram")).unwrap();
+    let l = &d.layout;
+    let exit = l.nodes["p14"];
+    assert!(l.nodes["p2"].right() < exit.left());
+    assert!(exit.right() < l.nodes["p1"].left());
+    for peer in ["p9", "p10", "p11", "p12", "p13"] {
+        assert!((l.nodes[peer].x - exit.x).abs() < 1e-6);
+        assert!(l.nodes[peer].bottom() < exit.top());
+    }
+    for i in 9..=14 {
+        assert_eq!(l.ports[&format!("p2->p{i}:source")].side, Side::E);
+    }
+    assert_eq!(common::crossings(&d), 0);
+}
+
+#[test]
+fn a_late_input_reaches_the_split_without_breaking_the_two_banks() {
+    let d = compile(include_str!("fixtures/late-input.diagram")).unwrap();
+    let l = &d.layout;
+    assert!(is_straight(&d, "p4->p0") && is_straight(&d, "p5->p0"));
+    assert!(is_straight(&d, "p2->p1"));
+    assert_eq!(l.ports["p12->p1:target"].side, Side::N);
+    assert!(l.nodes["p12"].bottom() < l.nodes["p1"].top());
+    assert!(l.labels.iter().all(|p| !p.callout));
+    let caption = l.labels.iter().find(|p| p.feature == "p4->p0").unwrap();
+    assert_eq!(caption.text, "prepare index");
+    assert!(caption.bounds.left() > l.nodes["p4"].right());
+    assert!(caption.bounds.right() < l.nodes["p0"].left());
+    assert_eq!(common::crossings(&d), 0);
+    let e = d.energy(&Default::default()).unwrap();
+    assert_eq!((e.direction, e.detours), (0., 0.));
+}
+
+#[test]
+fn a_nested_return_can_name_its_vertical_run() {
+    let d = compile(include_str!("fixtures/nested-returns.diagram")).unwrap();
+    let l = &d.layout;
+    let label = l.labels.iter().find(|p| p.feature == "n9->n11").unwrap();
+    assert!(label.knockout && !label.horizontal && !label.callout);
+    assert_eq!(label.bounds.center(), label.anchor);
+    assert!(label.bounds.top() > l.nodes["n9"].bottom());
+    assert!(label.bounds.bottom() < l.nodes["n11"].top());
+    let outer = &l.routes["n0->n11"].points;
+    assert!(outer.windows(2).any(|s| {
+        s[0].x < label.bounds.left()
+            && s[1].x < label.bounds.left()
+            && s[0].y < label.bounds.top()
+            && s[1].y > label.bounds.bottom()
+    }));
+    assert_eq!(common::crossings(&d), 0);
+}
+
+#[test]
+fn fixed_sides_still_allow_straight_landings_but_a_shared_port_stays_put() {
+    let leaves = include_str!("fixtures/mixed-height-fan.diagram")
+        .split_once('\n')
+        .unwrap()
+        .1;
+    let sided = compile(&leaves.replace("hub -> dest", "hub.E -> dest")).unwrap();
+    for e in &sided.scene.edges {
+        assert_eq!(sided.layout.ports[&layout::port_key(e, true)].side, Side::E);
+        assert_eq!(
+            sided.layout.ports[&layout::port_key(e, false)].side,
+            Side::W
+        );
+    }
+    for middle in ["hub->dest2", "hub->dest3"] {
+        assert!(is_straight(&sided, middle));
+    }
+    let named = compile(&format!(
+        "hub {{ port send [side: E, pos: 2] }}\n{}",
+        leaves.replace("hub ->", "hub#send ->")
+    ))
+    .unwrap();
+    let l = &named.layout;
+    let p = &l.ports["hub#send"];
+    assert_eq!(p.side, Side::E);
+    assert_eq!(
+        p.point.y,
+        l.nodes["hub"].top() + 2. * LayoutOptions::default().grid
+    );
+    assert!(l.routes.values().all(|r| r.points[0] == p.point));
+    let gap = l.nodes["dest1"].y - l.nodes["dest0"].y;
+    assert!(gap < l.nodes["dest2"].h + 3. * LayoutOptions::default().margin);
+    layout::validate(&named.scene, l, &LayoutOptions::default()).unwrap();
+}
+
+#[test]
+fn isolated_tall_shapes_do_not_set_the_pitch_for_every_row() {
+    let d = compile(include_str!("fixtures/mixed-height-fan.diagram")).unwrap();
+    let n = &d.layout.nodes;
+    let pitch = n["dest1"].y - n["dest0"].y;
+    let margin = LayoutOptions::default().margin;
+    assert!(pitch < n["dest2"].h + 3. * margin);
+    for i in 1..6 {
+        let a = n[&format!("dest{}", i - 1)];
+        let b = n[&format!("dest{i}")];
+        assert!(a.bottom() + 3. * margin <= b.top() + 1e-6);
+        assert!((b.y - a.y - pitch).abs() < 1e-6);
+    }
+    assert!(is_straight(&d, "hub->dest2") && is_straight(&d, "hub->dest3"));
+}
+
+#[test]
+fn opposite_arrows_have_captions_outside_the_pair() {
+    let d = compile(include_str!("fixtures/opposing-captions.diagram")).unwrap();
+    let l = &d.layout;
+    let label = |edge| l.labels.iter().find(|p| p.feature == edge).unwrap();
+    let send = label("p12->p13");
+    let confirm = label("p13->p12");
+    for p in [send, confirm] {
+        assert!(!p.callout && !p.horizontal);
+        assert!(p.anchor.y > l.nodes["p12"].bottom());
+        assert!(p.anchor.y < l.nodes["p13"].top());
+    }
+    assert!(send.bounds.right() < send.anchor.x);
+    assert!(send.anchor.x < confirm.anchor.x);
+    assert!(confirm.anchor.x < confirm.bounds.left());
+    // A third line formerly entered at the bottom and crossed the mark
+    // connecting "send notification" to the downward arrow.
+    assert_eq!(l.ports["p1->p12:target"].side, Side::W);
+    assert_eq!(common::crossings(&d), 0);
+}
+
+#[test]
+fn a_long_reply_fits_between_the_two_boxes_without_a_crossing_leader() {
+    let source = include_str!("fixtures/opposed-return.diagram");
+    let d = compile(source).unwrap();
+    let label = |id| d.layout.labels.iter().find(|p| p.feature == id).unwrap();
+    let reply = label("n2->n1");
+    let forward = label("n1->n2");
+    assert_eq!(reply.text, "update\nmetadata");
+    assert_eq!(forward.text, "audit");
+    assert!(reply.bounds.right() < reply.anchor.x);
+    assert!(reply.anchor.x < forward.anchor.x);
+    assert!(forward.anchor.x < forward.bounds.left());
+    assert!(d.layout.labels.iter().all(|p| !p.callout));
+    assert_eq!(common::crossings(&d), 0);
+    let warm = compile_with(source, &Default::default(), Some(&d.layout)).unwrap();
+    assert_eq!(warm.to_svg(), d.to_svg());
+}
+
+#[test]
+fn parallel_arrows_share_the_clearance_needed_for_two_inline_captions() {
+    let d = compile(include_str!("fixtures/parallel-captions.diagram")).unwrap();
+    let labels = &d.layout.labels;
+    assert!(labels.iter().all(|p| !p.callout));
+    let label = |edge| labels.iter().find(|p| p.feature == edge).unwrap();
+    let a = label("hub->dest1");
+    let b = label("hub->dest1~1");
+    for p in [a, b] {
+        assert_eq!(p.text, "move to queue");
+        assert!(p.knockout && is_straight(&d, &p.feature));
+        assert!((p.bounds.center().y - p.anchor.y).abs() < 1e-6);
+    }
+    assert!(a.bounds.bottom() + 6. <= b.bounds.top() + 1e-6);
+    assert_eq!(common::crossings(&d), 0);
+}
+
+#[test]
+fn identifier_breaks_preserve_spelling_through_drag_and_reopen() {
+    let source = include_str!("fixtures/identifier-transfer.diagram");
+    let mut doc = Document::new(source).unwrap();
+    let d = doc.snapshot();
+    let svg = d.to_svg();
+    let label = |d: &Diagram, edge: &str| {
+        d.layout
+            .labels
+            .iter()
+            .find(|p| p.feature == edge)
+            .unwrap()
+            .clone()
+    };
+    for (edge, wrapped) in [
+        ("hub->dest3", "resubmission.\nrequest.authorised"),
+        ("stage0->stage1", "VerifyRequestHas\nBeenSuccessful"),
+    ] {
+        let original = &d.scene.edge(edge).unwrap().label;
+        assert_eq!(label(&d, edge).text, wrapped);
+        assert_eq!(wrapped.replace('\n', ""), *original);
+        assert!(svg.contains(original));
+    }
+    assert_eq!(doc.source(), source);
+    let old = label(&d, "hub->dest3");
+    let target = old.bounds.center().offset(-0.25, 0.);
+    let mut gesture = doc.begin_drag().unwrap();
+    gesture.update_label(&old.feature, target).unwrap();
+    gesture.settle().unwrap();
+    doc.commit_drag(&gesture).unwrap();
+    let saved = compile(doc.source()).unwrap();
+    let new = label(&saved, &old.feature);
+    assert!(new.bounds.center().distance(target) < 1e-6);
+    assert_eq!(old.text, new.text);
+    assert_eq!(saved.layout.typography, d.layout.typography);
+    let warm = compile_with(doc.source(), doc.options(), Some(&saved.layout)).unwrap();
+    assert_eq!(warm.to_svg(), saved.to_svg());
+}
+
+#[test]
+fn the_layout_budget_and_authored_text_take_precedence() {
+    for shape_budget in [0, 1, 2, 3, 4, 8] {
+        let o = LayoutOptions {
+            shape_budget,
+            ..Default::default()
+        };
+        let d = compile_with(TRANSFER, &o, None).unwrap();
+        assert!(d.layout.shape_search_states <= shape_budget);
+        if shape_budget == 0 {
+            assert_eq!(d.layout.typography, Typography::default());
+        }
+        layout::validate(&d.scene, &d.layout, &o).unwrap();
+    }
+    let off = LayoutOptions {
+        explore_candidates: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        compile_with(TRANSFER, &off, None)
+            .unwrap()
+            .layout
+            .typography,
+        Typography::default()
+    );
+    let d = compile(&TRANSFER.replace("update metadata", "\"update\\nmetadata\"")).unwrap();
+    let expected = &d.scene.edge("Gateway->Ledger").unwrap().label;
+    let p = d
+        .layout
+        .labels
+        .iter()
+        .find(|l| l.feature == "Gateway->Ledger")
+        .unwrap();
+    assert_eq!(p.text, *expected);
+    assert!(expected.contains('\n'));
+}
+
+#[test]
+fn warm_compiles_and_canvas_edits_keep_the_chosen_breaks() {
+    let mut doc = Document::new(TRANSFER).unwrap();
+    let start = doc.snapshot();
+    let warm = compile_with(TRANSFER, doc.options(), Some(&start.layout)).unwrap();
+    assert_eq!(warm.layout.solved_nodes, 0);
+    assert_eq!(warm.layout.reused_routes, start.scene.edges.len());
+    assert_eq!(warm.to_svg(), start.to_svg());
+    let caption = |d: &Diagram| {
+        d.layout
+            .labels
+            .iter()
+            .find(|l| l.feature == "Gateway->Ledger")
+            .unwrap()
+            .clone()
+    };
+    let old = caption(&start);
+    let mut gesture = doc.begin_drag().unwrap();
+    let target = old.bounds.center().offset(-2., -1.);
+    gesture.update_label(&old.feature, target).unwrap();
+    gesture.settle().unwrap();
+    doc.commit_drag(&gesture).unwrap();
+    let d = doc.snapshot();
+    assert_eq!(d.layout.routes, start.layout.routes);
+    assert_eq!(caption(&d).text, old.text);
+    assert_eq!(caption(&d).bounds.center(), target);
+    assert!(doc.source().contains("update metadata"));
+    let reopened = compile(doc.source()).unwrap_or_else(|e| panic!("{e}\n{}", doc.source()));
+    assert!(caption(&reopened).bounds.center().distance(target) < 1e-6);
+    assert_eq!(caption(&reopened).text, old.text);
+    let mut drag = doc.begin_drag().unwrap();
+    let p = d.layout.nodes["Search"].center().offset(8., 4.);
+    drag.update(&[Drag {
+        node: "Search".to_string(),
+        position: p,
+    }])
+    .unwrap();
+    drag.settle().unwrap();
+    let d = drag.snapshot();
+    assert_eq!(caption(&d).text, old.text);
+    assert!(d.layout.nodes["Search"].center().distance(p) < 1e-6);
+    doc.commit_drag(&drag).unwrap();
+    let reopened = compile(doc.source()).unwrap();
+    assert!(reopened.layout.nodes["Search"].center().distance(p) < 1e-6);
+    assert_eq!(caption(&reopened).text, old.text);
+}

@@ -3705,8 +3705,12 @@ pub(crate) fn readable_concept(
                 let leaves: Vec<_> = (0..n).filter(|&i| i != hub).collect();
                 if place_nodes {
                     let leaf_width = leaves.iter().map(|&i| rects[i].w).fold(0., f64::max);
-                    let step = leaves.iter().map(|&i| rects[i].h).fold(0., f64::max)
-                        + (caption_height + o.margin).max(4. * o.margin);
+                    let step = crate::presentation::branch_pitch(
+                        o,
+                        leaves.iter().map(|&i| rects[i].h),
+                        caption_height,
+                        1.,
+                    );
                     let gap = (rects[hub].w + leaf_width) / 2.
                         + crate::presentation::branch_gap(o, leaves.len(), caption_width);
                     rects[hub].x = if fan_out { 0. } else { gap };

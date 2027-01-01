@@ -28,7 +28,7 @@ const checkSvg = require('./check-rendered-svg.cjs');
   await energy.locator('#energy-total[value]').waitFor();
   const initialScore = await readEnergy();
   assert(initialScore.total > 0);
-  assert.deepEqual(Object.keys(initialScore.terms), ['wire', 'bends', 'detours', 'crossings', 'captions', 'frame', 'movement']);
+  assert.deepEqual(Object.keys(initialScore.terms), ['wire', 'bends', 'detours', 'direction', 'crossings', 'captions', 'frame', 'movement']);
   const termTotal = Object.values(initialScore.terms).reduce((a, b) => a + b, 0);
   assert(Math.abs(initialScore.total - termTotal) < 1e-6);
   const palette = () => page.locator('#canvas > svg').getAttribute('data-explicit-theme');

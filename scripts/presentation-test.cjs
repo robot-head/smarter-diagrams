@@ -19,6 +19,45 @@ module.exports = async (browser, base) => {
     'connector crosses plane heading', 'arrowhead crosses plane heading', 'connector enters node silhouette']) {
     assert(collisions.includes(diagnostic + ': probe'), diagnostic);
   }
+  // A large drawing can use bigger lettering without changing the size
+  // of captions in a neighboring SVG. Check actual ink at both zooms.
+  const transfer = await page.evaluate(async () => {
+    const {layout_json, render_svg} = await import(new URL('./pkg/smarter_diagrams.js', location.href));
+    const source = [
+      'Browser -> Ledger', 'Gateway -> Ledger: update metadata', 'Auth -> Ledger: input',
+      'Checkout -> Ledger', 'Ledger -> API: parse', 'API -> Worker: index', 'Worker -> Cache: read',
+      'Worker -> Events: apply', 'Worker -> Billing: input', 'Worker -> Search: notify',
+    ].join('\n');
+    const layout = JSON.parse(layout_json(source));
+    const svg = render_svg(source);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:absolute;visibility:hidden;left:-10000px';
+    host.innerHTML = render_svg('a -> b: read') + svg;
+    document.body.append(host);
+    try {
+      const [plain, large] = host.querySelectorAll('svg');
+      const size = (root, cls) => parseFloat(getComputedStyle(root.querySelector(cls)).fontSize);
+      const sizes = [plain, large].map(root => [size(root,'.connection-label'), size(root,'.node-title')]);
+      const clipped = [];
+      const view = large.viewBox.baseVal;
+      for (const scale of [1, Math.min(720/view.width, 450/view.height)]) {
+        large.style.width = view.width * scale + 'px';
+        large.style.height = view.height * scale + 'px';
+        for (const caption of large.querySelectorAll('[data-label]')) {
+          const {feature, bounds: r} = layout.labels.find(l => l.feature === caption.dataset.label);
+          const b = caption.querySelector('text').getBBox();
+          if (b.x < r.x-r.w/2 || b.x+b.width > r.x+r.w/2 || b.y < r.y-r.h/2 || b.y+b.height > r.y+r.h/2) {
+            clipped.push(feature);
+          }
+        }
+      }
+      return {svg, sizes, clipped, caption: layout.labels.find(l => l.feature === 'Gateway->Ledger').text};
+    } finally { host.remove(); }
+  });
+  assert.deepEqual(transfer.sizes, [[15,16], [16,17]]);
+  assert.deepEqual(transfer.clipped, []);
+  assert.equal(transfer.caption, 'update\nmetadata');
+  assert.deepEqual(await page.evaluate(checkSvg, transfer.svg), []);
   const mesh = 'a: Service A\nb: Service B\nc: Service C\nx: Store X [shape: database]\ny: Store Y [shape: database]\nz: Store Z [shape: database]\n' + ['a','b','c'].flatMap(a=>['x','y','z'].map(b=>`${a} -> ${b}: access\n`)).join('');
   await page.locator('#source').fill(mesh);await page.click('#render');
   await page.waitForFunction(()=>document.querySelectorAll('#canvas [data-node]').length===6);
