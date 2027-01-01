@@ -1,4 +1,5 @@
 //! Transactional canvas gestures: preview and commit share one validated diagram.
+use crate::collections::StableSort;
 use crate::{
     Diagram, Error, compile_with,
     edit::{self, DiagramEditOp, Drag, PinExpr, Placement},
@@ -28,17 +29,8 @@ impl DragSession {
         revision: u64,
         options: LayoutOptions,
     ) -> Result<Self, Error> {
-        let mut anchors = baseline.parse.source.to_string();
-        // Capture automatic positions once. Otherwise adding the first pin can
-        // disable shape search and change unrelated nodes on a subsequent render.
-        for node in &baseline.scene.nodes {
-            anchors = edit::anchor_geometry(
-                &anchors,
-                &node.id,
-                baseline.layout.nodes[&node.id],
-                options.grid,
-            )?;
-        }
+        // Freeze automatic positions once, in the active layout layer.
+        let anchors = edit::anchor_geometry(&baseline, &options)?;
         Ok(Self {
             prepared: baseline.clone(),
             baseline,
@@ -120,64 +112,54 @@ impl DragSession {
             return Ok(self.baseline.clone());
         }
         let mut ops = Vec::new();
-        let mut broken: BTreeSet<(NodeId, bool)> = BTreeSet::new();
-        for r in &self.baseline.scene.relations {
+        let mut broken = [BTreeSet::<&str>::new(), BTreeSet::new()];
+        let mut breaks = Vec::new();
+        let scene = &self.baseline.scene;
+        let layout = &self.baseline.layout;
+        for r in &scene.relations {
             let is_x = edit::relation_constrains_x(r);
-            let is_row = r.axis == Axis::Row;
-            let disp = |node: &str| {
-                let Some(rect) = self.baseline.layout.nodes.get(node) else {
+            let axis = (r.axis == Axis::Row) as usize;
+            let disp = |id: &str| {
+                let Some(rect) = layout.nodes.get(id) else {
                     return 0.;
                 };
-                let old = rect.center();
-                let new = moved.get(node).copied().unwrap_or(old);
-                if is_x { new.x - old.x } else { new.y - old.y }
+                let p = moved.get(id).copied().unwrap_or_else(|| rect.center());
+                if is_x { p.x - rect.x } else { p.y - rect.y }
             };
-            for id in moved.keys() {
-                if r.members.contains(id)
-                    && r.members
-                        .iter()
-                        .any(|peer| (disp(peer) - disp(id)).abs() > 1e-7)
+            // A disagreement with any peer is witnessed by one of the
+            // two extremal displacements, even in a multi-selection.
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for id in &r.members {
+                let d = disp(id);
+                lo = lo.min(d);
+                hi = hi.max(d);
+            }
+            for id in &r.members {
+                let d = disp(id);
+                if moved.contains_key(id)
+                    && (d - lo > 1e-7 || hi - d > 1e-7)
+                    && broken[axis].insert(id)
                 {
-                    broken.insert((id.clone(), is_row));
+                    breaks.push((id.as_str(), r.axis));
                 }
             }
         }
-        loop {
-            let mut changed = false;
-            for r in &self.baseline.scene.relations {
-                if !r.distribute {
-                    continue;
-                }
-                let is_row = r.axis == Axis::Row;
-                let remaining: Vec<&str> = r
-                    .members
-                    .iter()
-                    .filter(|m| !broken.contains(&(m.to_string(), is_row)))
-                    .map(String::as_str)
-                    .collect();
-                let min_remaining = if r.gap_grid.is_some() { 2 } else { 3 };
-                if remaining.len() >= min_remaining
-                    && remaining.len() < r.members.len()
-                    && !edit::distribute_subset_valid(
-                        r,
-                        &remaining,
-                        &self.baseline.layout.nodes,
-                        &moved,
-                        self.options.grid,
-                    )
-                {
-                    for m in remaining {
-                        changed |= broken.insert((m.to_string(), is_row));
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        for (node, is_row) in broken {
-            let axis = if is_row { Axis::Row } else { Axis::Col };
-            ops.push(DiagramEditOp::BreakAlignment { node, axis });
+        edit::relax_distributions(
+            scene,
+            layout,
+            &moved,
+            &self.options,
+            &mut broken,
+            true,
+            |id, axis| breaks.push((id, axis)),
+        );
+        breaks.stable_sort_by_key(|&(id, axis)| (id, axis == Axis::Row));
+        for (id, axis) in breaks {
+            ops.push(DiagramEditOp::BreakAlignment {
+                node: id.to_owned(),
+                axis,
+            });
         }
         for (id, position) in &moved {
             ops.push(DiagramEditOp::PinNode {
@@ -189,7 +171,13 @@ impl DragSession {
                 size_lock: None,
             });
         }
-        let source = edit::apply_ops(&self.anchors, &ops, Placement::Layout)?.source;
+        let source = edit::apply_ops_in(
+            &self.anchors,
+            &ops,
+            Placement::Layout,
+            self.options.variant.as_deref(),
+        )?
+        .source;
         // Compile the anchored geometry with the last validated layout supplying
         // attachment switching costs and checked route reuse.
         let mut candidate = compile_with(&source, &self.options, Some(&self.prepared.layout))?;
@@ -408,13 +396,14 @@ impl DragSession {
             if old.bounds.center().distance(position) < 1e-7 {
                 return Ok(self.baseline.clone());
             }
-            let source = edit::apply_ops(
+            let source = edit::apply_ops_in(
                 &self.anchors,
                 &[DiagramEditOp::MoveLabel {
                     edge: feature.into(),
                     position,
                 }],
                 Placement::Layout,
+                self.options.variant.as_deref(),
             )?
             .source;
             let mut next = (*self.baseline).clone();
@@ -445,12 +434,13 @@ impl DragSession {
     pub fn reset_label(&mut self, feature: &str) -> Result<(), Error> {
         self.valid = false;
         let result = (|| {
-            let source = edit::apply_ops(
+            let source = edit::apply_ops_in(
                 &self.baseline.parse.source,
                 &[DiagramEditOp::ResetLabel {
                     edge: feature.into(),
                 }],
                 Placement::Layout,
+                self.options.variant.as_deref(),
             )?
             .source;
             let mut next = (*self.baseline).clone();

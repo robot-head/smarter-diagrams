@@ -54,7 +54,7 @@ The plain leaf-label incremental path verifies declaration identity and shifts s
 
 ## Canvas gestures
 
-`edit::synthesize_drag` consumes `Drag { node, position }` values in **pixel coordinates**. It prefers peer snaps within 6 px, container-relative anchors within 6 grid units, then a rounded 16 px grid pin. A 24 px breakaway removes conflicting alignment membership in the same transaction. Apply the resulting operation list with `Document::edit`.
+`edit::synthesize_drag` takes `Drag { node, position }` values in **pixel coordinates**. It prefers peer snaps within 6 px, then nearby relative anchors, then a rounded grid pin. The default grid is 16 px. For a custom grid or named layout, call `edit::synthesize_drag_with_options(scene, layout, drags, document.options())`. Apply the resulting operation list with `Document::edit`. Editing a named layout writes the new coordinates into that variant and leaves the default pins intact.
 
 For a continuous canvas gesture, use `Document::begin_drag()`, update its `DragSession` with precise pixel coordinates, and display `session.snapshot()`. `Document::commit_drag(&session)` saves that exact validated snapshot in one undo step. A stale session or invalid placement cannot commit. Returning to the starting position is a no-op.
 
@@ -80,7 +80,7 @@ Instead of re-solving all routes from scratch on every pointer frame, the router
 
 ### 3. Direct caption tethering & orthogonal leaders
 
-Edge captions track straight lines, simple elbows, and obstacle detours without jumping away on neighboring node moves:
+Move the pointer over a caption, arrowhead or connector to highlight the entire connection. Focusing a linked caption also highlights it. The editor matches the connection ID, so two arrows labeled “retry” can be traced separately. In an exported drawing, follow the short stem to its dot on the line, the inline gap or the longer callout leader.
 
 - When you drag a caption (`preview.update_label(...)`), the canvas attaches an orthogonal dashed leader bent cleanly around nearby node bodies, using the exact same leader segments for collision checks and rendering.
 - Nearby diagonal positions and a bounded tether let captions slide smoothly as attached nodes move. Double-clicking a dragged caption resets it to automatic placement (`preview.reset_label`).
@@ -98,6 +98,12 @@ Open the **Grid & snap** toolbar menu in the playground to toggle visual authori
 Drag a connection label in the Playground to reposition it without moving nodes or rerouting connections. Its center is saved as `@label(x: ..., y: ...)` in pixel coordinates and survives reopening. Double-click the label to restore automatic placement. Each completed move or reset is one Undo step; Escape cancels a drag. Invalid placements retain the last valid preview.
 
 Rust hosts can use `session.update_label(edge_id, position)` and `session.reset_label(edge_id)` before `document.commit_drag(&session)`.
+
+## Inspect the layout
+
+Open **Layout energy** below the Playground canvas. Each bar shows a term's share of the [total score](/language/layout#layout-energy). Try dragging a node off a straight path and releasing it. Check how the connector length, bends and movement change. Use **Undo** to see the previous breakdown again.
+
+Compare layouts of the same diagram with the same settings and starting positions. A higher score can be worth the cost when you want to emphasize a particular connection.
 
 ## Grid, alignment and spacing
 

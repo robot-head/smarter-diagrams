@@ -10,7 +10,20 @@ module.exports=async(browser,base)=>{
  let g=await begin('gateway');await move(g,273.25,55.5);let held=await box('gateway');assert.equal(held.x,272);assert.equal(held.y,48);await page.mouse.up();assert.deepEqual(await box('gateway'),held);await page.click('#undo');assert.equal(await source(),original);
  g=await begin('gateway');await move(g,273.25,55.5);await page.keyboard.down('Alt');await page.clock.runFor(17);held=await box('gateway');assert(Math.abs(held.x-273.25)<.03&&Math.abs(held.y-55.5)<.03,'Alt bypass must update the held preview');await page.mouse.up();await page.keyboard.up('Alt');assert.deepEqual(await box('gateway'),held);await page.click('#undo');
  await page.locator('.snap-options summary').click();await page.getByRole('checkbox',{name:'Snap to grid',exact:true}).uncheck();await page.getByRole('checkbox',{name:'Align & equal spacing',exact:true}).check();await page.locator('.snap-options summary').click();
- g=await begin('gateway');await move(g,271,4);held=await box('gateway');assert.equal(held.y,0);assert(Math.abs(held.x-271)<.03);assert(await page.locator('[data-snap-guides] line').count()>0);await move(g,271,8);assert.equal((await box('gateway')).y,0,'alignment remains latched through small pointer movements');await move(g,271,16);assert(Math.abs((await box('gateway')).y-16)<.03,'alignment releases beyond its breakaway threshold');await move(g,271,4);held=await box('gateway');await page.mouse.up();assert.deepEqual(await box('gateway'),held);assert.equal(await page.locator('[data-snap-guides] line').count(),0);await page.click('#undo');
+ // Probe vertical hysteresis away from the horizontal equal-spacing guide.
+ g=await begin('gateway');
+ const freeX=g.wx+31;
+ await move(g,freeX,4);held=await box('gateway');
+ assert.equal(held.y,0);
+ assert(Math.abs(held.x-freeX)<.03);
+ assert(await page.locator('[data-snap-guides] line').count()>0);
+ await move(g,freeX,8);
+ assert.equal((await box('gateway')).y,0,'alignment remains latched through small pointer movements');
+ await move(g,freeX,16);
+ assert(Math.abs((await box('gateway')).y-16)<.03,'alignment releases beyond its breakaway threshold');
+ await move(g,freeX,4);held=await box('gateway');await page.mouse.up();
+ assert.deepEqual(await box('gateway'),held);
+ assert.equal(await page.locator('[data-snap-guides] line').count(),0);await page.click('#undo');
  const worker=await box('worker'),gateway=await box('gateway'),db=await box('db'),gap=worker.x-worker.w/2-gateway.x-gateway.w/2,target=worker.x+worker.w/2+gap+db.w/2;
  g=await begin('db');await move(g,target+4,0);held=await box('db');assert(Math.abs(held.x-target)<.03,'equal spacing uses clear edge-to-edge gaps');const measures=await page.locator('[data-snap-guides] text').allTextContents();assert(measures.length>=2&&measures.every(v=>Math.abs(parseFloat(v)-gap)<.1));await page.mouse.up();assert.deepEqual(await box('db'),held);await page.click('#undo');
  await page.locator('.snap-options summary').click();await page.getByRole('checkbox',{name:'Align & equal spacing',exact:true}).uncheck();await page.getByRole('checkbox',{name:'Snap to grid',exact:true}).check();await page.getByRole('combobox',{name:'Grid spacing',exact:true}).selectOption('32');await page.locator('.snap-options summary').click();

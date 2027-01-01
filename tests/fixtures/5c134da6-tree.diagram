@@ -1,0 +1,19 @@
+n0: Browser
+n1: Gateway
+n2: Auth [shape: queue]
+n3: Checkout
+n4: Ledger
+n5: API [shape: cache]
+n6: Worker
+n7: Cache
+n8: Events
+n9: Billing
+n0 -> n1: accept
+n0 -> n2
+n1 -> n3: write
+n3 -> n4: events
+n0 -> n5: apply
+n0 -> n6: audit
+n0 -> n7
+n4 -> n8: events
+n6 -> n9: write

@@ -84,7 +84,18 @@ broker: Event log [shape: queue] {
 broker#orders -> worker.W: consume
 ```
 
-Declare `side`, `order`, `ratio` or `pos` on a `port` to choose its tier. Named ports are shared anchors: all uses refer to the same port definition. Incompatible side constraints on the same port are diagnosed. Stronger compatible endpoint constraints merge with the declaration.
+Declare `side`, `order`, `ratio` or `pos` on a `port` to choose its tier. Stronger compatible endpoint constraints merge with the declaration. The compiler checks corner clearance, spacing and clockwise order, including declared ports with no connections.
+
+All uses of a named port share one physical attachment. The branches can follow a common line from the port to the first turn. The router keeps their separate captions on the individual branches. Two lines that coincide all the way to the same destination still count as an overlap. Use distinct ports for separate channels between the same pair of nodes.
+
+```diagram
+broker: Event log [shape: queue] {
+  port orders [side: E, ratio: 0.5]
+}
+broker#orders -> index: index
+broker#orders -> worker: consume
+broker#orders -> archive: persist
+```
 
 ## SQL record slots
 

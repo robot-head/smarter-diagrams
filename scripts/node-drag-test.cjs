@@ -21,6 +21,19 @@ module.exports=async function nodeDragTests(browser,page,base){
   });
   assert(preview.unchanged&&preview.redo,'preview must preserve document revision, source and redo history');assert.match(preview.redone,/@pin/);
   assert.deepEqual(await page.evaluate(require('./check-rendered-svg.cjs'),preview.svg),[],'preview uses the routed compiler output');
+  const equivalent=await page.evaluate(async()=>{
+    const {WasmDocument}=await import(new URL('./pkg/smarter_diagrams.js',location.href));
+    const original='a -> b: read\n@layout(demo) { a @pin(grid: 0,0) }\n';
+    const doc=WasmDocument.new_with_options(original,JSON.stringify({variant:'demo',grid:12}));
+    try {
+      const positions=JSON.stringify([{node:'a',position:{x:7.5,y:93.25}}]);
+      const expected=doc.preview_drag(positions);
+      doc.drag(positions);
+      const exact=expected===doc.svg();
+      return exact && doc.undo() && doc.source()===original;
+    } finally { doc.free(); }
+  });
+  assert(equivalent,'one-shot drag matches the preview on a custom grid and named variant');
 
   const original=await source(page),initial=await begin(page),scale=await page.locator('#canvas-controls output').textContent();
   const route=await page.locator('path.edge').first().getAttribute('d');
@@ -32,11 +45,41 @@ module.exports=async function nodeDragTests(browser,page,base){
   assert(await page.locator('[data-node="gateway"] [data-silhouette]').evaluate(body=>{const b=body.getBoundingClientRect();return document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)?.closest('[data-node]')?.dataset.node==='gateway'}),'moved node remains painted outside the original SVG extents');
   assert.equal(await page.evaluate(()=>getSelection().toString()),'','drag must not select SVG labels');
   assert.equal(await page.locator('[data-node="gateway"] text').evaluate(el=>getComputedStyle(el).userSelect),'none');
-  await page.locator('.canvas-panel').screenshot({path:'artifacts/live-drag/mouse-during.png'});
+  // A locator screenshot scrolls the panel into view. Moving the page
+  // under a captured pointer would change the requested drop position.
+  await page.screenshot({path:'artifacts/live-drag/mouse-during.png',clip:await page.locator('.canvas-panel').boundingBox()});
   await page.mouse.up();const committed=await source(page);assert.match(committed,/@pin/);const dropped=await geometry(page);assert.deepEqual(dropped,held,'drop must keep the exact preview and camera');
   await page.click('#undo');assert.equal(await source(page),original,'one undo restores the whole gesture');const revision=await page.locator('#status').textContent();
   await page.click('#undo');assert.equal(await page.locator('#status').textContent(),revision,'previews must not add hidden undo steps');
   await page.click('#redo');assert.equal(await source(page),committed);await page.click('#undo');
+
+  // The mouse can stay still while a wheel scroll moves the page under it.
+  // The preview should follow the grab point and match the eventual commit.
+  await page.setViewportSize({width:1360,height:720});
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const grab = await begin(page);
+  await page.mouse.move(grab.point.x, grab.point.y + 64 * grab.scale);
+  await waitMoved(page,'gateway',64);
+  const heldBeforeScroll = await geometry(page);
+  await page.evaluate(() => window.scrollBy(0, 44));
+  await frames(page);
+  const scrolled = await geometry(page);
+  assert.equal(await page.evaluate(() => window.scrollY), 44);
+  assert(Math.abs(scrolled.point.y - heldBeforeScroll.point.y) < 1, 'scroll keeps the preview under the pointer');
+  await page.locator('#canvas').dispatchEvent('wheel', {ctrlKey:true, deltaY:-10});
+  await frames(page);
+  const enlarged = await geometry(page);
+  assert(enlarged.scale > scrolled.scale);
+  assert(Math.hypot(enlarged.point.x - scrolled.point.x, enlarged.point.y - scrolled.point.y) < 1,
+    'zoom keeps the preview under the pointer');
+  assert.equal(await source(page), original);
+  await page.mouse.up();
+  assert.deepEqual(await geometry(page), enlarged, 'release after scroll and zoom commits the visible preview');
+  await page.click('#undo');
+  assert.equal(await source(page), original);
+  await page.setViewportSize({width:1360,height:900});
+  await page.getByRole('button',{name:'Fit diagram',exact:true}).click();
+  await page.evaluate(() => window.scrollTo(0, 0));
 
   for(const cancel of ['Escape','pointercancel']){
     if(cancel==='pointercancel')await page.locator('#canvas').evaluate(el=>el.addEventListener('pointerdown',event=>window.qaDragPointer=event.pointerId,{once:true}));
@@ -53,7 +96,7 @@ module.exports=async function nodeDragTests(browser,page,base){
   await page.locator('#canvas').evaluate(el=>el.scrollLeft=160);
   const pan=await page.locator('#canvas').evaluate(el=>el.scrollLeft),zoomed=await begin(page);
   await page.mouse.move(zoomed.point.x+32*zoomed.scale,zoomed.point.y+64*zoomed.scale,{steps:5});await waitMoved(page,'gateway',64);
-  assert(Math.abs((await geometry(page)).center.x-272)<1,'scrolled/zoomed pointer coordinates preserve the grab offset');
+  assert(Math.abs((await geometry(page)).center.x-zoomed.center.x-32)<1,'scrolled/zoomed pointer coordinates preserve the grab offset');
   assert.equal(await page.locator('#canvas').evaluate(el=>el.scrollLeft),pan,'preview preserves horizontal pan');await page.mouse.up();await page.click('#undo');
   const outside=await begin(page),canvasBox=await page.locator('#canvas').boundingBox();
   await page.mouse.move(canvasBox.x-24,outside.point.y+96*outside.scale,{steps:5});await page.mouse.up();

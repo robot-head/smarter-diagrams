@@ -1,0 +1,8 @@
+ui: Web { token: Session store; ui: Browser; ui -> token: POST }
+svc: Application { users: User service; api: Order service; pay: Payments; api -> users: lookup; api -> pay: submit }
+data: Stores { items: Receipts [shape: database]; logs: Activity [shape: database]; users: User database [shape: database]; items -> logs: archive }
+svc.users -> data.users: read
+svc.users -> data.logs: add event
+data.users -> svc.api: status
+ui.token -> svc.api: read
+svc.pay -> data.items: store

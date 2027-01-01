@@ -1358,9 +1358,19 @@ impl Statechart {
 
 /// Render a standalone queue [`Simulation`] frame directly into SVG (for headless GIF/APNG export).
 pub fn simulation_frame_svg(diagram: &Diagram, sim: &Simulation) -> String {
-    let mut svg = render::svg_with_decorations(
+    simulation_frame_svg_with_theme(diagram, sim, None)
+}
+
+/// Render a queue simulation using an optional export palette.
+pub fn simulation_frame_svg_with_theme(
+    diagram: &Diagram,
+    sim: &Simulation,
+    theme: Option<&ThemePalette>,
+) -> String {
+    let mut svg = render::svg_themed_with_decorations(
         &diagram.scene,
         &diagram.layout,
+        theme,
         |_| true,
         |n, r| {
             let mut s = String::new();

@@ -1,0 +1,17 @@
+n0: "Organization membership service 0" [shape: database] @pin(grid: 0,0)
+n1: "Organization membership service 1" [shape: database] @pin(grid: 24,0)
+n2: "Worker 2" [shape: queue] @pin(grid: 48,0)
+n3: "Worker 3" [shape: queue] @pin(grid: 0,16)
+n4: "Worker 4" [shape: queue] @pin(grid: 24,16)
+n5: "Organization membership service 5" [shape: rect] @pin(grid: 48,16)
+n6: "Validate request 6" [shape: cache] @pin(grid: 0,32)
+n7: "Cache 7" [shape: rect] @pin(grid: 24,32)
+n0 -> n1: validate organization access
+n1 -> n2: read through
+n2 -> n3: send
+n3 -> n4: retry
+n4 -> n5: retry
+n5 -> n6: read through
+n6 -> n7: validate organization access
+n0 -> n7: validate organization access
+n2 -> n6: read through

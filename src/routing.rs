@@ -1,24 +1,42 @@
 //! Direction-state A* on an orthogonal visibility lattice and conservative channel nudging.
-use crate::{Error, layout::*, model::*};
+use crate::collections::{CollectTree, StableSort};
+use crate::{
+    Error,
+    layout::*,
+    model::*,
+    spatial::{self, Indexed, RectIndex},
+};
 use std::{cmp::Ordering, collections::BinaryHeap};
+
+pub(crate) mod groups;
+
 #[derive(Clone, Copy)]
 struct Queue {
     f: f64,
+    priority: f64,
     g: f64,
-    x: f64,
-    y: f64,
-    dir: usize,
+    point: Point,
     state: usize,
 }
-fn cmp_f_desc(a: f64, b: f64) -> Ordering {
-    // Quantize finite f-scores at 1e-6 so near-ties form a transitive total order
-    // while preferring larger g on equal-cost plateaus.
-    if a.is_finite() && b.is_finite() && a.abs() <= 1e9 && b.abs() <= 1e9 {
-        let qa = (a * 1e6).round() as i128;
-        let qb = (b * 1e6).round() as i128;
-        return qb.cmp(&qa);
+impl Queue {
+    fn new(f: f64, g: f64, point: Point, state: usize) -> Self {
+        // Quantize once at insertion. The exact score is still needed for
+        // pruning. Keeping the key as a float avoids integer saturation for
+        // large costs and preserves ordering outside the near-tie range.
+        let priority = if f.abs() <= 1e9 {
+            let rounded = (f * 1e6).round();
+            if rounded == 0. { 0. } else { rounded / 1e6 }
+        } else {
+            f
+        };
+        Self {
+            f,
+            priority,
+            g,
+            point,
+            state,
+        }
     }
-    b.total_cmp(&a)
 }
 impl PartialEq for Queue {
     fn eq(&self, b: &Self) -> bool {
@@ -33,11 +51,14 @@ impl PartialOrd for Queue {
 }
 impl Ord for Queue {
     fn cmp(&self, b: &Self) -> Ordering {
-        cmp_f_desc(self.f, b.f)
+        b.priority
+            .total_cmp(&self.priority)
             .then_with(|| self.g.total_cmp(&b.g))
-            .then_with(|| b.x.to_bits().cmp(&self.x.to_bits()))
-            .then_with(|| b.y.to_bits().cmp(&self.y.to_bits()))
-            .then_with(|| b.dir.cmp(&self.dir))
+            // Preserve the tie order across the origin. Float bit patterns
+            // reverse the ordering of negative coordinates.
+            .then_with(|| b.point.x.total_cmp(&self.point.x))
+            .then_with(|| b.point.y.total_cmp(&self.point.y))
+            .then_with(|| (b.state % 4).cmp(&(self.state % 4)))
             .then_with(|| b.state.cmp(&self.state))
     }
 }
@@ -64,19 +85,14 @@ fn endpoint_obstacles(scene: &SceneGraph, l: &Layout, e: &Edge, margin: f64) -> 
     out
 }
 fn strict_lca(scene: &SceneGraph, a: &str, b: &str) -> Option<String> {
-    let b_anc = ancestors(scene, b);
-    let mut cur = scene
-        .index(a)
-        .and_then(|i| scene.nodes[i].parent.as_deref());
-    while let Some(parent_id) = cur {
-        if b_anc.contains(parent_id) {
-            return Some(parent_id.to_string());
-        }
-        cur = scene
-            .index(parent_id)
-            .and_then(|i| scene.nodes[i].parent.as_deref());
-    }
-    None
+    let na = parent_ids(scene, a).count();
+    let nb = parent_ids(scene, b).count();
+    // Align the two paths by depth. The first shared parent is
+    // the innermost enclosure both endpoints have in common.
+    parent_ids(scene, a)
+        .skip(na.saturating_sub(nb))
+        .zip(parent_ids(scene, b).skip(nb.saturating_sub(na)))
+        .find_map(|(x, y)| (x == y).then(|| x.to_owned()))
 }
 fn carve_rect_for_stubs(rect: Rect, stubs: &[(Point, Point)], margin: f64) -> Vec<Rect> {
     let mut pieces = vec![rect];
@@ -126,42 +142,57 @@ fn carve_rect_for_stubs(rect: Rect, stubs: &[(Point, Point)], margin: f64) -> Ve
         .collect()
 }
 pub fn obstacles(scene: &SceneGraph, l: &Layout, e: &Edge, margin: f64) -> Vec<Rect> {
+    obstacles_in(scene, l, e, margin, None)
+}
+
+// Search needs every obstacle. For an existing path, only the boxes
+// within its inflated envelope can invalidate a segment.
+fn obstacles_in(
+    scene: &SceneGraph,
+    l: &Layout,
+    e: &Edge,
+    margin: f64,
+    near: Option<(&RectIndex, Rect)>,
+) -> Vec<Rect> {
     let mut exclude = ancestors(scene, &e.source.node);
     exclude.extend(ancestors(scene, &e.target.node));
-    exclude.insert(e.source.node.clone());
-    exclude.insert(e.target.node.clone());
-    let mut bodies: Vec<_> = scene
-        .nodes
-        .iter()
-        .filter(|n| !exclude.contains(&n.id))
-        .map(|n| l.nodes[&n.id].inflate(margin))
-        .collect();
     let stubs = stub_pairs(l, e);
-    for n in &scene.nodes {
+    let mut bodies = Vec::new();
+    let mut bands = Vec::new();
+    let mut visit = |n: &Node| {
         let r = l.nodes[&n.id];
-        // Reserve container headers and SQL table title bands as solid obstacles
-        // with port-side apertures carved where an endpoint stub attaches.
-        if let Some(header) = crate::layout::container_header_rect_with_ports(n, r, &l.ports)
-            && exclude.contains(&n.id)
-        {
-            bodies.extend(carve_rect_for_stubs(
+        let excluded = n.id == e.source.node || n.id == e.target.node || exclude.contains(&n.id);
+        if !excluded {
+            bodies.push(r.inflate(margin));
+        } else if let Some(header) = container_header_rect_with_ports(n, r, &l.ports) {
+            bands.extend(carve_rect_for_stubs(
                 header.inflate(margin / 2.),
                 &stubs,
                 margin,
             ));
         }
-        if let Some(title) = crate::layout::sql_table_title_rect(n, r) {
-            if exclude.contains(&n.id) {
-                bodies.extend(carve_rect_for_stubs(
+        if let Some(title) = sql_table_title_rect(n, r) {
+            if excluded {
+                bands.extend(carve_rect_for_stubs(
                     title.inflate(margin / 2.),
                     &stubs,
                     margin,
                 ));
             } else {
-                bodies.push(title.inflate(margin));
+                bands.push(title.inflate(margin));
             }
         }
+    };
+    if let Some((index, bounds)) = near {
+        for entry in index.hits(bounds.inflate(margin + 1e-6)) {
+            visit(&scene.nodes[entry.id]);
+        }
+    } else {
+        for n in &scene.nodes {
+            visit(n);
+        }
     }
+    bodies.extend(bands);
     if let Some(lca) = strict_lca(scene, &e.source.node, &e.target.node)
         && let Some(c_rect) = l.nodes.get(&lca).copied()
     {
@@ -225,7 +256,25 @@ pub fn obstacles(scene: &SceneGraph, l: &Layout, e: &Edge, margin: f64) -> Vec<R
     }
     bodies
 }
-fn route_crossings_and_overlaps(
+/// Opposite elbows can form a false four-way junction without any
+/// positive-length overlap or proper crossing. A deliberate fork at a
+/// shared port has one arm in common, so only count opposite quadrants.
+pub(crate) fn touching_elbows(a: &[Point], b: &[Point]) -> bool {
+    for p in a.windows(3) {
+        let mid = p[1];
+        for q in b.windows(3) {
+            if mid.manhattan_distance(q[1]) < 1e-6
+                && (p[0].x + p[2].x - 2. * mid.x) * (q[0].x + q[2].x - 2. * mid.x) < 0.
+                && (p[0].y + p[2].y - 2. * mid.y) * (q[0].y + q[2].y - 2. * mid.y) < 0.
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn route_crossings_and_overlaps(
     scene: &SceneGraph,
     l: &Layout,
 ) -> (usize, usize, std::collections::BTreeSet<String>, Vec<Point>) {
@@ -256,7 +305,7 @@ fn route_crossings_and_overlaps(
                             Point::new(p[0].x, q[0].y)
                         };
                         cross_pts.push(pt);
-                    } else if collinear_overlap(p[0], p[1], q[0], q[1]) > 1e-6 {
+                    } else if unwanted_overlap(scene, l, id_a, id_b, p, q) > 1e-6 {
                         overlaps += 1;
                         pair_conflict = true;
                         let pt = Point::new((p[0].x + p[1].x) / 2., (p[0].y + p[1].y) / 2.);
@@ -299,28 +348,31 @@ fn polyline_length(points: &[Point]) -> f64 {
 fn route_total_length(routes: &std::collections::BTreeMap<String, Route>) -> f64 {
     routes.values().map(|r| polyline_length(&r.points)).sum()
 }
-#[allow(clippy::too_many_arguments)]
+
+/// The initial pass can reuse a route and tries harder before reporting
+/// an infeasible edge. A failed reroute can keep the existing drawing.
+enum RoutingPass<'a> {
+    Initial(Option<&'a Layout>),
+    Trial,
+}
+
 fn route_single_edge(
     scene: &SceneGraph,
     o: &LayoutOptions,
-    prior: Option<&Layout>,
+    pass: RoutingPass<'_>,
     l: &Layout,
     e: &Edge,
-    used_ports: &std::collections::BTreeSet<String>,
     history: &CongestionHistory,
-    allow_prior: bool,
 ) -> Result<(Route, bool), Error> {
     let a = l.ports[&port_key(e, true)].clone();
     let b = l.ports[&port_key(e, false)].clone();
     let annotations = effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref());
-    if allow_prior
-        && let Some(old) = prior
+    if let RoutingPass::Initial(Some(old)) = pass
         && old.ports.get(&a.key) == Some(&a)
         && old.ports.get(&b.key) == Some(&b)
         && annotations.is_empty()
         && let Some(r) = old.routes.get(&e.id)
         && route_is_valid(scene, l, e, r, o.margin)
-        && route_conflict_counts(l, &e.id, &r.points).1 == 0
         && {
             let (cur_cnt, cur_sev) = route_proximity_penalty(l, &e.id, &r.points, o.lane_spacing);
             let (old_cnt, old_sev) = route_proximity_penalty(old, &e.id, &r.points, o.lane_spacing);
@@ -339,20 +391,40 @@ fn route_single_edge(
     }
     // Future mandatory shafts are congestion costs, not hard obstacles:
     // explicit geometry may require a crossing, but must stay feasible.
-    let mut congestion = l.clone();
+    let mut congestion = std::borrow::Cow::Borrowed(l);
     let mut unrouted_ports = std::collections::BTreeSet::new();
+    let can_share =
+        e.source.port.is_some() || e.target.port.is_some() || e.id.starts_with("summary:");
     for other in &scene.edges {
-        if other.id != e.id && !l.routes.contains_key(&other.id) {
+        if other.id == e.id {
+            continue;
+        }
+        if !l.routes.contains_key(&other.id) {
             unrouted_ports.insert(port_key(other, true));
             unrouted_ports.insert(port_key(other, false));
+        } else if can_share {
+            // A* starts beyond the mandatory stub. A branch can leave a
+            // shared port along the existing exit, then turn on a new lane.
+            // Keep every subsequent run in the congestion calculation.
+            let same = |key: &str| key == a.key || key == b.key;
+            let from = same(&port_key(other, true));
+            let to = same(&port_key(other, false));
+            if from != to {
+                let route = congestion.to_mut().routes.get_mut(&other.id).unwrap();
+                let runs = coalesced(&route.points);
+                if runs.len() >= 2 {
+                    let start = usize::from(from);
+                    route.points = runs[start..runs.len() - usize::from(to)].to_vec();
+                }
+            }
         }
     }
-    for key in used_ports {
-        if key == &a.key || key == &b.key || !unrouted_ports.contains(key) {
+    for key in &unrouted_ports {
+        if key == &a.key || key == &b.key {
             continue;
         }
         if let Some(p) = l.ports.get(key) {
-            congestion.routes.insert(
+            congestion.to_mut().routes.insert(
                 format!("@reserved-port:{key}"),
                 Route {
                     edge: key.clone(),
@@ -389,27 +461,7 @@ fn route_single_edge(
         && dir(a.side) == opposite(dir(b.side))
         && distance >= max_stub_span - 1e-6
     {
-        let mid = Point::new((a.stub.x + b.stub.x) / 2., (a.stub.y + b.stub.y) / 2.);
-        let mut points = if nx.abs() > 0. {
-            vec![
-                a.point,
-                a.stub,
-                Point::new(mid.x, a.stub.y),
-                Point::new(mid.x, b.stub.y),
-                b.stub,
-                b.point,
-            ]
-        } else {
-            vec![
-                a.point,
-                a.stub,
-                Point::new(a.stub.x, mid.y),
-                Point::new(b.stub.x, mid.y),
-                b.stub,
-                b.point,
-            ]
-        };
-        dedup_points(&mut points);
+        let points = balanced_points(&a, &b);
         let proposed = Route {
             edge: e.id.clone(),
             points,
@@ -419,8 +471,8 @@ fn route_single_edge(
     } else {
         None
     };
-    let balanced_segs = build_existing_segments(&congestion, 1.0, history);
     let clear_balanced = balanced.as_ref().filter(|points| {
+        let balanced_segs = build_existing_segments(&congestion, 1.0, history);
         points.windows(2).enumerate().all(|(idx, p)| {
             let nd = if (p[0].y - p[1].y).abs() < 1e-6 {
                 if p[1].x >= p[0].x { 0 } else { 2 }
@@ -522,7 +574,7 @@ fn route_single_edge(
         )
     {
         let index = index as usize;
-        if index == 0 || index + 2 >= points.len() {
+        if index == 0 || index >= points.len().saturating_sub(2) || !(lane * o.grid).is_finite() {
             return Err(Error::Layout(
                 "only internal route segments can be nudged".into(),
             ));
@@ -568,7 +620,7 @@ fn route_single_edge(
     {
         let mut pts = [vec![a.point], points, vec![b.point]].concat();
         dedup_points(&mut pts);
-        if route_conflict_counts(l, &e.id, &pts).1 == 0 {
+        if route_conflict_counts(scene, l, &e.id, &pts).1 == 0 {
             route.points = pts;
         }
     }
@@ -577,24 +629,45 @@ fn route_single_edge(
     {
         // Congestion costs can favor a direction-state walk that revisits
         // a vertex. Keep the simple geometry contract before aesthetics.
-        let mut clear = l.clone();
-        clear.routes.clear();
-        if let Ok(points) = search(
-            a.stub,
-            b.stub,
-            dir(a.side),
-            opposite(dir(b.side)),
-            &obs,
-            &clear,
-            o,
-        ) {
+        let retry = |obstacles: &[Rect], routed: &Layout| {
+            let points = search(
+                a.stub,
+                b.stub,
+                dir(a.side),
+                opposite(dir(b.side)),
+                obstacles,
+                routed,
+                o,
+            )
+            .ok()?;
             let mut candidate = Route {
                 edge: e.id.clone(),
                 points: [vec![a.point], points, vec![b.point]].concat(),
             };
             dedup_points(&mut candidate.points);
-            if route_is_valid(scene, l, e, &candidate, o.margin) {
-                route = candidate;
+            route_is_valid(scene, l, e, &candidate, o.margin).then_some(candidate)
+        };
+        let mut clear = l.clone();
+        clear.routes.clear();
+        if let Some(candidate) = retry(&obs, &clear) {
+            return Ok((candidate, false));
+        }
+        if matches!(pass, RoutingPass::Initial(_)) {
+            // The shortest clear path may share a run with an earlier
+            // edge. Restore congestion, but forbid cutting across our
+            // own exit or arrow. Leave each tip on the boundary so the
+            // edge can turn there or continue straight.
+            for port in [&a, &b] {
+                let mut stub = spatial::span(port.point, port.stub);
+                if stub.w == 0. {
+                    stub.w = 2. * o.margin.max(1.);
+                } else {
+                    stub.h = 2. * o.margin.max(1.);
+                }
+                obs.push(stub);
+            }
+            if let Some(candidate) = retry(&obs, &congestion) {
+                return Ok((candidate, false));
             }
         }
     }
@@ -606,7 +679,9 @@ fn route_single_edge(
     }
     Ok((route, false))
 }
+#[allow(clippy::too_many_arguments)]
 fn route_pair_crossings(
+    scene: &SceneGraph,
     l: &Layout,
     id_a: &str,
     id_b: &str,
@@ -646,7 +721,7 @@ fn route_pair_crossings(
                         if vicinity_centers.iter().any(|c| pt.distance(*c) <= radius) {
                             *stub_cross += 1;
                         }
-                    } else if collinear_overlap(p[0], p[1], q[0], q[1]) > 1e-6 {
+                    } else if unwanted_overlap(scene, l, edge_id, other_id, p, q) > 1e-6 {
                         *total_ovlp += 1;
                     }
                 }
@@ -665,7 +740,7 @@ fn route_pair_crossings(
                 if vicinity_centers.iter().any(|c| pt.distance(*c) <= radius) {
                     stub_cross += 1;
                 }
-            } else if collinear_overlap(p[0], p[1], q[0], q[1]) > 1e-6 {
+            } else if unwanted_overlap(scene, l, id_a, id_b, p, q) > 1e-6 {
                 total_ovlp += 1;
             }
         }
@@ -718,12 +793,7 @@ fn caption_anchors_ok(l: &Layout, edge_id: &str, pts: &[Point]) -> bool {
 /// Port-swap trials (each reroutes the pair twice) allowed per `route_all` on
 /// graphs with more than 12 edges.
 const SWAP_TRIAL_BUDGET: usize = 12;
-fn swap_edge_ports(
-    scene: &SceneGraph,
-    o: &LayoutOptions,
-    l: &mut Layout,
-    used_ports: &std::collections::BTreeSet<String>,
-) -> usize {
+fn swap_edge_ports(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> usize {
     let radius = 4. * o.stub;
     let swappable_endpoint = |ep: &Endpoint| -> bool {
         ep.port.is_none()
@@ -741,33 +811,58 @@ fn swap_edge_ports(
                         && (a.attrs.contains_key("x") || a.attrs.contains_key("y")))
             })
     };
-    let mut port_node: std::collections::BTreeMap<String, String> =
-        std::collections::BTreeMap::new();
-    for n in &scene.nodes {
+    // Index the slots once. Slides and adjacent swaps stay on one
+    // face. A swap across faces is only accepted as a final repair.
+    #[derive(Clone)]
+    struct Slot {
+        key: String,
+        owner: Option<(usize, bool)>,
+    }
+    let mut faces = vec![[const { Vec::new() }; 4]; scene.nodes.len()];
+    let mut add = |i: usize, key: String, owner| {
+        if let Some(p) = l.ports.get(&key) {
+            let face = match p.side {
+                Side::E => 0,
+                Side::W => 1,
+                Side::S => 2,
+                Side::N => 3,
+            };
+            faces[i][face].push(Slot { key, owner });
+        }
+    };
+    for (i, n) in scene.nodes.iter().enumerate() {
         for p in n.ports.values() {
-            port_node.insert(format!("{}#{}", n.id, p.id), n.id.clone());
+            add(i, format!("{}#{}", n.id, p.id), None);
         }
     }
-    for e in &scene.edges {
-        port_node.insert(port_key(e, true), e.source.node.clone());
-        port_node.insert(port_key(e, false), e.target.node.clone());
-    }
-    let mut owners_by_key: std::collections::BTreeMap<String, Vec<(usize, bool)>> =
-        std::collections::BTreeMap::new();
     for (ei, e) in scene.edges.iter().enumerate() {
-        owners_by_key
-            .entry(port_key(e, true))
-            .or_default()
-            .push((ei, true));
-        owners_by_key
-            .entry(port_key(e, false))
-            .or_default()
-            .push((ei, false));
+        let free = !has_fixed_route_or_label(e);
+        for (source, ep) in [(true, &e.source), (false, &e.target)] {
+            if let Some(i) = scene.index(&ep.node) {
+                add(
+                    i,
+                    port_key(e, source),
+                    (free && swappable_endpoint(ep)).then_some((ei, source)),
+                );
+            }
+        }
+    }
+    for slots in faces.iter_mut().flatten() {
+        slots.stable_sort_by(|a, b| a.key.cmp(&b.key));
+        // Shared and named ports stay fixed even when every contributing
+        // endpoint would be free to move in isolation.
+        slots.dedup_by(|a, b| {
+            if a.key != b.key {
+                return false;
+            }
+            b.owner = None;
+            true
+        });
     }
     // At most 4 sweeps; each accepts the first improving swap/slide and restarts.
     let small = scene.edges.len() <= 12;
     let mut trials_left: usize = if small { usize::MAX } else { SWAP_TRIAL_BUDGET };
-    let mut tabu: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    let mut tabu = Vec::new();
     let mut total_swaps = 0;
     for _sweep in 0..4 {
         let mut improved = false;
@@ -777,11 +872,10 @@ fn swap_edge_ports(
         }
         let cur_g_len = route_total_length(&l.routes);
         // Edges worth moving: crossed/overlapping, wrapped (3+ bends) or long detours.
-        let involved: std::collections::BTreeSet<usize> = scene
+        let involved: Vec<bool> = scene
             .edges
             .iter()
-            .enumerate()
-            .filter(|(_, e)| {
+            .map(|e| {
                 cur_crossed.contains(&e.id)
                     || l.routes.get(&e.id).is_some_and(|r| {
                         let c = coalesced(&r.points);
@@ -793,57 +887,67 @@ fn swap_edge_ports(
                         c.len() >= 5 || (direct >= 48. && len > 2.8 * direct)
                     })
             })
-            .map(|(ei, _)| ei)
             .collect();
-        if involved.is_empty() {
+        if !involved.contains(&true) {
             break;
         }
-        for node in &scene.nodes {
-            for side in [Side::E, Side::W, Side::S, Side::N] {
-                #[derive(Clone)]
-                struct Slot {
-                    coord: f64,
-                    key: String,
-                    owner: Option<(usize, bool)>,
-                }
-                let mut slots: Vec<Slot> = Vec::new();
-                let mut face_involved = false;
-                for (key, port) in &l.ports {
-                    if port_node.get(key) != Some(&node.id) || port.side != side {
-                        continue;
+        for (node, body) in faces.iter_mut().zip(&scene.nodes) {
+            // A crossing between two links incident on the same body
+            // can be removed by exchanging which side they approach.
+            // Only consider the two free ends of an isolated crossing.
+            let mut across = Vec::new();
+            if cur_g_cross == 1 && cur_g_ovlp == 0 && !body.container && body.ports.is_empty() {
+                for slot in node.iter().flatten() {
+                    if let Some((i, src)) = slot.owner {
+                        let edge = &scene.edges[i];
+                        let ep = if src { &edge.source } else { &edge.target };
+                        if ep.constraint == PortConstraint::Free
+                            && cur_crossed.contains(&edge.id)
+                            && !edge.id.starts_with("summary:")
+                        {
+                            across.push(slot.clone());
+                        }
                     }
-                    let owners: &[(usize, bool)] =
-                        owners_by_key.get(key).map_or(&[], |v| v.as_slice());
-                    face_involved |= owners.iter().any(|(ei, _)| involved.contains(ei));
-                    let owner = if owners.len() == 1 {
-                        let (ei, is_src) = owners[0];
-                        let e = &scene.edges[ei];
-                        let ep = if is_src { &e.source } else { &e.target };
-                        (swappable_endpoint(ep) && !has_fixed_route_or_label(e))
-                            .then_some((ei, is_src))
-                    } else {
-                        None
-                    };
-                    let coord = match side {
-                        Side::N | Side::S => port.point.x,
-                        Side::E | Side::W => port.point.y,
-                    };
-                    slots.push(Slot {
-                        coord,
-                        key: key.clone(),
-                        owner,
-                    });
                 }
-                if !face_involved || slots.len() < 2 {
+                // More arrows than faces means a dedicated fan has to
+                // stack its attachments. Keep the order chosen for the
+                // whole fan when trying an exchange across a corner.
+                let stacked_fan = node.iter().flatten().count() > node.len()
+                    && [false, true].into_iter().any(|out| {
+                        node.iter()
+                            .flatten()
+                            .all(|slot| slot.owner.is_some_and(|(_, src)| src == out))
+                    });
+                if stacked_fan
+                    || across.len() != 2
+                    || l.ports[&across[0].key].side == l.ports[&across[1].key].side
+                {
+                    across.clear();
+                }
+            }
+            for slots in node.iter_mut().chain([&mut across]) {
+                if slots.len() < 2
+                    || !slots
+                        .iter()
+                        .any(|s| s.owner.is_some_and(|(i, _)| involved[i]))
+                {
                     continue;
                 }
-                slots.sort_by(|a, b| a.coord.total_cmp(&b.coord).then(a.key.cmp(&b.key)));
+                let coord = |s: &Slot| {
+                    let port = &l.ports[&s.key];
+                    match port.side {
+                        Side::N | Side::S => port.point.x,
+                        Side::E | Side::W => port.point.y,
+                    }
+                };
+                slots.stable_sort_by(|a, b| coord(a).total_cmp(&coord(b)).then(a.key.cmp(&b.key)));
                 for idx in 0..slots.len().saturating_sub(1) {
-                    let (Some((ei1, _)), Some((ei2, _))) = (slots[idx].owner, slots[idx + 1].owner)
+                    let (Some((ei1, src1)), Some((ei2, src2))) =
+                        (slots[idx].owner, slots[idx + 1].owner)
                     else {
                         continue;
                     };
-                    if ei1 == ei2 || (!involved.contains(&ei1) && !involved.contains(&ei2)) {
+                    if ei1 == ei2 || (!involved[ei1] && !involved[ei2]) {
                         continue;
                     }
                     let e1 = &scene.edges[ei1];
@@ -854,6 +958,7 @@ fn swap_edge_ports(
                     let p2 = l.ports[key2].clone();
                     let vicinity = [p1.point, p2.point];
                     let (old_stub_c, old_tot_c, old_ovlp) = route_pair_crossings(
+                        scene,
                         l,
                         &e1.id,
                         &e2.id,
@@ -869,7 +974,7 @@ fn swap_edge_ports(
                     }
                     // Larger graphs: never retry a pair that already failed and
                     // bound the total number of (4-search) swap trials.
-                    let pair_id = (key1.clone(), key2.clone());
+                    let pair_id = ((ei1, src1), (ei2, src2));
                     if !small && tabu.contains(&pair_id) {
                         continue;
                     }
@@ -882,10 +987,12 @@ fn swap_edge_ports(
                     for &(first_e, second_e) in &[(e1, e2), (e2, e1)] {
                         let mut trial = l.clone();
                         if let Some(slot1) = trial.ports.get_mut(key1) {
+                            slot1.side = p2.side;
                             slot1.point = p2.point;
                             slot1.stub = p2.stub;
                         }
                         if let Some(slot2) = trial.ports.get_mut(key2) {
+                            slot2.side = p1.side;
                             slot2.point = p1.point;
                             slot2.stub = p1.stub;
                         }
@@ -894,12 +1001,10 @@ fn swap_edge_ports(
                         let Ok((r_first, _)) = route_single_edge(
                             scene,
                             o,
-                            None,
+                            RoutingPass::Trial,
                             &trial,
                             first_e,
-                            used_ports,
                             &CongestionHistory::default(),
-                            false,
                         ) else {
                             continue;
                         };
@@ -907,12 +1012,10 @@ fn swap_edge_ports(
                         let Ok((r_second, _)) = route_single_edge(
                             scene,
                             o,
-                            None,
+                            RoutingPass::Trial,
                             &trial,
                             second_e,
-                            used_ports,
                             &CongestionHistory::default(),
-                            false,
                         ) else {
                             continue;
                         };
@@ -953,12 +1056,10 @@ fn swap_edge_ports(
                                     if let Ok((cr, _)) = route_single_edge(
                                         scene,
                                         o,
-                                        None,
+                                        RoutingPass::Trial,
                                         &cascade,
                                         ce,
-                                        used_ports,
                                         &CongestionHistory::default(),
-                                        false,
                                     ) && route_is_valid(scene, &cascade, ce, &cr, o.margin)
                                         && caption_anchors_ok(&cascade, &ce.id, &cr.points)
                                     {
@@ -974,6 +1075,7 @@ fn swap_edge_ports(
                             }
                         }
                         let (new_stub_c, new_tot_c, new_ovlp) = route_pair_crossings(
+                            scene,
                             &trial,
                             &e1.id,
                             &e2.id,
@@ -999,6 +1101,8 @@ fn swap_edge_ports(
                             perimeter_wrap_count(scene, &trial) <= perimeter_wrap_count(scene, l);
                         if (g_better || stub_better)
                             && wrap_ok
+                            && (p1.side == p2.side
+                                || (g_cross == 0 && g_ovlp == 0 && g_len <= cur_g_len + 64.))
                             && best_trial
                                 .as_ref()
                                 .is_none_or(|(_, bgo, bgc, btc, bsc, blen)| {
@@ -1020,7 +1124,7 @@ fn swap_edge_ports(
                         break;
                     }
                     if !small {
-                        tabu.insert(pair_id);
+                        tabu.push(pair_id);
                     }
                 }
                 if improved {
@@ -1097,12 +1201,10 @@ fn swap_edge_ports(
                                     if let Ok((cr, _)) = route_single_edge(
                                         scene,
                                         o,
-                                        None,
+                                        RoutingPass::Trial,
                                         &run,
                                         ce,
-                                        used_ports,
                                         &CongestionHistory::default(),
-                                        false,
                                     ) && route_is_valid(scene, &run, ce, &cr, o.margin)
                                         && caption_anchors_ok(&run, &ce.id, &cr.points)
                                     {
@@ -1154,7 +1256,48 @@ fn swap_edge_ports(
     }
     total_swaps
 }
-pub(crate) fn route_conflict_counts(l: &Layout, edge_id: &str, pts: &[Point]) -> (usize, usize) {
+/// Measure a conflict between two coalesced straight runs. A named or
+/// contracted port has one physical exit. Its branches necessarily share
+/// the first run up to the earlier turn. A later overlap or a completely
+/// coincident direct route still counts as a conflict.
+pub(crate) fn unwanted_overlap(
+    scene: &SceneGraph,
+    l: &Layout,
+    a_id: &str,
+    b_id: &str,
+    p: &[Point],
+    q: &[Point],
+) -> f64 {
+    let length = collinear_overlap(p[0], p[1], q[0], q[1]);
+    if length <= 1e-6 {
+        return 0.;
+    }
+    let (Some(a), Some(b)) = (scene.edge(a_id), scene.edge(b_id)) else {
+        return length;
+    };
+    let mut shared = false;
+    for source in [true, false] {
+        let key = port_key(a, source);
+        if let Some(port) = l.ports.get(&key)
+            && p.iter().any(|x| x.distance(port.point) < 1e-6)
+            && q.iter().any(|x| x.distance(port.point) < 1e-6)
+            && (key == port_key(b, true) || key == port_key(b, false))
+        {
+            if shared {
+                return length;
+            }
+            shared = true;
+        }
+    }
+    if shared { 0. } else { length }
+}
+
+pub(crate) fn route_conflict_counts(
+    scene: &SceneGraph,
+    l: &Layout,
+    edge_id: &str,
+    pts: &[Point],
+) -> (usize, usize) {
     let c = coalesced(pts);
     let mut cross = 0;
     let mut ovlp = 0;
@@ -1167,7 +1310,7 @@ pub(crate) fn route_conflict_counts(l: &Layout, edge_id: &str, pts: &[Point]) ->
             for q in co.windows(2) {
                 if proper_crossing(p[0], p[1], q[0], q[1]) {
                     cross += 1;
-                } else if collinear_overlap(p[0], p[1], q[0], q[1]) > 1e-6 {
+                } else if unwanted_overlap(scene, l, edge_id, other_id, p, q) > 1e-6 {
                     ovlp += 1;
                 }
             }
@@ -1246,7 +1389,7 @@ fn batch_proximity_violations(
         .chain(targets.keys())
         .map(String::as_str)
         .filter(|id| !id.starts_with("@reserved-"))
-        .collect();
+        .collect_tree();
     let all_coalesced: Vec<(&str, Vec<Point>)> = all_ids
         .into_iter()
         .filter_map(|id| {
@@ -1279,13 +1422,602 @@ fn batch_proximity_violations(
     }
     (count, severity)
 }
+/// A label can appear to belong to a neighboring return lane. Slide
+/// parallel runs together, or move a free endpoint of the crowded
+/// route. Reject any new overlap, crossing or tight pair.
+pub(crate) fn open_caption_band(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &Layout,
+    label: &crate::labels::LabelPlacement,
+    horizontal: bool,
+    opposite: bool,
+) -> Option<Layout> {
+    let normal = |p: Point| if horizontal { p.y } else { p.x };
+    let along = |p: Point| if horizontal { p.x } else { p.y };
+    let at = normal(label.anchor);
+    let side = (normal(label.bounds.center()) - at).signum();
+    let dir = if opposite { -side } else { side };
+    let (w, h) = if horizontal {
+        (label.bounds.w, label.bounds.h)
+    } else {
+        (label.bounds.h, label.bounds.w)
+    };
+    let gap = (h + 3. * o.margin).max(1.25 * h + 2. * o.margin);
+    let lo = along(label.anchor) - w * 0.5 - o.margin;
+    let hi = along(label.anchor) + w * 0.5 + o.margin;
+    let mut nearest = gap;
+    let mut fixed = gap;
+    let mut moves = Vec::new();
+    for e in &scene.edges {
+        if e.id == label.feature {
+            continue;
+        }
+        let pts = coalesced(&l.routes[&e.id].points);
+        let mut runs = Vec::new();
+        for i in 0..pts.len().saturating_sub(1) {
+            let (a, b) = (pts[i], pts[i + 1]);
+            let d = (normal(a) - at) * dir;
+            if (normal(b) - normal(a)).abs() < 1e-6
+                && d > 0.
+                && d < gap
+                && along(a).max(along(b)) > lo
+                && along(a).min(along(b)) < hi
+            {
+                if i == 0 || i + 2 == pts.len() {
+                    fixed = fixed.min(d);
+                } else {
+                    runs.push(i);
+                    nearest = nearest.min(d);
+                }
+            }
+        }
+        if !runs.is_empty() {
+            moves.push((e, pts, runs));
+        }
+    }
+    // If the adjacent lane ends at a port, it may have no interior
+    // run to move. Slide our own free attachment to open the gap.
+    if moves.is_empty() && fixed < gap && !opposite && !label.feature.starts_with("summary:") {
+        let e = scene.edge(&label.feature)?;
+        let pts = coalesced(&l.routes[&e.id].points);
+        let i = pts.windows(2).position(|p| {
+            (normal(p[0]) - normal(p[1])).abs() < 1e-6
+                && crate::spatial::span(p[0], p[1])
+                    .inflate(1e-4)
+                    .contains(label.anchor)
+        })?;
+        return shift_runs(
+            scene,
+            o,
+            l,
+            horizontal,
+            -side * (gap - fixed),
+            vec![(e, pts, vec![i])],
+        );
+    }
+    shift_runs(scene, o, l, horizontal, dir * (gap - nearest), moves)
+}
+
+type LaneMove<'a> = (&'a Edge, Vec<Point>, Vec<usize>);
+
+fn wall_offset(r: Rect, side: Side, p: Point) -> f64 {
+    match side {
+        Side::N | Side::S => p.x - r.left(),
+        Side::E | Side::W => p.y - r.top(),
+    }
+}
+
+/// Preserve the order of ports during channel shifts. Only a full
+/// reroute may move to an occupied face or overtake a neighbor.
+fn relocated_port(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &Layout,
+    e: &Edge,
+    (ep, old): (&Endpoint, &PortPlacement),
+    (side, t): (Side, f64),
+    reorder: bool,
+) -> Option<PortPlacement> {
+    let node = scene.node(&ep.node)?;
+    // A free branch can still use an unoccupied face of a record.
+    // Keep all named rows and their faces untouched.
+    if node.container
+        || node
+            .ports
+            .values()
+            .any(|p| p.constraint.side().is_none_or(|s| s == side))
+        || ep.port.is_some()
+        || ep.constraint != PortConstraint::Free
+        || e.source.node == e.target.node
+    {
+        return None;
+    }
+    let r = l.nodes[&ep.node];
+    let span = if matches!(side, Side::N | Side::S) {
+        r.w
+    } else {
+        r.h
+    };
+    if t < o.corner - 1e-6 || t > span - o.corner + 1e-6 {
+        return None;
+    }
+    let port = PortPlacement::at(node, r, side, t, &old.key, o);
+    for other in &scene.edges {
+        if other.id == e.id {
+            continue;
+        }
+        for (src, p) in [(true, &other.source), (false, &other.target)] {
+            if p.node != node.id {
+                continue;
+            }
+            // A paired reroute releases both edges before choosing new
+            // slots. Validate their final pitch together once reattached.
+            let Some(peer) = l.ports.get(&port_key(other, src)) else {
+                continue;
+            };
+            let at = wall_offset(r, side, peer.point);
+            if port.point.distance(peer.point) < o.port_spacing - 1e-6
+                || (peer.side == side
+                    && ((t - at).abs() < o.port_spacing - 1e-6
+                        || (!reorder
+                            && (old.side != side
+                                || (t - at) * (wall_offset(r, side, old.point) - at) <= 0.))))
+            {
+                return None;
+            }
+        }
+    }
+    Some(port)
+}
+
+// Start in the middle and then try a pitch or two on either side.
+// A shared face may already have a connector at the midpoint.
+fn slots_for_face(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &Layout,
+    e: &Edge,
+    (ep, old): (&Endpoint, &PortPlacement),
+    side: Side,
+) -> [Option<PortPlacement>; 5] {
+    let r = l.nodes[&ep.node];
+    let mid = if matches!(side, Side::N | Side::S) {
+        r.w
+    } else {
+        r.h
+    } * 0.5;
+    [0., -1., 1., -2., 2.].map(|k| {
+        relocated_port(
+            scene,
+            o,
+            l,
+            e,
+            (ep, old),
+            (side, mid + k * o.port_spacing),
+            true,
+        )
+    })
+}
+
+/// Releasing one connection can free a face for the next one. Limit
+/// the number of rounds and use the updated geometry for each search.
+pub(crate) fn reduce_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
+    for _ in 0..2 {
+        let Some(next) = reroute_crossed_edge(scene, o, l) else {
+            break;
+        };
+        *l = next;
+    }
+}
+
+/// A crossing can be trapped by both end stubs. On a finalist with
+/// few crossings, try the center and flanking slots on opposite faces.
+/// Free endpoints may change order because this reroutes the entire edge.
+/// Cap both the added bends and the detour. When moving the last
+/// crossing crowds a single caption, try reopening its lane.
+fn reroute_crossed_edge(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> Option<Layout> {
+    use Side::*;
+    let (1..=4, 0, crossed, _) = route_crossings_and_overlaps(scene, l) else {
+        return None;
+    };
+    let mut best = total_energy(scene, o, l);
+    let mut winner = None;
+    let mut reflows = 0;
+    let threshold = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+    for e in &scene.edges {
+        if !crossed.contains(&e.id)
+            || e.id.starts_with("summary:")
+            || e.source.node == e.target.node
+        {
+            continue;
+        }
+        let slots = |source, side| {
+            let ep = if source { &e.source } else { &e.target };
+            let old = &l.ports[&port_key(e, source)];
+            slots_for_face(scene, o, l, e, (ep, old), side)
+        };
+        let mut trial = l.clone();
+        let old = trial.routes.remove(&e.id).unwrap();
+        let limit = 1.5 * polyline_length(&old.points);
+        let max_points = coalesced(&old.points).len() + 2;
+        // A return between groups can run under (or above) both
+        // endpoints. Try that outside lane if opposite faces fail.
+        let grouped = scene.nodes.iter().any(|node| node.container);
+        for (from, to) in [
+            (S, N),
+            (N, S),
+            (E, W),
+            (W, E),
+            (S, S),
+            (N, N),
+            (E, E),
+            (W, W),
+        ] {
+            if from == to && (!grouped || winner.is_some()) {
+                break;
+            }
+            let target = slots(false, to);
+            for a in slots(true, from).into_iter().flatten() {
+                trial.ports.insert(a.key.clone(), a);
+                for b in target.iter().flatten() {
+                    trial.ports.insert(b.key.clone(), b.clone());
+                    let Ok((route, _)) = route_single_edge(
+                        scene,
+                        o,
+                        RoutingPass::Trial,
+                        &trial,
+                        e,
+                        &CongestionHistory::default(),
+                    ) else {
+                        continue;
+                    };
+                    if polyline_length(&route.points) > limit
+                        || coalesced(&route.points).len() > max_points
+                        || crate::labels::interior_micro_jog_count(&route.points, threshold) > 0
+                        || route_conflict_counts(scene, &trial, &e.id, &route.points) != (0, 0)
+                    {
+                        continue;
+                    }
+                    trial.routes.insert(e.id.clone(), route);
+                    if let Ok(labels) = crate::labels::place(scene, o, &trial) {
+                        trial.labels = labels;
+                        let mut cost = total_energy(scene, o, &trial);
+                        let mut defects = crate::labels::caption_defects(&trial);
+                        let mut candidate = &trial;
+                        let mut expanded;
+                        if defects == [0, 0, 1]
+                            && cost < best
+                            && reflows < 4
+                            && !scene.nodes.iter().any(|n| n.container)
+                        {
+                            reflows += 1;
+                            expanded = trial.clone();
+                            crate::layout::fit_short_captions(scene, o, &mut expanded, true);
+                            if let (0, 0, _, _) = route_crossings_and_overlaps(scene, &expanded) {
+                                cost = total_energy(scene, o, &expanded);
+                                defects = crate::labels::caption_defects(&expanded);
+                                candidate = &expanded;
+                            }
+                        }
+                        if cost < best - 1e-6
+                            && defects == [0; 3]
+                            && crate::labels::placements_clear(scene, candidate)
+                            && validate_geometry(scene, candidate, o).is_ok()
+                        {
+                            best = cost;
+                            winner = Some(candidate.clone());
+                        }
+                    }
+                    trial.routes.remove(&e.id);
+                }
+            }
+        }
+    }
+    winner
+}
+
+/// Translate whole runs, preserving bend order and the explicit
+/// stubs. A group can be translated together to preserve its pitch.
+fn shift_runs(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &Layout,
+    horizontal: bool,
+    shift: f64,
+    mut moves: Vec<LaneMove<'_>>,
+) -> Option<Layout> {
+    let normal = |p: Point| if horizontal { p.y } else { p.x };
+    if moves.is_empty() {
+        return None;
+    }
+    let mut trial = l.clone();
+    trial.labels.clear();
+    for (e, pts, runs) in &mut moves {
+        for &i in runs.iter() {
+            for j in [i, i + 1] {
+                if j == 0 || j + 1 == pts.len() {
+                    let source = j == 0;
+                    let ep = if source { &e.source } else { &e.target };
+                    let key = port_key(e, source);
+                    let old = &l.ports[&key];
+                    let side = old.side;
+                    let t = wall_offset(l.nodes[&ep.node], side, pts[j]) + shift;
+                    let port = relocated_port(scene, o, l, e, (ep, old), (side, t), false)?;
+                    pts[j] = port.point;
+                    trial.ports.insert(key, port);
+                    continue;
+                }
+                let end = if j == i { i - 1 } else { i + 2 };
+                let old = normal(pts[j]) - normal(pts[end]);
+                let after = old + shift;
+                if old * after <= 0. || after.abs() + 1e-6 < o.stub.min(old.abs()) {
+                    return None;
+                }
+                if horizontal {
+                    pts[j].y += shift;
+                } else {
+                    pts[j].x += shift;
+                }
+            }
+        }
+        let (a, b) = (
+            &trial.ports[&port_key(e, true)],
+            &trial.ports[&port_key(e, false)],
+        );
+        trial.routes.get_mut(&e.id)?.points = restore_explicit_stubs(pts, a, b);
+    }
+    for (e, _, _) in moves {
+        let before = &l.routes[&e.id].points;
+        let after = &trial.routes[&e.id].points;
+        let (cross, overlap) = route_conflict_counts(scene, &trial, &e.id, after);
+        let (count, severity) = route_proximity_penalty(l, &e.id, before, o.lane_spacing);
+        let (next, delta) = route_proximity_penalty(&trial, &e.id, after, o.lane_spacing);
+        if overlap != 0
+            || cross > route_conflict_counts(scene, l, &e.id, before).0
+            || next > count
+            || delta > severity + 1e-3
+        {
+            return None;
+        }
+    }
+    Some(trial)
+}
+
+/// Move the final jog of a return to the target stub. The two
+/// horizontal runs must point the same way so the move trades equal
+/// lengths and preserves the turn count. Recheck both nearby lanes.
+pub(crate) fn extend_return(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &Layout,
+    edge: &Edge,
+) -> Option<Layout> {
+    let points = coalesced(&l.routes[&edge.id].points);
+    let [.., a, b, c, d] = points.as_slice() else {
+        return None;
+    };
+    let dx = l.ports[&port_key(edge, false)].stub.x - c.x;
+    if (c.y - d.y).abs() > 1e-6 || dx * (b.x - a.x) <= 1e-6 {
+        return None;
+    }
+    let jog = points.len() - 3;
+    shift_runs(scene, o, l, false, dx, vec![(edge, points, vec![jog])])
+}
+
+/// Insert an empty strip in an unconstrained layout. A cut through a
+/// bundle moves all its tracks together, so their order is unchanged.
+/// Explicit stubs belong to ports and are reconstructed after the cut.
+pub(crate) fn stretch_band(
+    scene: &SceneGraph,
+    l: &Layout,
+    x_axis: bool,
+    cut: f64,
+    extra: f64,
+) -> Option<Layout> {
+    let beyond = |p: Point| (if x_axis { p.x } else { p.y }) > cut;
+    let move_point = |p: &mut Point| {
+        if x_axis {
+            p.x += extra;
+        } else {
+            p.y += extra;
+        }
+    };
+    let mut trial = l.clone();
+    trial.labels.clear();
+    for node in trial.nodes.values_mut() {
+        if beyond(node.center()) {
+            if x_axis {
+                node.x += extra;
+            } else {
+                node.y += extra;
+            }
+        }
+    }
+    for e in &scene.edges {
+        let keys = [port_key(e, true), port_key(e, false)];
+        for (key, ep) in keys.iter().zip([&e.source, &e.target]) {
+            let port = trial.ports.get_mut(key)?;
+            let base = &l.ports[key];
+            if beyond(base.point) != beyond(l.nodes[&ep.node].center()) {
+                return None;
+            }
+            if beyond(base.point) {
+                port.point = base.point;
+                port.stub = base.stub;
+                move_point(&mut port.point);
+                move_point(&mut port.stub);
+            }
+        }
+        let route = trial.routes.get_mut(&e.id)?;
+        let mut pts = coalesced(&route.points);
+        for p in &mut pts {
+            if beyond(*p) {
+                move_point(p);
+            }
+        }
+        route.points = restore_explicit_stubs(&pts, &trial.ports[&keys[0]], &trial.ports[&keys[1]]);
+    }
+    Some(trial)
+}
+
+/// Sum clearance deficits on both intersecting runs, in units of the
+/// desired gap. Slide either the crossing line or the parallel line at
+/// the far end of the short arm. Stubs always travel with their ports.
+fn crossing_pressure(
+    l: &Layout,
+    id: &str,
+    pts: &[Point],
+    gap: f64,
+) -> (f64, Vec<(usize, bool, f64)>) {
+    let mut deficit = 0.;
+    let mut choices = Vec::new();
+    for (key, r) in &l.routes {
+        if key == id {
+            continue;
+        }
+        let other = coalesced(&r.points);
+        for (i, p) in pts.windows(2).enumerate() {
+            let horizontal = (p[0].y - p[1].y).abs() < 1e-6;
+            let normal = |p: Point| if horizontal { p.y } else { p.x };
+            let along = |p: Point| if horizontal { p.x } else { p.y };
+            for q in other.windows(2) {
+                if !proper_crossing(p[0], p[1], q[0], q[1]) {
+                    continue;
+                }
+                for (j, end) in p.iter().enumerate() {
+                    let d = along(*end) - along(q[0]);
+                    deficit += (gap - d.abs()).max(0.);
+                    if d.abs() < gap - 1e-6 {
+                        if j == 0 && i > 0 {
+                            choices.push((i - 1, !horizontal, d));
+                        } else if j == 1 && i + 2 < pts.len() {
+                            choices.push((i + 1, !horizontal, d));
+                        }
+                    }
+                }
+                for end in q {
+                    let d = normal(p[0]) - normal(*end);
+                    if d.abs() < gap - 1e-6 {
+                        deficit += gap - d.abs();
+                        choices.push((i, horizontal, d));
+                    }
+                }
+            }
+        }
+    }
+    (deficit / gap, choices)
+}
+
+/// A crossing near a bend or an arrowhead reads as a junction, even
+/// with a break in the lower stroke. Try adjacent lanes on a finalist.
+/// The cost and label checks run again with actual, shifted paths.
+pub(crate) fn space_crossings(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
+    let gap = o.stub.max(2. * o.lane_spacing);
+    if gap <= 1e-6 {
+        return;
+    }
+    let mut budget = 32;
+    for e in &scene.edges {
+        // Both ends of a short arm can be crowded. Re-evaluate the
+        // geometry after accepting a move, within the shared trial limit.
+        for _ in 0..2 {
+            let pts = coalesced(&l.routes[&e.id].points);
+            let (initial, choices) = crossing_pressure(l, &e.id, &pts, gap);
+            if choices.is_empty() {
+                break;
+            }
+            let mut best = initial;
+            let base = total_energy(scene, o, l);
+            let before = crate::labels::caption_defects(l);
+            let mut selected = None;
+            'choice: for &(i, horizontal, d) in &choices {
+                let at = if horizontal { pts[i].y } else { pts[i].x };
+                let missing = gap - d.abs();
+                // Prefer a local move. If adjacent tracks or a short caption
+                // leave no room, open a strip exactly as wide as the deficit.
+                for distance in [missing, gap, 2. * gap, 3. * gap, 0.] {
+                    if distance >= gap && (i == 0 || i + 2 == pts.len()) {
+                        continue;
+                    }
+                    if budget == 0 {
+                        break 'choice;
+                    }
+                    budget -= 1;
+                    let trial = if distance == 0. {
+                        // The two sides of a crossing can both lack room.
+                        // Open the higher strip first to keep the other cut
+                        // at its original coordinate. Judge both moves together.
+                        if d > 0.
+                            && let Some(&(_, _, other)) =
+                                choices.iter().find(|&&(j, _, v)| j == i && v < 0.)
+                        {
+                            stretch_band(scene, l, !horizontal, at - 0.5 * other, gap - other.abs())
+                                .and_then(|opened| {
+                                    stretch_band(scene, &opened, !horizontal, at - 0.5 * d, missing)
+                                })
+                        } else {
+                            stretch_band(scene, l, !horizontal, at - 0.5 * d, missing)
+                        }
+                    } else {
+                        shift_runs(
+                            scene,
+                            o,
+                            l,
+                            horizontal,
+                            d.signum() * distance,
+                            vec![(e, pts.clone(), vec![i])],
+                        )
+                    };
+                    let Some(mut trial) = trial else {
+                        continue;
+                    };
+                    let moved = coalesced(&trial.routes[&e.id].points);
+                    let (cost, _) = crossing_pressure(&trial, &e.id, &moved, gap);
+                    if cost >= best - 1e-6 || validate_geometry(scene, &trial, o).is_err() {
+                        continue;
+                    }
+                    let Ok(labels) = crate::labels::place(scene, o, &trial) else {
+                        continue;
+                    };
+                    trial.labels = labels;
+                    let after = crate::labels::caption_defects(&trial);
+                    if (0..3).all(|j| after[j] <= before[j])
+                        && crate::labels::placements_clear(scene, &trial)
+                        && total_energy(scene, o, &trial)
+                            <= base + (initial - cost) * o.weights.crossing * 0.2 + 1e-6
+                    {
+                        selected = Some(trial);
+                        best = cost;
+                        if best < 1e-6 {
+                            break 'choice;
+                        }
+                    }
+                }
+            }
+            let Some(trial) = selected else {
+                break;
+            };
+            *l = trial;
+            if budget == 0 {
+                return;
+            }
+            if best < 1e-6 {
+                break;
+            }
+        }
+    }
+}
+
 fn restore_explicit_stubs(c: &[Point], a: &PortPlacement, b: &PortPlacement) -> Vec<Point> {
+    if c.len() < 2 {
+        return c.to_vec();
+    }
     let mut out = Vec::with_capacity(c.len() + 2);
     out.push(c[0]);
     let (anx, any) = a.side.normal();
     let req_a = (a.stub.x - a.point.x) * anx + (a.stub.y - a.point.y) * any;
-    if c.len() >= 2
-        && (c[1].x - c[0].x) * anx + (c[1].y - c[0].y) * any > req_a + 1e-6
+    if (c[1].x - c[0].x) * anx + (c[1].y - c[0].y) * any > req_a + 1e-6
         && c[0].distance(a.stub) > 1e-6
     {
         out.push(a.stub);
@@ -1294,8 +2026,7 @@ fn restore_explicit_stubs(c: &[Point], a: &PortPlacement, b: &PortPlacement) -> 
     let (bnx, bny) = b.side.normal();
     let req_b = (b.stub.x - b.point.x) * bnx + (b.stub.y - b.point.y) * bny;
     let last = c.len() - 1;
-    if c.len() >= 2
-        && (c[last - 1].x - c[last].x) * bnx + (c[last - 1].y - c[last].y) * bny > req_b + 1e-6
+    if (c[last - 1].x - c[last].x) * bnx + (c[last - 1].y - c[last].y) * bny > req_b + 1e-6
         && c[last].distance(b.stub) > 1e-6
     {
         out.push(b.stub);
@@ -1361,7 +2092,7 @@ fn dejitter(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
                     break;
                 }
                 let cur_len = polyline_length(current);
-                let (base_cross, base_ovlp) = route_conflict_counts(l, &e.id, current);
+                let (base_cross, base_ovlp) = route_conflict_counts(scene, l, &e.id, current);
                 let (base_prox_cnt, base_prox_sev) =
                     route_proximity_penalty(l, &e.id, current, o.lane_spacing);
                 let mut updated = None;
@@ -1426,7 +2157,8 @@ fn dejitter(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
                         if !route_is_valid(scene, l, e, &cand_route, o.margin) {
                             continue;
                         }
-                        let (cross, ovlp) = route_conflict_counts(l, &e.id, &cand_route.points);
+                        let (cross, ovlp) =
+                            route_conflict_counts(scene, l, &e.id, &cand_route.points);
                         let ovlp_ok = if require_zero_ovlp {
                             ovlp == 0
                         } else {
@@ -1456,6 +2188,130 @@ fn dejitter(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
         }
     }
 }
+/// Compare each nearby segment pair once. Use the same coalescing and
+/// overlap tolerance as the interactive single-route checks. Direct
+/// routing additionally requires clear crossings and lane spacing.
+pub(crate) fn separated_routes(
+    scene: &SceneGraph,
+    l: &Layout,
+    direct_spacing: Option<f64>,
+) -> bool {
+    let mut segments = Vec::new();
+    for (owner, route) in &l.routes {
+        for p in coalesced(&route.points).windows(2) {
+            segments.push((owner, p[0], p[1]));
+        }
+    }
+    let entries: Vec<_> = segments
+        .iter()
+        .enumerate()
+        .map(|(id, &(_, a, b))| Indexed {
+            id,
+            bounds: spatial::span(a, b),
+        })
+        .collect();
+    let index = RectIndex::bulk_load(entries);
+    let margin = direct_spacing.unwrap_or(0.) + 2e-6;
+    for (i, &(owner, a, b)) in segments.iter().enumerate() {
+        let query = spatial::span(a, b).inflate(margin);
+        for item in index.hits(query).filter(|e| e.id > i) {
+            let (other, c, d) = segments[item.id];
+            if other != owner
+                && (unwanted_overlap(scene, l, owner, other, &[a, b], &[c, d]) > 1e-6
+                    || direct_spacing.is_some_and(|spacing| {
+                        proper_crossing(a, b, c, d)
+                            || parallel_segment_gap(a, b, c, d)
+                                .is_some_and(|(gap, _)| gap < spacing)
+                    }))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Keep the two bends of an offset facing pair midway between stubs.
+/// When the stubs align they coalesce into a single midpoint.
+fn balanced_points(a: &PortPlacement, b: &PortPlacement) -> Vec<Point> {
+    let (nx, _) = a.side.normal();
+    let mid = Point::new((a.stub.x + b.stub.x) / 2., (a.stub.y + b.stub.y) / 2.);
+    let mut points = if nx.abs() > 0. {
+        vec![
+            a.point,
+            a.stub,
+            Point::new(mid.x, a.stub.y),
+            Point::new(mid.x, b.stub.y),
+            b.stub,
+            b.point,
+        ]
+    } else {
+        vec![
+            a.point,
+            a.stub,
+            Point::new(a.stub.x, mid.y),
+            Point::new(b.stub.x, mid.y),
+            b.stub,
+            b.point,
+        ]
+    };
+    dedup_points(&mut points);
+    points
+}
+
+/// A clear straight run, a single perpendicular turn, or a balanced
+/// connection between facing ports attains the Manhattan lower bound
+/// with the fewest bends for the given attachments.
+/// Check them together before paying for a separate negotiation per edge.
+fn direct_routes(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> bool {
+    let index = spatial::node_index(scene, l);
+    for e in &scene.edges {
+        let a = &l.ports[&port_key(e, true)];
+        let b = &l.ports[&port_key(e, false)];
+        let (x, y) = a.side.normal();
+        let dx = b.point.x - a.point.x;
+        let dy = b.point.y - a.point.y;
+        if effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref())
+            .iter()
+            .any(|ann| ann.name == "route")
+        {
+            return false;
+        }
+        let (u, v) = b.side.normal();
+        let mut points = if x * u + y * v == 0. {
+            // The intersection is unique. The same geometry check below
+            // rejects elbows behind either mandatory stub or inside a box.
+            let corner = if x == 0. {
+                Point::new(a.stub.x, b.stub.y)
+            } else {
+                Point::new(b.stub.x, a.stub.y)
+            };
+            vec![a.point, a.stub, corner, b.stub, b.point]
+        } else if dir(a.side) != opposite(dir(b.side)) || dx * x + dy * y < 8. - 1e-6 {
+            return false;
+        } else if is_tight_facing_pair(a, b) {
+            vec![a.point, b.point]
+        } else {
+            let offset = (dx * y - dy * x).abs();
+            // Let the full pass try to straighten very short steps.
+            if offset > 1e-7 && offset < o.lane_spacing.max(12.) {
+                return false;
+            }
+            balanced_points(a, b)
+        };
+        dedup_points(&mut points);
+        let route = Route {
+            edge: e.id.clone(),
+            points,
+        };
+        if !route_geometry_valid_in(scene, l, e, &route, o.margin, Some(&index)) {
+            return false;
+        }
+        l.routes.insert(e.id.clone(), route);
+    }
+    separated_routes(scene, l, Some(o.lane_spacing.max(12.)))
+}
+
 pub fn route_all(
     scene: &SceneGraph,
     o: &LayoutOptions,
@@ -1466,69 +2322,55 @@ pub fn route_all(
     // never an edge's old path or paths from a previous pointer position.
     l.routes.clear();
     l.reused_routes = 0;
-    let used_ports: std::collections::BTreeSet<_> = scene
-        .edges
-        .iter()
-        .flat_map(|e| [port_key(e, true), port_key(e, false)])
-        .collect();
-    let mut pair_min_span: std::collections::BTreeMap<(String, String), f64> =
-        std::collections::BTreeMap::new();
-    let pair_of = |e: &Edge| -> (String, String) {
-        if e.source.node <= e.target.node {
-            (e.source.node.clone(), e.target.node.clone())
-        } else {
-            (e.target.node.clone(), e.source.node.clone())
+    if prior.is_none() && scene.edges.len() >= 8 {
+        if direct_routes(scene, o, l) {
+            return Ok(());
         }
-    };
-    for e in &scene.edges {
+        l.routes.clear();
+    }
+    // Compute each routing key from a single pair of port lookups.
+    // All edges between an unordered pair inherit its shortest span.
+    let mut order = Vec::with_capacity(scene.edges.len());
+    for (idx, e) in scene.edges.iter().enumerate() {
+        let (Some(s), Some(t)) = (scene.index(&e.source.node), scene.index(&e.target.node)) else {
+            return Err(Error::Layout(format!("unknown endpoint of {}", e.id)));
+        };
         let a = &l.ports[&port_key(e, true)];
         let b = &l.ports[&port_key(e, false)];
-        let span = a.point.manhattan_distance(b.point);
-        pair_min_span
-            .entry(pair_of(e))
-            .and_modify(|m| *m = m.min(span))
-            .or_insert(span);
+        let anns = effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref());
+        let has_route = anns.iter().any(|ann| ann.name == "route");
+        let can_reuse = prior.is_some_and(|old| {
+            old.ports.get(&a.key) == Some(a)
+                && old.ports.get(&b.key) == Some(b)
+                && anns.is_empty()
+                && old
+                    .routes
+                    .get(&e.id)
+                    .is_some_and(|r| route_is_valid(scene, l, e, r, o.margin))
+        });
+        let priority = if has_route || can_reuse { 0 } else { 1 };
+        let bend_lb = (bend_lower_bound(a.stub, b.stub, dir(a.side), opposite(dir(b.side))) * 10.)
+            .round() as i64;
+        let span_q = (a.point.manhattan_distance(b.point) * 1000.).round() as i64;
+        order.push((
+            (s.min(t), s.max(t)),
+            (priority, span_q, bend_lb, span_q, idx),
+        ));
     }
-    let mut order: Vec<(u8, i64, i64, i64, usize)> = scene
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(idx, e)| {
-            let a = &l.ports[&port_key(e, true)];
-            let b = &l.ports[&port_key(e, false)];
-            let anns = effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref());
-            let has_route = anns.iter().any(|ann| ann.name == "route");
-            let can_reuse = prior.is_some_and(|old| {
-                old.ports.get(&a.key) == Some(a)
-                    && old.ports.get(&b.key) == Some(b)
-                    && anns.is_empty()
-                    && old
-                        .routes
-                        .get(&e.id)
-                        .is_some_and(|r| route_is_valid(scene, l, e, r, o.margin))
-            });
-            let priority = if has_route || can_reuse { 0 } else { 1 };
-            let min_span = pair_min_span[&pair_of(e)];
-            let bend_lb = (bend_lower_bound(a.stub, b.stub, dir(a.side), opposite(dir(b.side)))
-                * 10.)
-                .round() as i64;
-            let span_q = (a.point.manhattan_distance(b.point) * 1000.).round() as i64;
-            (
-                priority,
-                (min_span * 1000.).round() as i64,
-                bend_lb,
-                span_q,
-                idx,
-            )
-        })
-        .collect();
-    order.sort();
-    let ordered_indices: Vec<usize> = order.into_iter().map(|entry| entry.4).collect();
+    order.stable_sort_by_key(|p| p.0);
+    for group in order.chunk_by_mut(|a, b| a.0 == b.0) {
+        let shortest = group.iter().map(|(_, key)| key.3).min().unwrap();
+        for (_, key) in group {
+            key.1 = shortest;
+        }
+    }
+    order.stable_sort_by_key(|p| p.1);
+    let ordered_indices: Vec<usize> = order.into_iter().map(|(_, key)| key.4).collect();
     let pass1_history = CongestionHistory::default();
     for &idx in &ordered_indices {
         let e = &scene.edges[idx];
         let (route, reused) =
-            route_single_edge(scene, o, prior, l, e, &used_ports, &pass1_history, true)?;
+            route_single_edge(scene, o, RoutingPass::Initial(prior), l, e, &pass1_history)?;
         if reused {
             l.reused_routes += 1;
         }
@@ -1578,7 +2420,7 @@ pub fn route_all(
                 rip_indices.reverse();
             } else {
                 // Route formerly-crossed victims first so they can claim direct clear corridors.
-                rip_indices.sort_by_key(|&i| !crossed.contains(&scene.edges[i].id));
+                rip_indices.stable_sort_by_key(|&i| !crossed.contains(&scene.edges[i].id));
             }
             for &i in &rip_indices {
                 trial.routes.remove(&scene.edges[i].id);
@@ -1586,7 +2428,7 @@ pub fn route_all(
             let mut ok = true;
             for &i in &rip_indices {
                 let e = &scene.edges[i];
-                match route_single_edge(scene, o, None, &trial, e, &used_ports, &history, false) {
+                match route_single_edge(scene, o, RoutingPass::Trial, &trial, e, &history) {
                     Ok((route, _)) => {
                         trial.routes.insert(e.id.clone(), route);
                     }
@@ -1638,20 +2480,19 @@ pub fn route_all(
             let a = &l.ports[&port_key(e, true)];
             let b = &l.ports[&port_key(e, false)];
             let direct_manhattan = a.point.manhattan_distance(b.point);
-            let (old_cross, _) = route_conflict_counts(l, &e.id, &old_route.points);
+            let (old_cross, _) = route_conflict_counts(scene, l, &e.id, &old_route.points);
             l.routes.remove(&e.id);
             let accepted = match route_single_edge(
                 scene,
                 &local_o,
-                None,
+                RoutingPass::Trial,
                 l,
                 e,
-                &used_ports,
                 &pass1_history,
-                false,
             ) {
                 Ok((cand, _)) => {
-                    let (new_cross, new_ovlp) = route_conflict_counts(l, &e.id, &cand.points);
+                    let (new_cross, new_ovlp) =
+                        route_conflict_counts(scene, l, &e.id, &cand.points);
                     let new_len = polyline_length(&cand.points);
                     let cand_c = coalesced(&cand.points);
                     let allow_new_cross = new_cross <= old_cross
@@ -1689,10 +2530,456 @@ pub fn route_all(
         }
     }
     if best_cross > 0 || best_ovlp > 0 {
-        swap_edge_ports(scene, o, l, &used_ports);
+        swap_edge_ports(scene, o, l);
+    }
+    if prior.is_none() && o.explore_candidates {
+        improve_attachments(scene, o, l, None);
     }
     dejitter(scene, o, l);
     Ok(())
+}
+
+/// Place a node and all its ports at the new position. Only its incident
+/// connections need rerouting. The caller checks the full drawing again.
+pub(crate) fn shift_endpoint(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    base: &Layout,
+    node: &str,
+    dx: f64,
+    dy: f64,
+) -> Option<Layout> {
+    let mut l = base.clone();
+    l.labels.clear();
+    let r = l.nodes.get_mut(node)?;
+    r.x += dx;
+    r.y += dy;
+    for e in &scene.edges {
+        for (source, ep) in [(true, &e.source), (false, &e.target)] {
+            if ep.node == node {
+                let p = l.ports.get_mut(&port_key(e, source))?;
+                p.point = p.point.offset(dx, dy);
+                p.stub = p.stub.offset(dx, dy);
+                l.routes.remove(&e.id);
+            }
+        }
+    }
+    for e in &scene.edges {
+        if !l.routes.contains_key(&e.id) {
+            let (route, _) = route_single_edge(
+                scene,
+                o,
+                RoutingPass::Trial,
+                &l,
+                e,
+                &CongestionHistory::default(),
+            )
+            .ok()?;
+            l.routes.insert(e.id.clone(), route);
+        }
+    }
+    Some(l)
+}
+
+/// Opposite exits can compete for a lane with a through connection.
+/// Try three tracks across the common face interval, putting the through
+/// connection between the exits when they leave in opposite directions.
+/// Only small, freely attached finalists reach this pass.
+pub(crate) fn separate_facing_turns(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &Layout,
+) -> Option<Layout> {
+    if scene.edges.iter().any(|e| e.id.starts_with("summary:")) {
+        return None;
+    }
+    let short = |run: &[Point]| run.len() >= 5 && run[1].distance(run[2]) <= o.grid + 1e-6;
+    let offset = |run: &[Point]| run.len() == 4 && run[1].distance(run[2]) <= 2. * o.port_spacing;
+    if !l.routes.values().any(|r| {
+        let p = coalesced(&r.points);
+        offset(&p)
+            || short(&p)
+            || p.len() >= 5 && p[p.len() - 2].distance(p[p.len() - 3]) <= o.grid + 1e-6
+    }) {
+        return None;
+    }
+    for e in &scene.edges {
+        let ka = port_key(e, true);
+        let kb = port_key(e, false);
+        let (pa, pb) = (&l.ports[&ka], &l.ports[&kb]);
+        let path = coalesced(&l.routes[&e.id].points);
+        let center = offset(&path);
+        if dir(pa.side) != opposite(dir(pb.side)) || (!center && path.len() != 2) {
+            continue;
+        }
+        let ew = matches!(pa.side, Side::E | Side::W);
+        let axis = |p: Point| if ew { p.y } else { p.x };
+        let a = l.nodes[&e.source.node];
+        let b = l.nodes[&e.target.node];
+        let start = |r: Rect| if ew { r.top() } else { r.left() };
+        let end = |r: Rect| if ew { r.bottom() } else { r.right() };
+        let lo = start(a).max(start(b)) + o.corner;
+        let hi = end(a).min(end(b)) - o.corner;
+        // Either port alone may be blocked by a corner or another
+        // attachment. Try the nearest common track from each end.
+        if center && lo <= hi {
+            for pos in [axis(pa.stub), axis(pb.stub)] {
+                let y = pos.clamp(lo, hi);
+                let (Some(from), Some(to)) = (
+                    relocated_port(
+                        scene,
+                        o,
+                        l,
+                        e,
+                        (&e.source, pa),
+                        (pa.side, y - start(a)),
+                        false,
+                    ),
+                    relocated_port(
+                        scene,
+                        o,
+                        l,
+                        e,
+                        (&e.target, pb),
+                        (pb.side, y - start(b)),
+                        false,
+                    ),
+                ) else {
+                    continue;
+                };
+                let points = balanced_points(&from, &to);
+                if route_conflict_counts(scene, l, &e.id, &points) != (0, 0)
+                    || route_proximity_penalty(l, &e.id, &points, o.lane_spacing).0 > 0
+                {
+                    continue;
+                }
+                let mut trial = l.clone();
+                trial.ports.insert(ka, from);
+                trial.ports.insert(kb, to);
+                trial.routes.get_mut(&e.id)?.points = points;
+                return Some(trial);
+            }
+        }
+        let other = |id: &str, side: Side| {
+            let mut found = None;
+            for f in &scene.edges {
+                if f.id == e.id {
+                    continue;
+                }
+                for (src, end) in [(true, &f.source), (false, &f.target)] {
+                    if end.node != id {
+                        continue;
+                    }
+                    let key = port_key(f, src);
+                    if l.ports[&key].side != side {
+                        continue;
+                    }
+                    if found.is_some() {
+                        return None;
+                    }
+                    let mut run = coalesced(&l.routes[&f.id].points);
+                    if !src {
+                        run.reverse();
+                    }
+                    found = Some((key, f, short(&run)));
+                }
+            }
+            found
+        };
+        let (Some((ta, u, a_short)), Some((tb, v, b_short))) = (
+            other(&e.source.node, pa.side),
+            other(&e.target.node, pb.side),
+        ) else {
+            continue;
+        };
+        if u.id == v.id || !(center || a_short || b_short) {
+            continue;
+        }
+        let first = axis(l.ports[&ta].stub);
+        let second = axis(l.ports[&tb].stub);
+        if center {
+            if (first - axis(pa.stub)) * (second - axis(pb.stub)) >= 0. {
+                continue;
+            }
+        } else if (first - second).abs() >= o.lane_spacing {
+            continue;
+        }
+        let pitch = o.port_spacing.max(o.lane_spacing);
+        if hi - lo < 2. * pitch - 1e-6 {
+            continue;
+        }
+        let mid = (lo + hi) * 0.5;
+        let step = (first - axis(pa.stub)).signum() * pitch;
+        let (through, left, right) = if center {
+            (mid, mid + step, mid - step)
+        } else {
+            (mid - step, mid, mid + step)
+        };
+        let mut trial = l.clone();
+        for (id, r, side, key, t, branch) in [
+            (&e.source.node, a, pa.side, ka, ta, left),
+            (&e.target.node, b, pb.side, kb, tb, right),
+        ] {
+            let node = scene.node(id)?;
+            for (k, pos) in [(key, through), (t, branch)] {
+                let p = PortPlacement::at(node, r, side, pos - start(r), &k, o);
+                trial.ports.insert(k, p);
+            }
+        }
+        for f in [e, u, v] {
+            trial.routes.remove(&f.id);
+        }
+        for f in [e, u, v] {
+            let (route, _) = route_single_edge(
+                scene,
+                o,
+                RoutingPass::Trial,
+                &trial,
+                f,
+                &CongestionHistory::default(),
+            )
+            .ok()?;
+            trial.routes.insert(f.id.clone(), route);
+        }
+        let (cross, overlap, _, _) = route_crossings_and_overlaps(scene, &trial);
+        if overlap > 0 || cross > route_crossings_and_overlaps(scene, l).0 {
+            return None;
+        }
+        let turns = |drawing: &Layout| {
+            [e, u, v]
+                .iter()
+                .map(|f| coalesced(&drawing.routes[&f.id].points).len())
+                .sum::<usize>()
+        };
+        if turns(&trial) >= turns(l) {
+            return None;
+        }
+        for f in [e, u, v] {
+            if polyline_length(&trial.routes[&f.id].points)
+                > 1.5 * polyline_length(&l.routes[&f.id].points)
+            {
+                return None;
+            }
+            let penalty = |drawing: &Layout| {
+                route_proximity_penalty(
+                    drawing,
+                    &f.id,
+                    &drawing.routes[&f.id].points,
+                    o.lane_spacing,
+                )
+            };
+            let (before, severity) = penalty(l);
+            let (after, next) = penalty(&trial);
+            if after > before || next > severity + 1e-3 {
+                return None;
+            }
+        }
+        return Some(trial);
+    }
+    None
+}
+
+/// Try vacant faces on difficult connectors. During initial routing only
+/// cross-group links qualify. For the winning small, unconstrained graph we
+/// also have a complete drawing to score, including its caption placements.
+pub(crate) fn improve_attachments(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    l: &mut Layout,
+    mut finalist: Option<f64>,
+) {
+    let mut budget = 12;
+    let threshold = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
+    for e in &scene.edges {
+        let (Some(a), Some(b)) = (scene.node(&e.source.node), scene.node(&e.target.node)) else {
+            continue;
+        };
+        if a.id == b.id
+            || e.id.starts_with("summary:")
+            || !effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref()).is_empty()
+        {
+            continue;
+        }
+        // Moving the far end of a cross-group link can release a shorter
+        // exit at its source. Revisit that exit once, within the same budget.
+        let mut revisit = false;
+        for pass in 0..3 {
+            if pass == 2 && !revisit {
+                break;
+            }
+            let source = pass != 1;
+            let (ep, node) = if source {
+                (&e.source, a)
+            } else {
+                (&e.target, b)
+            };
+            if node.container
+                || (finalist.is_none() && !node.ports.is_empty())
+                || ep.port.is_some()
+                || ep.constraint != PortConstraint::Free
+            {
+                continue;
+            }
+            let key = port_key(e, source);
+            let r = l.nodes[&node.id];
+            let peer = l.nodes[if source { &b.id } else { &a.id }];
+            let original = l.ports[&key].clone();
+            let arrow =
+                e.kind == EdgeKind::Bidirectional || (!source && e.kind != EdgeKind::Undirected);
+            let mut path = coalesced(&l.routes[&e.id].points);
+            if !source {
+                path.reverse();
+            }
+            let (nx, ny) = original.side.normal();
+            let wraps = path.len() >= 6 && (path[3].x - r.x) * nx + (path[3].y - r.y) * ny < 0.;
+            // Fixed centers can still have free ports. If the first two
+            // bends turn back past the box, try leaving on another face.
+            if finalist.is_none()
+                && a.parent == b.parent
+                && !(wraps
+                    && effective_annotations(
+                        scene,
+                        &node.id,
+                        &node.annotations,
+                        o.variant.as_deref(),
+                    )
+                    .iter()
+                    .any(|a| a.name == "pin"))
+            {
+                continue;
+            }
+            let (mut best_cross, _) = route_conflict_counts(scene, l, &e.id, &path);
+            let mut jogs = crate::labels::interior_micro_jog_count(&path, threshold);
+            let leader = l.labels.iter().any(|lb| lb.feature == e.id && lb.callout);
+            let change_side = best_cross > 0
+                || wraps
+                || pass == 2
+                || (finalist.is_some() && (jogs > 0 || leader));
+            // A port swap or change of face can free a track after the
+            // initial alignment pass. Match the next parallel run if the
+            // port can slide to it without overtaking another attachment.
+            let straighten = path.len() >= 4
+                && (path.len() == 4
+                    || (finalist.is_some() && path[1].distance(path[2]) <= o.stub + 1e-6))
+                && (path[3].x - path[2].x) * nx + (path[3].y - path[2].y) * ny > 0.;
+            if !change_side && !straighten {
+                continue;
+            }
+            let mut best_port = original.clone();
+            let mut best = l.routes.remove(&e.id).unwrap();
+            let mut best_points = path.len();
+            let mut best_length = polyline_length(&best.points);
+            for side in [Side::N, Side::E, Side::S, Side::W] {
+                let slide = side == original.side;
+                let span = if matches!(side, Side::N | Side::S) {
+                    r.w
+                } else {
+                    r.h
+                };
+                let t = if slide && straighten {
+                    wall_offset(r, side, path[2])
+                } else if !slide
+                    && change_side
+                    // An outer return can leave directly along a clear lane.
+                    // Keep its arrow approaching from the facing side.
+                    && (finalist.is_none() || (wraps && (!arrow || best_cross > 0)) || !is_wrong_way_side(r, peer, side))
+                {
+                    span * 0.5
+                } else {
+                    continue;
+                };
+                if budget == 0 {
+                    break;
+                }
+                let Some(port) = relocated_port(scene, o, l, e, (ep, &original), (side, t), false)
+                else {
+                    continue;
+                };
+                budget -= 1;
+                l.ports.insert(key.clone(), port.clone());
+                let Ok((trial, _)) = route_single_edge(
+                    scene,
+                    o,
+                    RoutingPass::Trial,
+                    l,
+                    e,
+                    &CongestionHistory::default(),
+                ) else {
+                    continue;
+                };
+                let (cross, overlaps) = route_conflict_counts(scene, l, &e.id, &trial.points);
+                let points = coalesced(&trial.points).len();
+                let length = polyline_length(&trial.points);
+                let kinks = crate::labels::interior_micro_jog_count(&trial.points, threshold);
+                if overlaps != 0
+                    || (finalist.is_some()
+                        && arrow
+                        && !slide
+                        && is_wrong_way_side(r, peer, side)
+                        && cross >= best_cross)
+                    || (slide && points >= best_points)
+                    || cross > best_cross
+                    || kinks > jogs
+                    || points > best_points + 2
+                    || length > 1.5 * best_length
+                    || !route_geometry_valid(scene, l, e, &trial, o.margin)
+                {
+                    continue;
+                }
+                if let Some(score) = &mut finalist {
+                    let proximity =
+                        |r: &Route| route_proximity_penalty(l, &e.id, &r.points, o.lane_spacing);
+                    let (before, severity) = proximity(&best);
+                    let (after, next) = proximity(&trial);
+                    if after > before || next > severity + 1e-3 {
+                        continue;
+                    }
+                    l.routes.insert(e.id.clone(), trial);
+                    let placed = crate::labels::place(scene, o, l);
+                    let old = std::mem::take(&mut l.labels);
+                    let candidate = match placed {
+                        Ok(labels) => {
+                            l.labels = labels;
+                            total_energy(scene, o, l)
+                        }
+                        Err(_) => f64::INFINITY,
+                    };
+                    let trial = l.routes.remove(&e.id).unwrap();
+                    if candidate >= *score - 1e-6
+                        || l.labels.iter().filter(|x| x.callout).count()
+                            > old.iter().filter(|x| x.callout).count()
+                    {
+                        l.labels = old;
+                        continue;
+                    }
+                    *score = candidate;
+                    best = trial;
+                } else {
+                    let simpler = points < best_points && length < best_length;
+                    let untangled = cross < best_cross
+                        && (points as f64 - best_points as f64) * o.weights.bend
+                            + (length - best_length) / o.grid * o.weights.length
+                            < (best_cross - cross) as f64 * o.weights.crossing;
+                    if !simpler && !untangled {
+                        continue;
+                    }
+                    best = trial;
+                }
+                best_port = port;
+                (best_cross, best_points, best_length, jogs) = (cross, points, length, kinks);
+            }
+            revisit = !source
+                && finalist.is_none()
+                && a.parent != b.parent
+                && best_port.side != original.side
+                && best_points >= 6;
+            l.ports.insert(key, best_port);
+            l.routes.insert(e.id.clone(), best);
+            if budget == 0 {
+                return;
+            }
+        }
+    }
 }
 fn is_tight_facing_pair(a: &PortPlacement, b: &PortPlacement) -> bool {
     let (nx, ny) = a.side.normal();
@@ -1713,7 +3000,7 @@ pub(crate) fn route_is_valid(
     margin: f64,
 ) -> bool {
     route_geometry_valid(scene, l, e, route, margin)
-        && route_conflict_counts(l, &e.id, &route.points).1 == 0
+        && route_conflict_counts(scene, l, &e.id, &route.points).1 == 0
 }
 fn route_geometry_valid(
     scene: &SceneGraph,
@@ -1721,6 +3008,17 @@ fn route_geometry_valid(
     e: &Edge,
     route: &Route,
     margin: f64,
+) -> bool {
+    route_geometry_valid_in(scene, l, e, route, margin, None)
+}
+
+pub(crate) fn route_geometry_valid_in(
+    scene: &SceneGraph,
+    l: &Layout,
+    e: &Edge,
+    route: &Route,
+    margin: f64,
+    index: Option<&RectIndex>,
 ) -> bool {
     let points = &route.points;
     let Some(a) = l.ports.get(&port_key(e, true)) else {
@@ -1754,7 +3052,15 @@ fn route_geometry_valid(
             return false;
         }
     }
-    let obs = obstacles(scene, l, e, margin);
+    let near = index.map(|index| {
+        let bounds = points[1..]
+            .iter()
+            .fold(spatial::span(points[0], points[0]), |rect, &p| {
+                rect.union(spatial::span(p, p))
+            });
+        (index, bounds)
+    });
+    let obs = obstacles_in(scene, l, e, margin, near);
     let endpoints = endpoint_obstacles(scene, l, e, margin);
     for (i, p) in points.windows(2).enumerate() {
         if p[0].distance(p[1]) < 1e-7
@@ -1919,6 +3225,15 @@ fn step_route_cost_over<'s>(
         pref_lane_spacing,
         ..
     } = ctx;
+    // Most steps only share a row or column with a segment end.
+    // Test those axes before computing any Euclidean distances.
+    let at_end = |p: Point| {
+        (p.x - v.x).abs() < 1e-6
+            && (p.y - v.y).abs() < 1e-6
+            && p.distance(v) < 1e-6
+            && v.distance(target) > 1e-6
+    };
+    let interior = |p: Point| p.distance(start) > 1e-6 && p.distance(target) > 1e-6;
     let u_horiz = nd == 0 || nd == 2;
     let vx_min = u.x.min(v.x);
     let vx_max = u.x.max(v.x);
@@ -1952,14 +3267,7 @@ fn step_route_cost_over<'s>(
                 if !already {
                     cost += 1e6;
                 }
-            } else if v.distance(target) > 1e-6
-                && ((seg.a.distance(start) > 1e-6
-                    && seg.a.distance(target) > 1e-6
-                    && v.distance(seg.a) < 1e-6)
-                    || (seg.b.distance(start) > 1e-6
-                        && seg.b.distance(target) > 1e-6
-                        && v.distance(seg.b) < 1e-6))
-            {
+            } else if (at_end(seg.a) && interior(seg.a)) || (at_end(seg.b) && interior(seg.b)) {
                 cost += 1e6;
             } else if let Some((gap, ov)) = parallel_segment_gap(u, v, seg.a, seg.b)
                 && gap > 1e-6
@@ -2001,15 +3309,12 @@ fn step_route_cost_over<'s>(
             continue;
         }
         for pt in [seg.a, seg.b] {
-            if pt.distance(start) <= 1e-6 || pt.distance(target) <= 1e-6 {
-                continue;
-            }
             let pt_in_uv_open = if u_horiz {
                 (pt.y - u.y).abs() < 1e-6 && pt.x > vx_min + 1e-6 && pt.x < vx_max - 1e-6
             } else {
                 (pt.x - u.x).abs() < 1e-6 && pt.y > vy_min + 1e-6 && pt.y < vy_max - 1e-6
             };
-            if pt_in_uv_open || (v.distance(target) > 1e-6 && v.distance(pt) < 1e-6) {
+            if (pt_in_uv_open || at_end(pt)) && interior(pt) {
                 cost += 1e6;
                 break;
             }
@@ -2055,7 +3360,7 @@ fn exit_cross_cost(target: Point, d: usize, arrival: usize, segs: &[ExistingSegm
 /// `pinned` coordinates (the search's start and target) as representatives.
 fn dedup_tracks(values: &mut Vec<f64>, pinned: [f64; 2]) {
     values.extend(pinned);
-    values.sort_by(f64::total_cmp);
+    values.stable_sort_by(f64::total_cmp);
     let is_pinned = |v: f64| pinned.iter().any(|p| p.to_bits() == v.to_bits());
     let mut out: Vec<f64> = Vec::with_capacity(values.len());
     for &v in values.iter() {
@@ -2078,7 +3383,7 @@ fn dedup_tracks(values: &mut Vec<f64>, pinned: [f64; 2]) {
 }
 fn add_midline_tracks(obstacles: &[Rect], tol: f64, xs: &mut Vec<f64>, ys: &mut Vec<f64>) {
     let mut by_left: Vec<usize> = (0..obstacles.len()).collect();
-    by_left.sort_by(|&a, &b| obstacles[a].left().total_cmp(&obstacles[b].left()));
+    by_left.stable_sort_by(|&a, &b| obstacles[a].left().total_cmp(&obstacles[b].left()));
     for ia in 0..by_left.len() {
         let a = obstacles[by_left[ia]];
         for ib in (ia + 1)..by_left.len() {
@@ -2108,7 +3413,7 @@ fn add_midline_tracks(obstacles: &[Rect], tol: f64, xs: &mut Vec<f64>, ys: &mut 
         }
     }
     let mut by_top: Vec<usize> = (0..obstacles.len()).collect();
-    by_top.sort_by(|&a, &b| obstacles[a].top().total_cmp(&obstacles[b].top()));
+    by_top.stable_sort_by(|&a, &b| obstacles[a].top().total_cmp(&obstacles[b].top()));
     for ia in 0..by_top.len() {
         let a = obstacles[by_top[ia]];
         for ib in (ia + 1)..by_top.len() {
@@ -2138,6 +3443,35 @@ fn add_midline_tracks(obstacles: &[Rect], tol: f64, xs: &mut Vec<f64>, ys: &mut 
         }
     }
 }
+/// Mark the open interior of each obstacle directly in the sorted lattice.
+/// A step is blocked when its *open* span overlaps that interior, including
+/// steps that straddle an obstacle with no track through its center.
+fn blocked_tracks(xs: &[f64], ys: &[f64], obstacles: &[Rect]) -> Vec<u8> {
+    let (nx, ny) = (xs.len(), ys.len());
+    let mut blocked = vec![0; nx * ny];
+    for r in obstacles {
+        let x0 = xs.partition_point(|&x| x <= r.left() + 1e-6);
+        let x1 = xs.partition_point(|&x| x < r.right() - 1e-6);
+        let y0 = ys.partition_point(|&y| y <= r.top() + 1e-6);
+        let y1 = ys.partition_point(|&y| y < r.bottom() - 1e-6);
+        for y in y0..y1 {
+            for x in x0.saturating_sub(1)..x1.min(nx.saturating_sub(1)) {
+                let i = y * nx + x;
+                blocked[i] |= 1 << 0;
+                blocked[i + 1] |= 1 << 2;
+            }
+        }
+        for y in y0.saturating_sub(1)..y1.min(ny.saturating_sub(1)) {
+            for x in x0..x1 {
+                let i = y * nx + x;
+                blocked[i] |= 1 << 1;
+                blocked[i + nx] |= 1 << 3;
+            }
+        }
+    }
+    blocked
+}
+
 fn search(
     start: Point,
     target: Point,
@@ -2181,6 +3515,90 @@ fn outside_corridor_len(p: Point, v: Point, corr: (f64, f64, f64, f64)) -> f64 {
         (len - inside).max(0.)
     }
 }
+/// Relax the current drawing to an undirected lattice. Reaching the
+/// target costs at least one crossing for each occupied vertex left,
+/// ignoring turns, length, congestion multipliers and clearance.
+/// Leaving a wire transversely costs at least the base crossing price.
+/// Turning onto it, arriving along it or touching a bend incurs the
+/// overlap penalty. The two stubs may themselves touch other routes.
+/// Skipping off-grid wires can only reduce this lower bound.
+fn crossing_depth(
+    xs: &[f64],
+    ys: &[f64],
+    blocked: &[u8],
+    segments: &[ExistingSegment],
+    start: usize,
+    target: usize,
+) -> Vec<u8> {
+    let nx = xs.len();
+    let n = blocked.len();
+    // Reserve the last two values for undiscovered vertices, with or
+    // without a wire. Clamping a long distance retains a lower bound.
+    let mut depth = vec![254u8; n];
+    if [xs, ys]
+        .iter()
+        .any(|tracks| tracks.windows(2).any(|t| t[1] - t[0] <= 2e-6))
+    {
+        depth.fill(0);
+        return depth;
+    }
+    for seg in segments {
+        let (fixed, run, a, b, lo, hi) = if seg.horiz {
+            (ys, xs, seg.a.y, seg.b.y, seg.x_min, seg.x_max)
+        } else {
+            (xs, ys, seg.a.x, seg.b.x, seg.y_min, seg.y_max)
+        };
+        if (a - b).abs() > 1e-8 || hi - lo < 2e-6 {
+            continue;
+        }
+        let c = fixed.partition_point(|&x| x < a - 1e-8);
+        if c >= fixed.len() || (fixed[c] - a).abs() > 1e-8 {
+            continue;
+        }
+        let lo_i = run.partition_point(|&x| x < lo - 1e-8);
+        let hi_i = run.partition_point(|&x| x <= hi + 1e-8);
+        for (j, &x) in run.iter().enumerate().take(hi_i).skip(lo_i) {
+            if (x > lo + 1e-6 && x < hi - 1e-6) || (x - lo).abs() < 1e-8 || (x - hi).abs() < 1e-8 {
+                let i = if seg.horiz { c * nx + j } else { j * nx + c };
+                depth[i] = 255;
+            }
+        }
+    }
+    depth[start] = 254;
+    depth[target] = 0;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(target);
+    while let Some(i) = queue.pop_front() {
+        let cost = depth[i];
+        // Every step into j in the reverse graph costs the same, so
+        // the first visit comes from a neighbor of minimum depth.
+        let mut visit = |j| {
+            if depth[j] == 254 {
+                depth[j] = cost;
+                queue.push_front(j);
+            } else if depth[j] == 255 {
+                depth[j] = (cost + 1).min(253);
+                queue.push_back(j);
+            }
+        };
+        let wall = blocked[i];
+        let x = i % nx;
+        if x + 1 < nx && wall & 1 == 0 {
+            visit(i + 1);
+        }
+        if i + nx < n && wall & 2 == 0 {
+            visit(i + nx);
+        }
+        if x > 0 && wall & 4 == 0 {
+            visit(i - 1);
+        }
+        if i >= nx && wall & 8 == 0 {
+            visit(i - nx);
+        }
+    }
+    depth
+}
+
 #[allow(clippy::too_many_arguments)]
 fn search_with_history(
     start: Point,
@@ -2193,6 +3611,34 @@ fn search_with_history(
     history: &CongestionHistory,
     endpoint_bounds: Option<Rect>,
 ) -> Result<Vec<Point>, Error> {
+    shortest_path::<true>(
+        start,
+        target,
+        incoming,
+        arrival,
+        obstacles,
+        routed,
+        o,
+        history,
+        endpoint_bounds,
+    )
+    .map(|(points, _)| points)
+}
+
+// With estimates disabled, the same graph and step costs give a
+// uniform-cost search. Compare objective values, since paths can tie.
+#[allow(clippy::too_many_arguments)]
+fn shortest_path<const ASTAR: bool>(
+    start: Point,
+    target: Point,
+    incoming: usize,
+    arrival: usize,
+    obstacles: &[Rect],
+    routed: &Layout,
+    o: &LayoutOptions,
+    history: &CongestionHistory,
+    endpoint_bounds: Option<Rect>,
+) -> Result<(Vec<Point>, f64), Error> {
     if obstacles
         .iter()
         .any(|r| r.contains(start) || r.contains(target))
@@ -2226,7 +3672,8 @@ fn search_with_history(
     } else {
         None
     };
-    if let Some(sd) = straight_dir
+    if ASTAR
+        && let Some(sd) = straight_dir
         && sd == incoming
         && sd == arrival
         && !obstacles.iter().any(|r| r.blocks(start, target))
@@ -2247,7 +3694,10 @@ fn search_with_history(
         ) < 1e-6
         && exit_cross_cost(target, sd, arrival, &segs) < 1e-6
     {
-        return Ok(vec![start, target]);
+        return Ok((
+            vec![start, target],
+            start.manhattan_distance(target) / o.grid * o.weights.length,
+        ));
     }
     let mut xs = vec![start.x, target.x];
     let mut ys = vec![start.y, target.y];
@@ -2324,7 +3774,7 @@ fn search_with_history(
         if coords.len() < 2 {
             return;
         }
-        coords.sort_by(f64::total_cmp);
+        coords.stable_sort_by(f64::total_cmp);
         coords.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
         let lo = (2. * min_lane_spacing - 1e-6).max(2.0);
         let hi = 2. * lane_gap - 1e-6;
@@ -2355,26 +3805,7 @@ fn search_with_history(
     dedup_tracks(&mut ys, [start.y, target.y]);
     let nx = xs.len();
     let ny = ys.len();
-    // Per-row/column candidate lists. A horizontal step on row `y` can only be
-    // blocked by an obstacle whose open band contains `y`, and only meets existing
-    // perpendicular segments whose closed y-range contains `y` or same-orientation
-    // segments within `prox_band`, and vice versa.
-    let row_obs: Vec<Vec<usize>> = ys
-        .iter()
-        .map(|&y| {
-            (0..obstacles.len())
-                .filter(|&k| y > obstacles[k].top() + 1e-6 && y < obstacles[k].bottom() - 1e-6)
-                .collect()
-        })
-        .collect();
-    let col_obs: Vec<Vec<usize>> = xs
-        .iter()
-        .map(|&x| {
-            (0..obstacles.len())
-                .filter(|&k| x > obstacles[k].left() + 1e-6 && x < obstacles[k].right() - 1e-6)
-                .collect()
-        })
-        .collect();
+    // Index existing segments by the rows and columns a move can touch.
     let prox_band = pref_lane_spacing.max(min_lane_spacing);
     let row_segs: Vec<Vec<usize>> = ys
         .iter()
@@ -2412,38 +3843,8 @@ fn search_with_history(
         min_lane_spacing,
         pref_lane_spacing,
     };
-    let points: Vec<Point> = (0..nx * ny)
-        .map(|i| Point::new(xs[i % nx], ys[i / nx]))
-        .collect();
-    let point = |i: usize| points[i];
-    // Precompute lattice edge obstacle blockage. Each undirected grid segment
-    // (x, y)-(x+1, y) and (x, y)-(x, y+1) is tested against row/column obstacles
-    // once, turning the inner A* obstacle test into a single boolean lookup.
-    let mut edge_blocked = vec![false; nx * ny * 4];
-    for y in 0..ny {
-        let py = ys[y];
-        for x in 0..nx {
-            let px = xs[x];
-            let p = Point::new(px, py);
-            let i = y * nx + x;
-            if x + 1 < nx {
-                let v = Point::new(xs[x + 1], py);
-                let blocked = row_obs[y]
-                    .iter()
-                    .any(|&k| obstacles[k].contains(v) || obstacles[k].blocks(p, v));
-                edge_blocked[i * 4] = blocked;
-                edge_blocked[(i + 1) * 4 + 2] = blocked;
-            }
-            if y + 1 < ny {
-                let v = Point::new(px, ys[y + 1]);
-                let blocked = col_obs[x]
-                    .iter()
-                    .any(|&k| obstacles[k].contains(v) || obstacles[k].blocks(p, v));
-                edge_blocked[i * 4 + 1] = blocked;
-                edge_blocked[(i + nx) * 4 + 3] = blocked;
-            }
-        }
-    }
+    let point = |i: usize| Point::new(xs[i % nx], ys[i / nx]);
+    let edge_blocked = blocked_tracks(&xs, &ys, obstacles);
     let nearest = |values: &[f64], target: f64| {
         values
             .iter()
@@ -2454,20 +3855,18 @@ fn search_with_history(
     };
     let si = nearest(&ys, start.y)? * nx + nearest(&xs, start.x)?;
     let ti = nearest(&ys, target.y)? * nx + nearest(&xs, target.x)?;
+    // Flooding the full lattice is wasteful when the first few bends
+    // give a clear path. Delay it until a search expands enough states
+    // to justify the cost. Earlier queue entries retain valid bounds.
+    let mut depth = Vec::new();
+    let mut expansions = 0;
     let mut open = BinaryHeap::new();
     let mut distance = vec![f64::INFINITY; nx * ny * 4];
     let mut parent = vec![usize::MAX; distance.len()];
     let s = si * 4 + incoming;
     let sp = point(si);
     distance[s] = 0.;
-    open.push(Queue {
-        f: 0.,
-        g: 0.,
-        x: sp.x,
-        y: sp.y,
-        dir: incoming,
-        state: s,
-    });
+    open.push(Queue::new(0., 0., sp, s));
     let dx_st = target.x - start.x;
     let dy_st = target.y - start.y;
     let backward_dir = [dx_st < -1e-6, dy_st < -1e-6, -dx_st < -1e-6, -dy_st < -1e-6];
@@ -2485,18 +3884,24 @@ fn search_with_history(
         }
         let i = q.state / 4;
         let d = q.state % 4;
-        let p = point(i);
+        let p = q.point;
         if i == ti {
             if d == opposite(arrival) {
                 continue;
             }
             let total =
                 q.g + turns(d, arrival) * o.weights.bend + exit_cross_cost(p, d, arrival, &segs);
-            if total < best {
+            // Match the relaxation tolerance below so roundoff alone
+            // cannot move an elbow to the opposite end of a long run.
+            if total + 1e-8 < best {
                 best = total;
                 finish = Some(q.state);
             }
             continue;
+        }
+        expansions += 1;
+        if ASTAR && expansions == 128 + nx * ny / 64 && base_cross > 0. && !segs.is_empty() {
+            depth = crossing_depth(&xs, &ys, &edge_blocked, &segs, si, ti);
         }
         let x = i % nx;
         let y = i / nx;
@@ -2511,7 +3916,7 @@ fn search_with_history(
             if !valid || nd == opposite(d) {
                 continue;
             }
-            if edge_blocked[i * 4 + nd] {
+            if edge_blocked[i] & (1 << nd) != 0 {
                 continue;
             }
             let v = point(j);
@@ -2519,6 +3924,12 @@ fn search_with_history(
                 p.manhattan_distance(v) / o.grid * o.weights.length + turns(d, nd) * o.weights.bend;
             if !was_backward && backward_dir[nd] {
                 cost += o.weights.backward;
+            }
+            // All remaining terms are nonnegative. Avoid scanning segments
+            // when this direction state already has a cheaper arrival.
+            let state = j * 4 + nd;
+            if q.g + cost + 1e-8 >= distance[state] {
+                continue;
             }
             let horizontal_step = nd == 0 || nd == 2;
             let lane_segs = if horizontal_step {
@@ -2549,24 +3960,21 @@ fn search_with_history(
                 }
             }
             let g = q.g + cost;
-            let state = j * 4 + nd;
             if g + 1e-8 < distance[state] {
                 let heuristic = v.manhattan_distance(target) / o.grid * o.weights.length
                     + bend_lower_bound(v, target, nd, arrival) * o.weights.bend;
-                let f = g + heuristic;
+                // After a prohibitive overlap an extra step *along* that
+                // segment may be free. The first contact alone covers
+                // the bound up to the full 1e6 penalty.
+                let remaining = depth.get(j).copied().unwrap_or_default();
+                let barrier = (f64::from(remaining) * base_cross).min((1e6 - g).max(0.));
+                let f = if ASTAR { g + (heuristic + barrier) } else { g };
                 if f >= best {
                     continue;
                 }
                 distance[state] = g;
                 parent[state] = q.state;
-                open.push(Queue {
-                    f,
-                    g,
-                    x: v.x,
-                    y: v.y,
-                    dir: nd,
-                    state,
-                });
+                open.push(Queue::new(f, g, v, state));
             }
         }
     }
@@ -2588,7 +3996,7 @@ fn search_with_history(
     }
     points.reverse();
     simplify(&mut points);
-    Ok(points)
+    Ok((points, best))
 }
 pub fn proper_crossing(a: Point, b: Point, c: Point, d: Point) -> bool {
     let h = (a.y - b.y).abs() < 1e-6;
@@ -2656,88 +4064,250 @@ fn simplify(p: &mut Vec<Point>) {
         }
     }
 }
-/// Split shared internal channels with L/straight/R order and centered 1D VPSC lanes.
-/// A channel move is committed only when every participating route retains valid geometry.
-/// Route an unconstrained fan as one ordered bundle. Outermost branches turn
-/// first on fan-out, and last on fan-in, so inner branches cannot cross them.
+/// Route all branches of a split or join as an ordered bundle. The outermost
+/// branches turn nearest the hub. A folded stage can also include a single
+/// right-angle transfer or a reversed row. Commit only a complete valid set.
 pub(crate) fn coordinate_fan(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> bool {
-    if scene.nodes.len() < 4 || scene.edges.len() + 1 != scene.nodes.len() {
+    if scene.nodes.len() < 3 || scene.edges.is_empty() {
         return false;
     }
-    if !scene
-        .edges
-        .iter()
-        .all(|e| e.source.node == scene.edges[0].source.node)
-        && !scene
-            .edges
-            .iter()
-            .all(|e| e.target.node == scene.edges[0].target.node)
-    {
-        return false;
-    }
-    let fan_out = scene
-        .edges
-        .iter()
-        .all(|e| e.source.node == scene.edges[0].source.node);
-    let hub = if fan_out {
-        &scene.edges[0].source.node
-    } else {
-        &scene.edges[0].target.node
-    };
-    let y = l.nodes[hub].y;
-    let low = scene
-        .edges
-        .iter()
-        .map(|e| l.ports[&port_key(e, true)].stub.x)
-        .fold(f64::NEG_INFINITY, f64::max)
-        + o.lane_spacing;
-    let high = scene
-        .edges
-        .iter()
-        .map(|e| l.ports[&port_key(e, false)].stub.x)
-        .fold(f64::INFINITY, f64::min)
-        - o.lane_spacing;
-    let mut routes = std::collections::BTreeMap::new();
+    // Group by physical face. Incoming and outgoing arrows can share
+    // one named port and must leave room for one another at the turn.
+
+    let n = scene.nodes.len();
+    let index = |id: &str, side| 4 * scene.index(id).unwrap() + side_index(side);
+    let mut peers = vec![Vec::new(); 4 * n];
+    let paired = scene.edges.len() == 2 * (n - 1)
+        && scene.edges.iter().all(|e| {
+            matches!(e.source.constraint, PortConstraint::FixedRatio { .. })
+                || matches!(e.target.constraint, PortConstraint::FixedRatio { .. })
+        });
+    let mut rail_pitch: f64 = 2. * o.stub;
+    let mut labels_width = [0_f64; 2];
+    let mut trunk = vec![0_f64; n];
+    let mut turn_gap = 2. * o.stub;
+    let mut extent = [f64::NEG_INFINITY; 2];
+    let frame = l.nodes.values().copied().reduce(Rect::union).unwrap();
     for e in &scene.edges {
-        let leaf = if fan_out {
-            &e.target.node
-        } else {
-            &e.source.node
-        };
-        let dy = l.nodes[leaf].y - y;
-        let rank = scene
-            .edges
-            .iter()
-            .filter(|other| {
-                let peer = if fan_out {
-                    &other.target.node
-                } else {
-                    &other.source.node
-                };
-                let offset = l.nodes[peer].y - y;
-                offset.signum() == dy.signum() && offset.abs() > dy.abs() + 1e-6
-            })
-            .count();
-        let lane = if fan_out {
-            low + rank as f64 * o.lane_spacing.max(1.)
-        } else {
-            high - rank as f64 * o.lane_spacing.max(1.)
-        };
-        if lane < low || lane > high {
-            return false;
-        }
         let a = &l.ports[&port_key(e, true)];
         let b = &l.ports[&port_key(e, false)];
+        // Clear the whole central column, including the wider of the
+        // two bodies and any text on their vertical link. Moving one
+        // nested turn later would spoil the order of the branches.
+        if matches!((a.side, b.side), (Side::N, Side::S) | (Side::S, Side::N))
+            && (a.point.x - b.point.x).abs() < 1e-6
+        {
+            let width = crate::labels::text_width(&crate::labels::connection_text(scene, e))
+                .max(l.nodes[&e.source.node].w)
+                .max(l.nodes[&e.target.node].w);
+            for ep in [&e.source, &e.target] {
+                let extra = &mut trunk[scene.index(&ep.node).unwrap()];
+                let half = (width - l.nodes[&ep.node].w) * 0.5;
+                *extra = extra.max(half + 2. * o.margin - o.stub);
+            }
+        }
+        if paired {
+            let (port, end) = if e.source.constraint.side().is_some() {
+                (a, &e.source)
+            } else {
+                (b, &e.target)
+            };
+            if port.side == Side::E {
+                rail_pitch = rail_pitch.max(
+                    crate::labels::text_height(&crate::labels::connection_text(scene, e))
+                        + 2. * o.margin,
+                );
+            }
+            let width = &mut labels_width[usize::from(port.side == Side::E)];
+            *width = width.max(crate::labels::port_caption_run(scene, end, o, true));
+        }
+        if a.side == b.side && matches!(a.side, Side::E | Side::W) {
+            // Base all nested turns on the outside of the widest body.
+            // A narrow outer peer must clear every wider inner neighbor.
+            let dir = a.side.normal().0;
+            let edge = &mut extent[usize::from(dir > 0.)];
+            *edge = edge.max(dir * a.stub.x).max(dir * b.stub.x);
+            turn_gap = turn_gap.max(
+                crate::labels::text_width(&crate::labels::connection_text(scene, e))
+                    + 2. * o.margin,
+            );
+            for ep in [&e.source, &e.target] {
+                turn_gap = turn_gap.max(crate::labels::port_caption_run(scene, ep, o, true));
+            }
+        }
+        if a.side == Side::N && b.side == Side::N {
+            continue;
+        }
+        peers[index(&e.source.node, a.side)].push(&e.target.node);
+        peers[index(&e.target.node, b.side)].push(&e.source.node);
+    }
+    let mut routes = std::collections::BTreeMap::new();
+    for e in &scene.edges {
+        let a = &l.ports[&port_key(e, true)];
+        let b = &l.ports[&port_key(e, false)];
+        let mut points = vec![a.point, a.stub];
+        match (a.side, b.side) {
+            (Side::E, Side::W) | (Side::W, Side::E) | (Side::S, Side::N) | (Side::N, Side::S) => {
+                let from = &peers[index(&e.source.node, a.side)];
+                let to = &peers[index(&e.target.node, b.side)];
+                // The end of a spoke at the corner of a cycle may
+                // share its face with one rim edge. Nest turns in
+                // the order of the busier face at the hub.
+                if from.len().min(to.len()) > 2 {
+                    return false;
+                }
+                let horizontal = matches!(a.side, Side::E | Side::W);
+                let source_hub = if horizontal && from.len().max(to.len()) <= 2 {
+                    // The rim can have two ports at a corner, while a
+                    // partially connected hub sometimes has just one on
+                    // this face. Count links on all four faces to tell.
+                    let degree = |node: &str| {
+                        let k = scene.index(node).unwrap() * 4;
+                        peers[k..k + 4].iter().map(Vec::len).sum::<usize>()
+                    };
+                    (degree(&e.source.node) >= 4, from.len())
+                        > (degree(&e.target.node) >= 4, to.len())
+                } else {
+                    from.len() > to.len()
+                };
+                let coordinate = |p: Point| if horizontal { p.y } else { p.x };
+                if paired && horizontal && from.len().max(to.len()) == n - 1 {
+                    let (hub, leaf, group) = if from.len() > 1 {
+                        (a, &e.target.node, from)
+                    } else {
+                        (b, &e.source.node, to)
+                    };
+                    let row = group
+                        .iter()
+                        .filter(|&&peer| l.nodes[peer].y < l.nodes[leaf].y)
+                        .count();
+                    let opposite = group.len().saturating_sub(1 + row);
+                    if hub.side == Side::E {
+                        // The first and last peer use the innermost returns.
+                        // Each successive turn encloses the previous one on
+                        // all three sides, including the labels on the hub.
+                        let rank = row.min(opposite) as f64;
+                        let offset = (rank + 1.) * o.lane_spacing.max(16.);
+                        let y = if row <= opposite {
+                            frame.top() - (rank + 1.) * rail_pitch
+                        } else {
+                            frame.bottom() + (rank + 1.) * rail_pitch
+                        };
+                        let x = |p: &PortPlacement| {
+                            if p.side == Side::E {
+                                frame.right() + o.stub + labels_width[1] + offset
+                            } else {
+                                frame.left() - o.stub - offset
+                            }
+                        };
+                        points.extend([
+                            Point::new(x(a), a.stub.y),
+                            Point::new(x(a), y),
+                            Point::new(x(b), y),
+                            Point::new(x(b), b.stub.y),
+                        ]);
+                    } else if (a.stub.y - b.stub.y).abs() > 1e-6 {
+                        let rank = if l.nodes[leaf].y < hub.point.y {
+                            row
+                        } else {
+                            opposite
+                        };
+                        let x = hub.stub.x
+                            - labels_width[0]
+                            - (rank + 1) as f64 * o.lane_spacing.max(12.);
+                        points.extend([Point::new(x, a.stub.y), Point::new(x, b.stub.y)]);
+                    }
+                } else if (coordinate(a.stub) - coordinate(b.stub)).abs() > 1e-6 {
+                    let (hub, leaf, port, group) = if source_hub {
+                        (&e.source.node, &e.target.node, a, from)
+                    } else {
+                        (&e.target.node, &e.source.node, b, to)
+                    };
+                    let center = |id: &String| {
+                        let r = l.nodes[id];
+                        if horizontal { r.y } else { r.x }
+                    };
+                    // A missing spoke can put the median leaf opposite an
+                    // off-center hub port. Nest by actual turn direction.
+                    // Using the centers gives that turn zero offset rank,
+                    // cutting across the rest of its own bundle.
+                    let far = if source_hub { b } else { a };
+                    let dy = coordinate(far.stub) - coordinate(port.stub);
+                    let at = center(leaf);
+                    let rank = group
+                        .iter()
+                        .filter(|&&peer| {
+                            let delta = center(peer) - at;
+                            delta * dy > 0. && delta.abs() > 1e-6
+                        })
+                        .count();
+                    let end = if source_hub { &e.source } else { &e.target };
+                    let clearance = if horizontal {
+                        trunk[scene.index(hub).unwrap()]
+                    } else {
+                        0.
+                    };
+                    let offset = (rank + 1) as f64 * o.lane_spacing.max(1.)
+                        + crate::labels::port_caption_run(scene, end, o, horizontal).max(clearance);
+                    let (nx, ny) = port.side.normal();
+                    let lane = if horizontal {
+                        port.stub.x + nx * offset
+                    } else {
+                        port.stub.y + ny * offset
+                    };
+                    let turn = |p: Point| {
+                        if horizontal {
+                            Point::new(lane, p.y)
+                        } else {
+                            Point::new(p.x, lane)
+                        }
+                    };
+                    points.push(turn(a.stub));
+                    points.push(turn(b.stub));
+                }
+            }
+            (Side::E | Side::W, Side::N | Side::S) => points.push(Point::new(b.stub.x, a.stub.y)),
+            (Side::N | Side::S, Side::E | Side::W) => points.push(Point::new(a.stub.x, b.stub.y)),
+            (Side::E, Side::E) | (Side::W, Side::W) => {
+                let mut rank = 0;
+                for (hub, leaf) in [
+                    (&e.source.node, &e.target.node),
+                    (&e.target.node, &e.source.node),
+                ] {
+                    let y = l.nodes[hub].y;
+                    let dy = l.nodes[leaf].y - y;
+                    rank += peers[index(hub, a.side)]
+                        .iter()
+                        .filter(|&&id| {
+                            let peer = l.nodes[id].y - y;
+                            peer * dy > 0. && peer.abs() < dy.abs() - 1e-6
+                        })
+                        .count();
+                }
+                let s = a.side.normal().0;
+                let x = s
+                    * (extent[usize::from(s > 0.)]
+                        + turn_gap
+                        + rank as f64 * o.lane_spacing.max(16.));
+                points.push(Point::new(x, a.stub.y));
+                points.push(Point::new(x, b.stub.y));
+            }
+            (Side::N, Side::N) if a.stub.x > b.stub.x => {
+                let y = l
+                    .nodes
+                    .values()
+                    .filter(|r| r.right() >= b.stub.x && r.left() <= a.stub.x)
+                    .map(|r| r.top() - o.stub - o.margin)
+                    .fold(a.stub.y.min(b.stub.y), f64::min);
+                points.push(Point::new(a.stub.x, y));
+                points.push(Point::new(b.stub.x, y));
+            }
+            _ => return false,
+        }
+        points.extend([b.stub, b.point]);
         let mut route = Route {
             edge: e.id.clone(),
-            points: vec![
-                a.point,
-                a.stub,
-                Point::new(lane, a.stub.y),
-                Point::new(lane, b.stub.y),
-                b.stub,
-                b.point,
-            ],
+            points,
         };
         route.points.dedup_by(|a, b| a.distance(*b) < 1e-7);
         if !route_geometry_valid(scene, l, e, &route, o.margin) {
@@ -2745,13 +4315,16 @@ pub(crate) fn coordinate_fan(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layo
         }
         routes.insert(e.id.clone(), route);
     }
-    let values: Vec<_> = routes.values().collect();
-    for (i, a) in values.iter().enumerate() {
-        for b in &values[i + 1..] {
-            for p in a.points.windows(2) {
-                for q in b.points.windows(2) {
+    let values: Vec<_> = routes
+        .values()
+        .map(|r| (&r.edge, coalesced(&r.points)))
+        .collect();
+    for (i, (id_a, a)) in values.iter().enumerate() {
+        for (id_b, b) in &values[i + 1..] {
+            for p in a.windows(2) {
+                for q in b.windows(2) {
                     if proper_crossing(p[0], p[1], q[0], q[1])
-                        || collinear_overlap(p[0], p[1], q[0], q[1]) > 1e-6
+                        || unwanted_overlap(scene, l, id_a, id_b, p, q) > 1e-6
                     {
                         return false;
                     }
@@ -2866,7 +4439,7 @@ pub(crate) fn coordinate_outer_routes(
     let before_targets: std::collections::BTreeMap<String, Route> = candidates
         .keys()
         .filter_map(|id| l.routes.get(id).map(|r| (id.clone(), r.clone())))
-        .collect();
+        .collect_tree();
     let before_prox = batch_proximity_violations(&l.routes, &before_targets, o.lane_spacing);
     let after_prox = batch_proximity_violations(&l.routes, &candidates, o.lane_spacing);
     if after_prox.0 > before_prox.0 || after_prox.1 > before_prox.1 + 1e-3 {
@@ -2885,6 +4458,51 @@ pub fn nudge_channels(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
     // U-turn jogs behind; straighten them once lanes are final.
     dejitter(scene, o, l);
 }
+/// Inserting one lane at a new position reverses precisely the pairs
+/// between it and the lanes it passes. Walk outwards in both directions,
+/// then undo the walk. Equal improvements keep the first (from, to) in
+/// declaration order just as a full rescore of every insertion would.
+fn improve_lane_order<T>(
+    group: &mut [T],
+    cost: impl Fn(&T, &T) -> i32,
+    valid: impl Fn(&[T]) -> bool,
+) {
+    fn move_to<T>(group: &mut [T], from: usize, to: usize) {
+        if from < to {
+            group[from..=to].rotate_left(1);
+        } else if to < from {
+            group[to..=from].rotate_right(1);
+        }
+    }
+    let n = group.len();
+    for _ in 0..2 * n {
+        let mut best = (0, 0, 0);
+        for from in 0..n {
+            for end in [0, n - 1] {
+                let mut i = from;
+                let mut delta = 0;
+                while i != end {
+                    let j = if i < end { i + 1 } else { i - 1 };
+                    let a = &group[i.min(j)];
+                    let b = &group[i.max(j)];
+                    delta += cost(b, a) - cost(a, b);
+                    group.swap(i, j);
+                    let candidate = (delta, from, j);
+                    if candidate < best && valid(group) {
+                        best = candidate;
+                    }
+                    i = j;
+                }
+                move_to(group, end, from);
+            }
+        }
+        if best.0 == 0 {
+            break;
+        }
+        move_to(group, best.1, best.2);
+    }
+}
+
 fn nudge_channels_axis(
     scene: &SceneGraph,
     o: &LayoutOptions,
@@ -2892,9 +4510,9 @@ fn nudge_channels_axis(
     target_horizontal: bool,
 ) {
     use std::collections::{BTreeMap, BTreeSet};
-    #[derive(Clone)]
-    struct Segment {
-        edge: String,
+    #[derive(Clone, Copy)]
+    struct Segment<'a> {
+        edge: &'a str,
         index: usize,
         coord: f64,
         start: f64,
@@ -2904,10 +4522,10 @@ fn nudge_channels_axis(
         low_stub: f64,
         high_stub: f64,
     }
-    #[derive(Clone)]
-    struct BarrierSegment {
-        edge: String,
-        index: usize,
+    #[derive(Clone, Copy)]
+    struct BarrierSegment<'a> {
+        edge: &'a str,
+        group: usize,
         coord: f64,
         start: f64,
         end: f64,
@@ -2959,8 +4577,8 @@ fn nudge_channels_axis(
             if i == 0 || i + 1 >= seg_count || end - start < min_interior_len {
                 if end - start > 1e-6 {
                     ext_segments.push(BarrierSegment {
-                        edge: e.id.clone(),
-                        index: i,
+                        edge: &e.id,
+                        group: usize::MAX,
                         coord,
                         start,
                         end,
@@ -3018,7 +4636,7 @@ fn nudge_channels_axis(
                 }
             }
             raw_segments.push(Segment {
-                edge: e.id.clone(),
+                edge: &e.id,
                 index: i,
                 coord,
                 start,
@@ -3030,11 +4648,11 @@ fn nudge_channels_axis(
             });
         }
     }
-    raw_segments.sort_by(|a, b| {
+    raw_segments.stable_sort_by(|a, b| {
         a.coord
             .total_cmp(&b.coord)
             .then_with(|| a.start.total_cmp(&b.start))
-            .then_with(|| a.edge.cmp(&b.edge))
+            .then_with(|| a.edge.cmp(b.edge))
             .then_with(|| a.index.cmp(&b.index))
     });
     let valid_fixed_order = |items: &[Segment]| -> bool {
@@ -3049,34 +4667,32 @@ fn nudge_channels_axis(
         }
         true
     };
-    let edge_conflicts = |routes: &BTreeMap<String, Route>,
-                          targets: &BTreeMap<String, Route>|
-     -> (usize, usize) {
+    let edge_conflicts = |l: &Layout, targets: &BTreeMap<String, Route>| -> (usize, usize) {
         let mut cross = 0;
         let mut ovlp = 0;
-        let all_coalesced: BTreeMap<&str, Vec<Point>> = scene
+        let all_coalesced: Vec<(&str, Vec<Point>)> = scene
             .edges
             .iter()
             .filter_map(|e| {
                 targets
                     .get(&e.id)
-                    .or_else(|| routes.get(&e.id))
+                    .or_else(|| l.routes.get(&e.id))
                     .map(|r| (e.id.as_str(), coalesced(&r.points)))
             })
             .collect();
-        for id_a in targets.keys() {
-            let Some(ca) = all_coalesced.get(id_a.as_str()) else {
+        for &(id_a, ref ca) in &all_coalesced {
+            if !targets.contains_key(id_a) {
                 continue;
-            };
-            for (&id_b, cb) in &all_coalesced {
-                if id_a.as_str() == id_b || (targets.contains_key(id_b) && id_b < id_a.as_str()) {
+            }
+            for &(id_b, ref cb) in &all_coalesced {
+                if id_a == id_b || (id_b < id_a && targets.contains_key(id_b)) {
                     continue;
                 }
                 for p in ca.windows(2) {
                     for q in cb.windows(2) {
                         if proper_crossing(p[0], p[1], q[0], q[1]) {
                             cross += 1;
-                        } else if collinear_overlap(p[0], p[1], q[0], q[1]) > 1e-6 {
+                        } else if unwanted_overlap(scene, l, id_a, id_b, p, q) > 1e-6 {
                             ovlp += 1;
                         }
                     }
@@ -3086,51 +4702,54 @@ fn nudge_channels_axis(
         (cross, ovlp)
     };
     let preferred_spacing = o.lane_spacing.max(12.);
-    let mut visited = vec![false; raw_segments.len()];
+    let mut membership = vec![usize::MAX; raw_segments.len()];
     let mut groups: Vec<Vec<Segment>> = Vec::new();
     for seed in 0..raw_segments.len() {
-        if visited[seed] {
+        if membership[seed] != usize::MAX {
             continue;
         }
-        visited[seed] = true;
+        membership[seed] = groups.len();
         let mut stack = vec![seed];
         let mut component = Vec::new();
         while let Some(cur) = stack.pop() {
             let seg = &raw_segments[cur];
-            component.push(seg.clone());
+            component.push(*seg);
             for (nxt, other) in raw_segments.iter().enumerate() {
-                if !visited[nxt]
+                if membership[nxt] == usize::MAX
                     && other.edge != seg.edge
                     && (other.coord - seg.coord).abs() < preferred_spacing - 1e-6
-                    && seg.start < other.end - 1e-6
-                    && other.start < seg.end - 1e-6
+                    // Two elbows that meet at the same endpoint look like
+                    // a junction even though their overlap has zero length.
+                    && seg.start <= other.end + 1e-6
+                    && other.start <= seg.end + 1e-6
                 {
-                    visited[nxt] = true;
+                    membership[nxt] = groups.len();
                     stack.push(nxt);
                 }
             }
         }
-        component.sort_by(|a, b| {
+        component.stable_sort_by(|a, b| {
             a.coord
                 .total_cmp(&b.coord)
                 .then_with(|| a.start.total_cmp(&b.start))
-                .then_with(|| a.edge.cmp(&b.edge))
+                .then_with(|| a.edge.cmp(b.edge))
                 .then_with(|| a.index.cmp(&b.index))
         });
         groups.push(component);
     }
     let all_barriers: Vec<BarrierSegment> = raw_segments
         .iter()
-        .map(|s| BarrierSegment {
-            edge: s.edge.clone(),
-            index: s.index,
+        .zip(membership)
+        .map(|(s, group)| BarrierSegment {
+            edge: s.edge,
+            group,
             coord: s.coord,
             start: s.start,
             end: s.end,
         })
-        .chain(ext_segments.iter().cloned())
+        .chain(ext_segments.iter().copied())
         .collect();
-    for mut group in groups {
+    for (group_id, mut group) in groups.into_iter().enumerate() {
         if group.iter().all(|s| s.fixed) {
             continue;
         }
@@ -3148,70 +4767,33 @@ fn nudge_channels_axis(
         }
         {
             let mut seen = BTreeSet::new();
-            if !group.iter().all(|s| seen.insert(&s.edge)) {
+            if !group.iter().all(|s| seen.insert(s.edge)) {
                 continue;
             }
         }
         if group.len() >= 2 {
-            group.sort_by(|a, b| {
+            group.stable_sort_by(|a, b| {
                 let ab = a.legs[0].1 as i32 + a.legs[1].1 as i32;
                 let bb = b.legs[0].1 as i32 + b.legs[1].1 as i32;
                 ab.cmp(&bb)
                     .then_with(|| a.coord.total_cmp(&b.coord))
-                    .then_with(|| a.edge.cmp(&b.edge))
+                    .then_with(|| a.edge.cmp(b.edge))
             });
             if !valid_fixed_order(&group) {
                 let mut fixed_segs: Vec<Segment> =
-                    group.iter().filter(|s| s.fixed).cloned().collect();
-                fixed_segs.sort_by(|a, b| a.coord.total_cmp(&b.coord).then(a.edge.cmp(&b.edge)));
+                    group.iter().filter(|s| s.fixed).copied().collect();
+                fixed_segs
+                    .stable_sort_by(|a, b| a.coord.total_cmp(&b.coord).then(a.edge.cmp(b.edge)));
                 let mut fi = 0;
                 for s in &mut group {
                     if s.fixed {
-                        *s = fixed_segs[fi].clone();
+                        *s = fixed_segs[fi];
                         fi += 1;
                     }
                 }
             }
-            let total_cost = |items: &[Segment]| -> i32 {
-                let mut total = 0;
-                for p in 0..items.len() {
-                    for q in p + 1..items.len() {
-                        total += pair_cost(&items[p], &items[q]);
-                    }
-                }
-                total
-            };
             if group.len() <= 24 {
-                let mut current = total_cost(&group);
-                for _ in 0..group.len() * 2 {
-                    if current == 0 {
-                        break;
-                    }
-                    let mut best_move = None;
-                    for from in 0..group.len() {
-                        for to in 0..group.len() {
-                            if from == to {
-                                continue;
-                            }
-                            let mut trial = group.clone();
-                            let item = trial.remove(from);
-                            trial.insert(to, item);
-                            if !valid_fixed_order(&trial) {
-                                continue;
-                            }
-                            let score = total_cost(&trial);
-                            if score < current {
-                                current = score;
-                                best_move = Some(trial);
-                            }
-                        }
-                    }
-                    if let Some(next) = best_move {
-                        group = next;
-                    } else {
-                        break;
-                    }
-                }
+                improve_lane_order(&mut group, pair_cost, valid_fixed_order);
             }
         }
         let mut base_bounds: Vec<(f64, f64)> = Vec::with_capacity(group.len());
@@ -3221,7 +4803,7 @@ fn nudge_channels_axis(
                 base_bounds.push((s.coord, s.coord));
                 continue;
             }
-            let e = scene.edge(&s.edge).unwrap();
+            let e = scene.edge(s.edge).unwrap();
             let mut obs = obstacles(scene, l, e, o.margin);
             obs.extend(endpoint_obstacles(scene, l, e, o.margin));
             let mut low = (s.coord - 256.).max(s.low_stub);
@@ -3256,15 +4838,13 @@ fn nudge_channels_axis(
         if !bounds_ok {
             continue;
         }
-        let in_group: BTreeSet<(&str, usize)> =
-            group.iter().map(|s| (s.edge.as_str(), s.index)).collect();
         let desired: Vec<f64> = group.iter().map(|s| s.coord).collect();
         let weights = vec![1.; group.len()];
         let before_targets: BTreeMap<String, Route> = group
             .iter()
-            .map(|s| (s.edge.clone(), l.routes[&s.edge].clone()))
-            .collect();
-        let (before_cross, before_ovlp) = edge_conflicts(&l.routes, &before_targets);
+            .map(|s| (s.edge.to_owned(), l.routes[s.edge].clone()))
+            .collect_tree();
+        let (before_cross, before_ovlp) = edge_conflicts(l, &before_targets);
         let before_prox = batch_proximity_violations(&l.routes, &before_targets, o.lane_spacing);
         let spacing_trials = if o.lane_spacing < preferred_spacing - 1e-6 {
             vec![preferred_spacing, o.lane_spacing]
@@ -3286,7 +4866,7 @@ fn nudge_channels_axis(
                     if spacing > 1e-6 {
                         for b in &all_barriers {
                             if b.edge == s.edge
-                                || in_group.contains(&(b.edge.as_str(), b.index))
+                                || b.group == group_id
                                 || b.start >= s.end - 1e-6
                                 || s.start >= b.end - 1e-6
                             {
@@ -3345,8 +4925,8 @@ fn nudge_channels_axis(
             let mut candidates = BTreeMap::new();
             for (s, lane) in group.iter().zip(lanes) {
                 let route = candidates
-                    .entry(s.edge.clone())
-                    .or_insert_with(|| l.routes[&s.edge].clone());
+                    .entry(s.edge.to_owned())
+                    .or_insert_with(|| l.routes[s.edge].clone());
                 for p in &mut route.points[s.index..=s.index + 1] {
                     if target_horizontal {
                         p.y = lane;
@@ -3398,7 +4978,7 @@ fn nudge_channels_axis(
                 }
             }
             if valid {
-                let (after_cross, after_ovlp) = edge_conflicts(&l.routes, &candidates);
+                let (after_cross, after_ovlp) = edge_conflicts(l, &candidates);
                 let after_prox = batch_proximity_violations(&l.routes, &candidates, o.lane_spacing);
                 if after_cross > before_cross
                     || after_ovlp > before_ovlp
@@ -3435,41 +5015,224 @@ fn nudge_channels_axis(
 #[cfg(test)]
 mod ordering_tests {
     use super::*;
+
+    #[test]
+    fn lane_insertions_match_full_rescoring_with_fixed_tracks_and_ties() {
+        let mut seed = 0x47852a4u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        for n in 0..=14 {
+            for _ in 0..48 {
+                let costs: Vec<_> = (0..n * n).map(|_| (next() % 5) as i32).collect();
+                let fixed: Vec<_> = (0..n).map(|_| next() % 3 == 0).collect();
+                let valid = |order: &[usize]| {
+                    order
+                        .iter()
+                        .copied()
+                        .filter(|&i| fixed[i])
+                        .map(|i| i / 2)
+                        .is_sorted()
+                };
+                let cost = |&a: &usize, &b: &usize| costs[a * n + b];
+                let total = |order: &[usize]| {
+                    let mut sum = 0;
+                    for (i, a) in order.iter().enumerate() {
+                        for b in &order[i + 1..] {
+                            sum += cost(a, b);
+                        }
+                    }
+                    sum
+                };
+                let mut actual: Vec<usize> = (0..n).collect();
+                let mut expected = actual.clone();
+                improve_lane_order(&mut actual, cost, valid);
+                for _ in 0..2 * n {
+                    let mut best = total(&expected);
+                    let mut winner = None;
+                    for from in 0..n {
+                        for to in 0..n {
+                            let mut trial = expected.clone();
+                            let moved = trial.remove(from);
+                            trial.insert(to, moved);
+                            let score = total(&trial);
+                            if score < best && valid(&trial) {
+                                best = score;
+                                winner = Some(trial);
+                            }
+                        }
+                    }
+                    let Some(improved) = winner else { break };
+                    expected = improved;
+                }
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_crossing_bound_observes_gaps_obstacles_and_stub_exemptions() {
+        let xs = [0., 16., 32., 48., 64.];
+        let ys = [0., 16., 32., 48.];
+        let mut l = Layout::default();
+        for (x, end) in [(16., 48.), (48., 32.)] {
+            let edge = format!("column-{x}");
+            l.routes.insert(
+                edge.clone(),
+                Route {
+                    edge,
+                    points: vec![Point::new(x, 0.), Point::new(x, end)],
+                },
+            );
+        }
+        let segs = build_existing_segments(&l, 2000., &CongestionHistory::default());
+        let bound = |from, to, walls: &[Rect]| {
+            crossing_depth(&xs, &ys, &blocked_tracks(&xs, &ys, walls), &segs, from, to)[from]
+        };
+        // The first wire spans the full grid. The second has a gap in
+        // the bottom row, which the box closes off in the next search.
+        assert_eq!(bound(5, 9, &[]), 1);
+        assert_eq!(bound(5, 9, &[Rect::new(48., 48., 16., 16.)]), 2);
+        assert_eq!(bound(6, 9, &[]), 0);
+        assert_eq!(bound(5, 6, &[]), 0);
+    }
+
+    #[test]
+    fn astar_cost_matches_dijkstra_on_seeded_visibility_lattices() {
+        let mut state = 0x71254au32;
+        let mut roll = |n: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % n
+        };
+        for case in 0..256 {
+            let mut o = LayoutOptions::default();
+            o.weights.crossing =
+                [0., 100., 1200., 2000., 3500., 5000., 1e5, 1.1e6][roll(8) as usize];
+            o.weights.length = [0., 1.5, 2.25, 0.1][roll(4) as usize];
+            o.weights.bend = [0., 18., 120., 320.][roll(4) as usize];
+            o.weights.backward = [0., 50., 80., 160.][roll(4) as usize];
+            o.lane_spacing = [8., 11., 12., 16.][roll(4) as usize];
+            let mut obstacles = vec![];
+            let mut l = Layout::default();
+            let mut h = CongestionHistory::default();
+            let point = |x: u32, y: u32| Point::new((x as f64 - 4.) * 16., (y as f64 - 4.) * 16.);
+            let start = point(roll(4), roll(9));
+            let mut target = point(roll(4) + 5, roll(9));
+            if case % 5 == 0 {
+                target.y = start.y
+                    + [
+                        0.,
+                        0.0000003,
+                        0.00000101,
+                        0.000000999,
+                        0.00001,
+                        0.0001,
+                        0.0009,
+                        0.00101,
+                    ][roll(8) as usize];
+            }
+            let incoming = roll(4) as usize;
+            let arrival = roll(4) as usize;
+            for _ in 0..roll(5) {
+                let p = point(roll(9), roll(9));
+                let r = Rect::new(
+                    p.x,
+                    p.y,
+                    16. * (1 + roll(4)) as f64,
+                    16. * (1 + roll(4)) as f64,
+                );
+                if !r.contains(start) && !r.contains(target) {
+                    obstacles.push(r);
+                }
+            }
+            for k in 0..(2 + roll(8)) {
+                let a = point(roll(9), roll(9));
+                let b = point(roll(9), roll(9));
+                let c = if roll(2) == 0 {
+                    Point::new(a.x, b.y)
+                } else {
+                    Point::new(b.x, a.y)
+                };
+                let edge = format!("e{k}");
+                let mut points = vec![a, c, b];
+                if roll(3) == 1 {
+                    points.pop();
+                }
+                if roll(3) == 2 {
+                    points.remove(0);
+                }
+                if roll(4) == 3 {
+                    h.hotspots.push((c, 500.));
+                    h.edge_mult.insert(edge.clone(), 2.5);
+                }
+                if case % 7 == 0 {
+                    let shift = [0., 1e-9, -1e-8, 1e-6, -1e-7, 0.0004][roll(6) as usize];
+                    for p in &mut points {
+                        p.x += shift;
+                    }
+                }
+                l.routes.insert(edge.clone(), Route { edge, points });
+            }
+            let a = shortest_path::<true>(
+                start, target, incoming, arrival, &obstacles, &l, &o, &h, None,
+            );
+            let b = shortest_path::<false>(
+                start, target, incoming, arrival, &obstacles, &l, &o, &h, None,
+            );
+            match (a, b) {
+                (Ok((_, estimated)), Ok((_, reference))) => assert!(
+                    (estimated - reference).abs() < 1e-5,
+                    "case {case}: {estimated} vs {reference}"
+                ),
+                (Err(_), Err(_)) => {}
+                pair => panic!("reachability mismatch in case {case}: {pair:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_steps_match_open_rectangle_predicate_in_both_directions() {
+        let xs = [-24., -6., -3., 0., 9., 10., 16., 60.];
+        let ys = [-16., -5., 0., 2., 5., 12., 16., 60.];
+        let n = xs.len();
+        // Include obstacles between adjacent tracks, aligned boundaries,
+        // partially outside the lattice, and subpixel offsets at tolerance.
+        for x in [-100., -24., -6., -0.5e-6, 0., 3., 4. + 1.1e-6, 16., 99.] {
+            for y in [-45., -5., 0., 2., 4., 7., 16., 60., 80.] {
+                for (w, h) in [(0.2, 1.), (12., 10.), (180., 6.), (8., 110.)] {
+                    let rs = [Rect::new(x, y, w, h), Rect::new(13., 8., 2., 7.)];
+                    let mask = blocked_tracks(&xs, &ys, &rs);
+                    for (row, &py) in ys.iter().enumerate() {
+                        for (col, &px) in xs.iter().enumerate() {
+                            let a = Point::new(px, py);
+                            let i = row * n + col;
+                            let check = |b, d, other| {
+                                let blocked = rs.iter().any(|r| r.blocks(a, b));
+                                assert_eq!(mask[i] & (1_u8 << d) != 0, blocked);
+                                assert_eq!(mask[other] & (1_u8 << opposite(d)) != 0, blocked);
+                            };
+                            if col + 1 < n {
+                                check(Point::new(xs[col + 1], py), 0, i + 1);
+                            }
+                            if row + 1 < ys.len() {
+                                check(Point::new(px, ys[row + 1]), 1, i + n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn equality_and_heap_order_agree_for_every_tie_break() {
         let entries = [
-            Queue {
-                f: 0.,
-                g: 1.,
-                x: 0.,
-                y: 0.,
-                dir: 0,
-                state: 1,
-            },
-            Queue {
-                f: 0.,
-                g: 2.,
-                x: 0.,
-                y: 0.,
-                dir: 0,
-                state: 1,
-            },
-            Queue {
-                f: -0.,
-                g: 1.,
-                x: 0.,
-                y: 0.,
-                dir: 0,
-                state: 1,
-            },
-            Queue {
-                f: f64::NAN,
-                g: 1.,
-                x: 4.,
-                y: 8.,
-                dir: 2,
-                state: 2,
-            },
+            Queue::new(0., 1., Point::new(0., 0.), 1),
+            Queue::new(0., 2., Point::new(0., 0.), 1),
+            Queue::new(-0., 1., Point::new(0., 0.), 1),
+            Queue::new(f64::NAN, 1., Point::new(4., 8.), 2),
         ];
         for a in entries {
             for b in entries {
@@ -3478,24 +5241,18 @@ mod ordering_tests {
         }
     }
     #[test]
+    fn tied_states_keep_their_spatial_order_across_the_origin() {
+        let entry = |x, y| Queue::new(12., 3., Point::new(x, y), 2);
+        for c in [-5., -1., 1.] {
+            assert!(entry(c, c) > entry(c + 2., c));
+            assert!(entry(c, c) > entry(c, c + 2.));
+        }
+    }
+    #[test]
     fn equal_f_ties_prefer_larger_g_deterministically() {
         let mut heap = BinaryHeap::new();
-        let shallow = Queue {
-            f: 100.,
-            g: 20.,
-            x: 10.,
-            y: 20.,
-            dir: 0,
-            state: 1,
-        };
-        let deep = Queue {
-            f: 100. + 2e-7,
-            g: 80.,
-            x: 30.,
-            y: 40.,
-            dir: 1,
-            state: 2,
-        };
+        let shallow = Queue::new(100., 20., Point::new(10., 20.), 1);
+        let deep = Queue::new(100. + 2e-7, 80., Point::new(30., 40.), 2);
         heap.push(shallow);
         heap.push(deep);
         assert_eq!(heap.pop().unwrap().state, 2);
@@ -3506,6 +5263,141 @@ mod ordering_tests {
 #[cfg(test)]
 mod stage2_routing_tests {
     use super::*;
+    #[test]
+    fn opposing_turns_can_share_a_gap_without_a_short_staircase() {
+        let o = LayoutOptions::default();
+        // A rectangular perimeter confines the diagonals to the same
+        // corridor, like the two pairs in sample 8ab4ffe5.
+        let scene = crate::model::lower(&crate::syntax::parse(
+            "a -> b; a -> d; c -> b; c -> d; a -> c; b -> d",
+        ));
+        let mut l = Layout::default();
+        for (id, x, y) in [
+            ("a", 0., 0.),
+            ("b", 352., 0.),
+            ("c", 0., 136.),
+            ("d", 352., 136.),
+        ] {
+            l.nodes.insert(id.into(), Rect::new(x, y, 112., 56.));
+        }
+        for (i, e) in scene.edges.iter().enumerate() {
+            for (src, ep, side) in [(true, &e.source, Side::E), (false, &e.target, Side::W)] {
+                let side = if i < 4 {
+                    side
+                } else if src {
+                    Side::S
+                } else {
+                    Side::N
+                };
+                let t = if i >= 4 {
+                    56.
+                } else if i == 3 || (ep.node == "a" || ep.node == "b") && i > 0 {
+                    37.
+                } else {
+                    19.
+                };
+                let key = port_key(e, src);
+                let port = PortPlacement::at(
+                    scene.node(&ep.node).unwrap(),
+                    l.nodes[&ep.node],
+                    side,
+                    t,
+                    &key,
+                    &o,
+                );
+                l.ports.insert(key, port);
+            }
+            let a = &l.ports[&port_key(e, true)];
+            let b = &l.ports[&port_key(e, false)];
+            let mut pts = vec![a.point];
+            if i == 1 {
+                pts.extend([Point::new(176., 9.), Point::new(176., 127.)]);
+            } else if i == 2 {
+                pts.extend([
+                    Point::new(160., 127.),
+                    Point::new(160., 21.),
+                    Point::new(192., 21.),
+                    Point::new(192., 9.),
+                ]);
+            }
+            pts.push(b.point);
+            l.routes.insert(
+                e.id.clone(),
+                Route {
+                    edge: e.id.clone(),
+                    points: restore_explicit_stubs(&pts, a, b),
+                },
+            );
+        }
+        crate::layout::validate(&scene, &l, &o).unwrap();
+        let trial = separate_facing_turns(&scene, &o, &l).unwrap();
+        crate::layout::validate(&scene, &trial, &o).unwrap();
+        assert_eq!(route_crossings_and_overlaps(&scene, &trial).0, 1);
+        assert!(
+            trial
+                .routes
+                .values()
+                .all(|r| coalesced(&r.points).len() <= 4)
+        );
+        assert!(total_energy(&scene, &o, &trial) < total_energy(&scene, &o, &l));
+    }
+
+    #[test]
+    fn opposite_elbows_are_not_clear_just_because_no_arms_overlap() {
+        let p = Point::new;
+        let a = [p(0., 10.), p(10., 10.), p(10., 0.)];
+        let b = [p(20., 10.), p(10., 10.), p(10., 20.)];
+        assert!(touching_elbows(&a, &b));
+        assert!(touching_elbows(&b, &a));
+        // A shared stem and an elbow just beyond the corner are different.
+        assert!(!touching_elbows(&a, &[a[0], a[1], b[2]]));
+        assert!(!touching_elbows(&a, &b.map(|v| v.offset(0., 0.5))));
+    }
+
+    #[test]
+    fn crossings_leave_room_for_the_break_and_the_arrowhead() {
+        // A pair of crossings beside a gateway, then a retry whose arrow
+        // and a second turn at the other end both need room.
+        let o = LayoutOptions::default();
+        for (source, max_crossings, max_bends) in [
+            (
+                include_str!("../tests/fixtures/quality/deadbeef-dag.diagram"),
+                2,
+                24,
+            ),
+            (
+                include_str!("../tests/fixtures/quality/a11ce002-dag.diagram"),
+                4,
+                28,
+            ),
+            (
+                include_str!("../tests/fixtures/13579bdf-dag.diagram"),
+                4,
+                24,
+            ),
+            (
+                include_str!("../tests/fixtures/ff61d03c-state.diagram"),
+                1,
+                12,
+            ),
+        ] {
+            let d = crate::compile(source).unwrap();
+            validate(&d.scene, &d.layout, &o).unwrap();
+            let (crossings, overlaps, _, _) = route_crossings_and_overlaps(&d.scene, &d.layout);
+            assert!(crossings <= max_crossings);
+            assert_eq!(overlaps, 0);
+            assert_eq!(crate::labels::caption_defects(&d.layout), [0; 3]);
+            let mut bends = 0;
+            for (id, route) in &d.layout.routes {
+                let path = coalesced(&route.points);
+                bends += path.len() - 2;
+                let (cost, _) = crossing_pressure(&d.layout, id, &path, o.stub);
+                assert!(cost < 1e-5, "crowded crossing on {id}: {path:?}");
+            }
+            assert!(bends <= max_bends, "too many detours: {bends}");
+        }
+    }
+
     #[test]
     fn split_step_crossing_detects_crossings_over_subdivided_routes() {
         let o = LayoutOptions::default();
@@ -3595,6 +5487,56 @@ mod stage2_routing_tests {
         assert!(d.layout.routes.contains_key("c->c.a"));
         crate::layout::validate(&d.scene, &d.layout, &LayoutOptions::default()).unwrap();
     }
+    #[test]
+    fn incident_crossing_can_swap_two_free_faces_but_not_a_fixed_one() {
+        let o = LayoutOptions::default();
+        let mut scene = crate::model::lower(&crate::syntax::parse("a -> hub\nb -> hub\n"));
+        let mut l = Layout::default();
+        for (id, x, y) in [("a", -240., 0.), ("b", 0., -224.), ("hub", 0., 0.)] {
+            l.nodes.insert(id.into(), Rect::new(x, y, 112., 48.));
+        }
+        for (i, e) in scene.edges.iter().enumerate() {
+            let (from, to, turns) = if i == 0 {
+                (Side::E, Side::N, [(-112., 0.), (-112., -96.), (0., -96.)])
+            } else {
+                (Side::S, Side::W, [(0., -128.), (-88., -128.), (-88., 0.)])
+            };
+            for (src, ep, side) in [(true, &e.source, from), (false, &e.target, to)] {
+                let key = port_key(e, src);
+                let r = l.nodes[&ep.node];
+                let t = if matches!(side, Side::E | Side::W) {
+                    r.h / 2.
+                } else {
+                    r.w / 2.
+                };
+                let p = PortPlacement::at(scene.node(&ep.node).unwrap(), r, side, t, &key, &o);
+                l.ports.insert(key, p);
+            }
+            let (p, q) = (&l.ports[&port_key(e, true)], &l.ports[&port_key(e, false)]);
+            let mut points = vec![p.point, p.stub];
+            points.extend(turns.map(|(x, y)| Point::new(x, y)));
+            points.extend([q.stub, q.point]);
+            l.routes.insert(
+                e.id.clone(),
+                Route {
+                    edge: e.id.clone(),
+                    points,
+                },
+            );
+        }
+        assert_eq!(route_crossings_and_overlaps(&scene, &l).0, 1);
+        scene.edges[0].target.constraint = PortConstraint::FixedSide { side: Side::N };
+        assert_eq!(swap_edge_ports(&scene, &o, &mut l), 0);
+        scene.edges[0].target.constraint = PortConstraint::Free;
+        assert_eq!(swap_edge_ports(&scene, &o, &mut l), 1);
+        assert_eq!(route_crossings_and_overlaps(&scene, &l).0, 0);
+        assert_eq!(l.ports["a->hub:target"].side, Side::W);
+        assert_eq!(l.ports["b->hub:target"].side, Side::N);
+        for r in l.routes.values() {
+            assert_eq!(coalesced(&r.points).len(), 2);
+        }
+    }
+
     #[test]
     fn tight_facing_ports_at_16px_gap_connect_directly() {
         let o = LayoutOptions::default();
@@ -4098,7 +6040,7 @@ mod stage2_routing_tests {
         );
         let before_len = polyline_length(&l.routes[&e_ab.id].points);
         let (base_cross, base_ovlp) =
-            route_conflict_counts(&l, &e_ab.id, &l.routes[&e_ab.id].points);
+            route_conflict_counts(&scene, &l, &e_ab.id, &l.routes[&e_ab.id].points);
         assert_eq!(base_cross, 0);
         assert_eq!(base_ovlp, 0);
 
@@ -4110,7 +6052,7 @@ mod stage2_routing_tests {
             "4-bend staircase should collapse to 2-bend path: {c:?}"
         );
         assert!(polyline_length(&l.routes[&e_ab.id].points) <= before_len + 1e-6);
-        let (cross, ovlp) = route_conflict_counts(&l, &e_ab.id, &l.routes[&e_ab.id].points);
+        let (cross, ovlp) = route_conflict_counts(&scene, &l, &e_ab.id, &l.routes[&e_ab.id].points);
         assert!(cross <= base_cross);
         assert_eq!(ovlp, 0);
         crate::layout::validate(&scene, &l, &o).unwrap();
@@ -4373,8 +6315,8 @@ pub(crate) fn retain_detour(
             .map(|p| p[0].distance(p[1]))
             .sum::<f64>()
     };
-    let (ret_cross, ret_ovlp) = route_conflict_counts(l, &edge.id, &route.points);
-    let (fresh_cross, fresh_ovlp) = route_conflict_counts(l, &edge.id, &fresh.points);
+    let (ret_cross, ret_ovlp) = route_conflict_counts(scene, l, &edge.id, &route.points);
+    let (fresh_cross, fresh_ovlp) = route_conflict_counts(scene, l, &edge.id, &fresh.points);
     let (ret_prox_cnt, ret_prox_sev) = route_proximity_penalty(l, &edge.id, &route.points, margin);
     let (fresh_prox_cnt, fresh_prox_sev) =
         route_proximity_penalty(l, &edge.id, &fresh.points, margin);
@@ -4394,6 +6336,76 @@ pub(crate) fn retain_detour(
 #[cfg(test)]
 mod detour_tests {
     use super::*;
+
+    #[test]
+    fn a_missing_spoke_keeps_the_turns_nested_on_both_sides_of_a_hub() {
+        for (n, closed, spokes) in [
+            (12, false, vec![0, 1, 2, 5, 8, 10, 11]),
+            (18, true, (0..18).filter(|&i| i != 2 && i != 11).collect()),
+        ] {
+            let mut src = String::from("hub: Worker [shape: queue]\n");
+            for i in 0..n {
+                if closed || i + 1 < n {
+                    src.push_str(&format!("p{i} -> p{}: next\n", (i + 1) % n));
+                }
+            }
+            for i in spokes {
+                src.push_str(&format!("p{i} -> hub: validate access\n"));
+            }
+            let diagram = crate::compile(&src).unwrap();
+            let (scene, mut l) = (&diagram.scene, diagram.layout);
+            assert_eq!(l.labels.len(), scene.edges.len());
+            assert_eq!(crate::labels::caption_defects(&l), [0; 3]);
+            assert!(l.routes.values().all(|r| coalesced(&r.points).len() <= 4));
+            // Reconstruct directly from port positions. A fallback to one
+            // route at a time can hide incorrect ordering of the turns.
+            l.routes.clear();
+            assert!(coordinate_fan(scene, &LayoutOptions::default(), &mut l));
+            let (cross, overlap, _, _) = route_crossings_and_overlaps(scene, &l);
+            assert_eq!((cross, overlap), (0, 0));
+        }
+    }
+
+    #[test]
+    fn direct_elbows_obey_orientation_stubs_and_obstacles() {
+        for (connection, obstacle, direct) in [
+            ("a.E -> b.N", "", true),
+            ("a.S -> b.W", "", true),
+            ("a.E -> b.W", "", true),
+            ("a.S -> b.N", "", true),
+            ("a.E -> b.W", "wall @pin(grid: 14,8)", false),
+            ("a.W -> b.N", "", false),
+            ("a.E -> b.S", "", false),
+            ("a.E -> b.N", "wall @pin(grid: 14,0)", false),
+        ] {
+            let d = crate::compile(&format!(
+                "a @pin(grid: 0,0)\nb @pin(grid: 28,16)\n{connection}\n{obstacle}\n"
+            ))
+            .unwrap();
+            let mut l = d.layout.clone();
+            l.routes.clear();
+            assert_eq!(
+                direct_routes(&d.scene, &LayoutOptions::default(), &mut l),
+                direct,
+                "{connection} {obstacle}"
+            );
+            if direct {
+                let e = &d.scene.edges[0];
+                let route = &l.routes[&e.id];
+                let runs = coalesced(&route.points);
+                let facing = matches!(connection, "a.E -> b.W" | "a.S -> b.N");
+                assert_eq!(runs.len(), if facing { 4 } else { 3 });
+                assert_eq!(
+                    polyline_length(&runs),
+                    runs[0].manhattan_distance(*runs.last().unwrap())
+                );
+                for from in [true, false] {
+                    assert!(route.points.contains(&l.ports[&port_key(e, from)].stub));
+                }
+            }
+        }
+    }
+
     fn path(l: &Layout, e: &Edge, y: f64) -> Route {
         let a = &l.ports[&port_key(e, true)];
         let b = &l.ports[&port_key(e, false)];

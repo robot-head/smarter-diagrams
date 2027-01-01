@@ -1,0 +1,22 @@
+strata [services, dispatch]
+hub: "Ticket queue" [stratum: dispatch, shape: rect]
+upstream: "Approval" [stratum: dispatch]
+upstream -> hub.W: release
+s0: "Server 1" [stratum: services, shape: queue]
+s1: "Consumer 2" [stratum: services, shape: state]
+s2: "Server 3" [stratum: services, shape: cache]
+s3: "Agent 4" [stratum: services, shape: state]
+s4: "Worker 5" [stratum: services, shape: database]
+s5: "Worker 6" [stratum: services, shape: rect]
+s6: "Server 7" [stratum: services, shape: ellipse]
+s7: "Agent 8" [stratum: services, shape: rect]
+s8: "Client 9" [stratum: services, shape: rect]
+hub.W -> s0: "requested changes"
+hub.W -> s1: "run"
+hub.W <-> s2: "read"
+hub.W -> s3: "reindex"
+hub.W <-> s4: "write"
+s5 -> hub.W: "close"
+s6 -> hub.W: "create invoice"
+s7 <-> hub.W: "retry if the request times out"
+s8 <-> hub.W: "publish changes"

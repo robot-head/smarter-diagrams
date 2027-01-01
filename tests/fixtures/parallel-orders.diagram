@@ -1,0 +1,20 @@
+request: "New order"
+choice: "Ready?" [shape: diamond]
+finish: "Record outcome" [shape: database]
+t0: "Approve credit"
+t1: "Reserve stock"
+u1: "Submit report" [shape: cache]
+t2: "Check identity"
+t3: "Print invoice"
+notify: "Send notification"
+request -> choice
+choice -> t0: "card"
+t0 -> finish
+choice -> t1: "catalog"
+t1 -> u1: "write"
+u1 -> finish
+choice -> t2: "SSO"
+t2 -> finish: "done"
+choice -> t3: "shipping"
+t3 -> finish: "done"
+finish -> notify: "receipt"

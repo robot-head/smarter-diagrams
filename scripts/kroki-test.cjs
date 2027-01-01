@@ -1,30 +1,7 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
-const fs = require('node:fs');
-const path = require('node:path');
 const zlib = require('node:zlib');
 const { createKrokiServer } = require('../extensions/kroki/server.cjs');
-
-const root = path.resolve(__dirname, '..');
-
-function resolveBinary() {
-  if (process.env.SMARTER_DIAGRAMS_BIN && fs.existsSync(process.env.SMARTER_DIAGRAMS_BIN)) {
-    return process.env.SMARTER_DIAGRAMS_BIN;
-  }
-  const exe = process.platform === 'win32' ? '.exe' : '';
-  const debug = path.join(root, 'target', 'debug', `smarter-diagrams${exe}`);
-  const release = path.join(root, 'target', 'release', `smarter-diagrams${exe}`);
-  if (fs.existsSync(debug) && fs.existsSync(release)) {
-    return fs.statSync(debug).mtimeMs >= fs.statSync(release).mtimeMs ? debug : release;
-  }
-  if (fs.existsSync(debug)) return debug;
-  if (fs.existsSync(release)) return release;
-  execFileSync('cargo', ['build', '--locked', '--features', 'export', '--bin', 'smarter-diagrams'], {
-    cwd: root,
-    stdio: 'inherit',
-  });
-  return debug;
-}
+const { integrationBinary } = require('./layout-binaries.cjs');
 
 function encodeKroki(source) {
   return zlib
@@ -36,7 +13,7 @@ function encodeKroki(source) {
 }
 
 async function main() {
-  const bin = resolveBinary();
+  const bin = integrationBinary();
   const server = createKrokiServer({ bin });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();

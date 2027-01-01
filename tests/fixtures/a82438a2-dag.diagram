@@ -1,0 +1,29 @@
+n0: Browser [shape: queue]
+n1: Gateway
+n2: Auth [shape: queue]
+n3: Checkout
+n4: Ledger
+n5: API
+n6: Worker [shape: diamond]
+n7: Cache
+n8: Events
+n9: Billing
+n10: Search
+n11: Policy
+n0 -> n1: apply
+n1 -> n2: handoff
+n2 -> n3: check
+n3 -> n4
+n4 -> n5: input
+n5 -> n6: retry
+n6 -> n7: events
+n7 -> n8: handoff
+n8 -> n9
+n9 -> n10
+n10 -> n11
+n1 -> n3: validate access
+n0 -> n6: notify
+n5 -> n10: handoff
+n9 -> n11: events
+n3 -> n7: validate access
+n1 -> n10: handoff

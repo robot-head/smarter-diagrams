@@ -61,7 +61,8 @@ view owned_resources {
   include kubectl -> apiserver.cr -> operator.informer -> operator.workqueue -> operator.reconciler -> apiserver.sts -> apiserver.etcd
 }
 flow converge "Converged reconciliation" {
-  kubectl -> apiserver.cr#spec -> operator.informer -> operator.workqueue -> operator.reconciler -> apiserver.sts -> apiserver.etcd
+  kubectl -> apiserver.cr#spec
+  apiserver.cr -> operator.informer -> operator.workqueue -> operator.reconciler -> apiserver.sts -> apiserver.etcd
 }
 ```
 
@@ -210,9 +211,25 @@ Run the NMTS fragment pipeline:
 cargo run --locked --all-features --example nmts_fragment
 ```
 
-### Benchmark vs. `nmtscli export dot | dot -Tsvg`
+### Synthetic rings in the current compiler
 
-We benchmarked the upstream `outernetcouncil/nmts` pipeline (`nmtscli export dot <files...> | dot -Tsvg`, timing `nmtscli` and Graphviz `dot 16.1.1` separately) against `smarter-diagrams` (both default layout and `--no-explore-candidates`) across real `nmts/v1/examples` fragments and synthetic constellation rings scaling from 24 to 2,560 entities (8 entities per platform; 35 s per-stage timeout, measured on Windows x64 by [benchmark-nmts.cjs](https://github.com/robot-head/smarter-diagrams/blob/main/scripts/benchmark-nmts.cjs)).
+Run `npm run bench:nmts` to generate seven rings, compile each with both settings and count the nodes and edges in each SVG. Every platform contains eight entities. The planner can fold the ring across several rows. Following a long path in the output still requires zooming, even when the complete drawing fits a conventional screen shape.
+
+These are Linux x86-64 release builds from January 1, 2027. Each time covers a fresh CLI process from diagram source through SVG output. The benchmark records conversion from NMTS separately. It takes the median of three runs through 160 entities, then one run for each larger case. The per-process timeout was 180 seconds. See the [measurements](/evidence/nmts-synthetic.json) and [test environment](/reference/performance).
+
+| Entities | Connections | Default (ms) | `--no-explore-candidates` (ms) | Default SVG size in px |
+| ---: | ---: | ---: | ---: | ---: |
+| 24 | 18 | 8.45 | 10.44 | 2,581 × 1,848 |
+| 64 | 48 | 16.27 | 23.88 | 4,639 × 1,848 |
+| 160 | 120 | 37.83 | 78.88 | 6,558 × 3,712 |
+| 320 | 240 | 74.32 | 346.08 | 8,776 × 5,576 |
+| 640 | 480 | 192.90 | 675.43 | 12,103 × 7,440 |
+| 1,280 | 960 | 427.49 | 3,181.94 | 16,538 × 11,168 |
+| 2,560 | 1,920 | 1,056.94 | 12,797.90 | 23,192 × 14,896 |
+
+### Historical comparison with `nmtscli export dot | dot -Tsvg`
+
+The Windows x64 run on November 14, 2026 used an earlier layout engine and a 35-second timeout per stage. The [benchmark](https://github.com/robot-head/smarter-diagrams/blob/main/scripts/benchmark-nmts.cjs) timed `nmtscli export dot` and Graphviz `dot 16.1.1` separately on real fragments and synthetic rings. The chart, table and two Ethernet drawings below are from that run. Differences in hardware, builds and timeout settings limit comparisons with the Linux results.
 
 ![Log-log chart comparing nmtscli Prolog export, Graphviz dot -Tsvg, and smarter-diagrams layout and SVG render wall-clock time across 7 to 2560 NMTS entities](/figures/nmts-benchmark-chart.svg)
 
@@ -231,20 +248,17 @@ We benchmarked the upstream `outernetcouncil/nmts` pipeline (`nmtscli export dot
 | Synthetic (160 platforms) | 1,280 / 960 | — | — | blocked | 15,838.47 ms | 16,086.27 ms | `170287×833` (205:1 panorama) |
 | Synthetic (320 platforms) | 2,560 / 1,920 | — | — | blocked | >35,000 ms timeout | >35,000 ms timeout | Both modes exceeded 35 s |
 
-#### Breakdown behavior & readability comparison
+In this run, `dot -Tsvg` took 360–421 ms on the synthetic rings through 320 entities. The export stage reached 8.49 seconds at 320 entities and timed out at 640. The earlier `smarter-diagrams` engine kept containment relationships nested. It placed independent platforms in one row, which produced a 205∶1 panorama at 1,280 entities. Both settings exceeded the time limit at 2,560 entities.
 
-- **Where `nmtscli | dot` breaks down**: Graphviz `dot -Tsvg` itself stays near ~360–420 ms through 320 entities, so the Prolog rule evaluation inside `nmtscli export dot` becomes the bottleneck (cubic *O*(*N*³) scaling: 1.14 s at 160 entities, 8.49 s at 320 entities, and >35 s timeout at 640 entities). Even before timing out, flat `RK_CONTAINS` arrows turn `satellite_mef` (45 entities) into a `6275×850` (7.38:1) strip.
-- **Where `smarter-diagrams` breaks down**: For small/medium fragments (`internal_fabric`, `ethernet`, `satellite_mef`), total time is 14–175 ms, and nested containment avoids `RK_CONTAINS` spiderwebs (`2112×2122`, 1.00:1 square on `satellite_mef`). Above ~160 entities in a single flat ring of disjoint top-level platforms, quadratic constraint/routing work pushes wall time to ~4.0 s at 640 entities, ~15.8 s at 1,280 entities, and >35 s at 2,560 entities, while single-row rank placement produces extreme horizontal ribbons (`21k–170k × 833` px) that require pagination or hierarchical chunking to stay readable. Note that `--no-explore-candidates` tracks default timings within ~1–3% on these hierarchical trees because few ambiguous multi-candidate layouts exist per level.
+#### Ethernet fragment with 17 entities and 18 edges
 
-#### Side-by-side readability: `nmts/v1/examples/ethernet` (17 entities, 18 edges)
+The drawings use the same `nmts/v1/examples/ethernet` inputs. Zoom in to compare the containment boundaries and queue connections.
 
-Comparing the exact same `nmts/v1/examples/ethernet` multi-file fragment rendered by both pipelines (click/zoom in browser to inspect full vector detail):
-
-**1. `nmtscli export dot | dot -Tsvg`** (392.6 ms total, `1952×574` — renders `rk_contains` as explicit edges and leaves `sw1`/`sw2` internals unnested with diagonal crossings):
+**1. `nmtscli export dot | dot -Tsvg`** took 392.6 ms and produced a 1,952 × 574 px drawing. It represents `RK_CONTAINS` with arrows and leaves the internals of `sw1` and `sw2` outside any enclosing box.
 
 ![Graphviz dot render of NMTS ethernet example](/figures/nmts-mid-graphviz.svg)
 
-**2. `smarter-diagrams`** (174.4 ms total, `2492×904` — lifts `RK_CONTAINS` into nested platform & network-node containers and routes orthogonal trunks between `sw1`, `sw2`, and the logical link queues):
+**2. `smarter-diagrams`** took 174.4 ms and produced a 2,492 × 904 px drawing. It uses `RK_CONTAINS` to nest entities and routes orthogonal links between `sw1`, `sw2` and the logical link queues.
 
 ![smarter-diagrams render of NMTS ethernet example](/figures/nmts-mid-smarter.svg)
 

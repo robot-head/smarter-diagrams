@@ -1,0 +1,35 @@
+n0: Browser
+n1: Gateway
+n2: Auth [shape: cache]
+n3: Checkout
+n4: Ledger
+n5: API
+n6: Worker
+n7: Cache
+n8: Events
+n9: Billing
+n10: Search
+n11: Policy
+n12: Reports
+n0 -> n1: audit
+n1 -> n2: retry
+n2 -> n3: notify
+n3 -> n4: events
+n2 -> n5: retry
+n3 -> n6: apply
+n5 -> n7: write
+n0 -> n8: read
+n2 -> n9: check
+n4 -> n10: notify
+n0 -> n11: events
+n9 -> n12
+n5 -> n0: apply
+n7 -> n10: apply
+n3 -> n7: events
+n2 -> n11: retry
+n2 -> n1: update metadata
+n1 -> n9: check
+n10 -> n10
+n9 -> n3
+n1 -> n4
+n3 -> n0

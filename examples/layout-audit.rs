@@ -48,8 +48,20 @@ fn main() {
             }
         }
     }
+    use smarter_diagrams::layout::port_key;
+    let ports = diagram
+        .scene
+        .edges
+        .iter()
+        .map(|e| (&e.id, [port_key(e, true), port_key(e, false)]))
+        .collect::<std::collections::BTreeMap<_, _>>();
     println!(
         "{}",
-        serde_json::json!({"layout":diagram.layout,"semanticFailures":missing,"edgeCaptions":diagram.scene.edges.iter().map(|e|(&e.id,&e.label)).collect::<Vec<_>>()})
+        serde_json::json!({
+            "layout": diagram.layout,
+            "semanticFailures": missing,
+            "portKeys": ports,
+            "edgeCaptions": diagram.scene.edges.iter().map(|e|(&e.id,&e.label)).collect::<Vec<_>>()
+        })
     );
 }

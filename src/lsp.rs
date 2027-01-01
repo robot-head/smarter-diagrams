@@ -4,8 +4,8 @@
 //! go-to-definition, find-references, hover documentation, safe identifier
 //! rename (`prepareRename` + `rename`), and lossless document formatting.
 
-use crate::model::{Diagnostic, Severity, Side, ViewKind};
-use crate::syntax::{self, Kind, Parse, Span, SyntaxNode, Token};
+use crate::model::{self, Diagnostic, Severity, Side, ViewKind};
+use crate::syntax::{self, Kind, Span, SyntaxNode, Token};
 use crate::{Layout, LayoutOptions, SceneGraph};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -108,12 +108,9 @@ impl Server {
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     && let Some(changes) = params.get("contentChanges").and_then(Value::as_array)
-                    && let Some(last_text) = changes
-                        .last()
-                        .and_then(|c| c.get("text"))
-                        .and_then(Value::as_str)
+                    && let Some(text) =
+                        apply_changes(self.docs.get(&uri).map(String::as_str), changes)
                 {
-                    let text = last_text.to_string();
                     let diags = publish_diagnostics_notification(&uri, &text);
                     self.docs.insert(uri, text);
                     out.push(diags);
@@ -179,12 +176,9 @@ impl Server {
         let raw_uri = params
             .pointer("/textDocument/uri")
             .and_then(Value::as_str)?;
-        let line = params.pointer("/position/line").and_then(Value::as_u64)? as u32;
-        let character = params
-            .pointer("/position/character")
-            .and_then(Value::as_u64)? as u32;
+        let pos = serde_json::from_value(params.get("position")?.clone()).ok()?;
         let (uri, source) = self.docs.get_key_value(raw_uri)?;
-        Some((uri.as_str(), source.as_str(), Position { line, character }))
+        Some((uri.as_str(), source.as_str(), pos))
     }
 
     fn handle_definition(&self, id: Value, params: &Value) -> Value {
@@ -311,16 +305,23 @@ impl Server {
         let Some(occ) = index.occurrence_at(byte) else {
             return ok_response(id, Value::Null);
         };
-        let mut seen = BTreeSet::new();
-        let mut edits = Vec::new();
-        for r in index.references(&occ.target, true) {
-            if seen.insert((r.span.start, r.span.end)) {
-                edits.push(json!({
+        if !index.rename_preserves_bindings(source, &occ.target, new_name) {
+            return err_response(
+                id,
+                -32602,
+                format!("renaming to '{new_name}' would merge symbols or change a reference"),
+            );
+        }
+        let edits = index
+            .references(&occ.target, true)
+            .iter()
+            .map(|r| {
+                json!({
                     "range": index.lines.span_to_range(source, r.span),
                     "newText": new_name
-                }));
-            }
-        }
+                })
+            })
+            .collect();
         let mut changes = serde_json::Map::new();
         changes.insert(uri.to_string(), Value::Array(edits));
         ok_response(id, json!({ "changes": changes }))
@@ -424,6 +425,36 @@ pub struct Range {
     pub end: Position,
 }
 
+// Full replacements are the advertised sync mode. Some clients send
+// ranged changes in a batch. Each range refers to the preceding edit's
+// result. Never turn the final fragment into the entire document.
+fn apply_changes(prior: Option<&str>, changes: &[Value]) -> Option<String> {
+    let mut text = None;
+    for change in changes {
+        let insert = change.get("text")?.as_str()?;
+        if let Some(range) = change.get("range").filter(|r| !r.is_null()) {
+            let range: Range = serde_json::from_value(range.clone()).ok()?;
+            if text.is_none() {
+                text = Some(prior?.to_owned());
+            }
+            let current = text.as_mut()?;
+            let lines = LineIndex::new(current);
+            let start = lines.pos_to_byte(current, range.start);
+            let end = lines.pos_to_byte(current, range.end);
+            if start > end
+                || lines.byte_to_pos(current, start) != range.start
+                || lines.byte_to_pos(current, end) != range.end
+            {
+                return None;
+            }
+            current.replace_range(start..end, insert);
+        } else {
+            text = Some(insert.to_owned());
+        }
+    }
+    text
+}
+
 /// UTF-8 byte offset <-> LSP UTF-16 line/character index.
 pub struct LineIndex {
     line_starts: Vec<usize>,
@@ -433,7 +464,7 @@ impl LineIndex {
     pub fn new(source: &str) -> Self {
         let mut line_starts = vec![0usize];
         for (i, b) in source.bytes().enumerate() {
-            if b == b'\n' {
+            if b == b'\n' || (b == b'\r' && source.as_bytes().get(i + 1) != Some(&b'\n')) {
                 line_starts.push(i + 1);
             }
         }
@@ -450,7 +481,10 @@ impl LineIndex {
             Err(i) => i.saturating_sub(1),
         };
         let start = self.line_starts[line_idx];
-        let character = source[start..clamped].encode_utf16().count() as u32;
+        let character = source[start..clamped]
+            .trim_end_matches('\r')
+            .encode_utf16()
+            .count() as u32;
         Position {
             line: line_idx as u32,
             character,
@@ -467,8 +501,10 @@ impl LineIndex {
     }
 
     pub fn pos_to_byte(&self, source: &str, pos: Position) -> usize {
-        let line_idx = (pos.line as usize).min(self.line_starts.len().saturating_sub(1));
-        let start = self.line_starts[line_idx];
+        let line_idx = pos.line as usize;
+        let Some(&start) = self.line_starts.get(line_idx) else {
+            return source.len();
+        };
         let raw_end = self
             .line_starts
             .get(line_idx + 1)
@@ -477,7 +513,7 @@ impl LineIndex {
         let line_slice = source[start..raw_end].trim_end_matches(['\r', '\n']);
         let mut utf16 = 0u32;
         for (byte_idx, ch) in line_slice.char_indices() {
-            if utf16 >= pos.character {
+            if utf16 + ch.len_utf16() as u32 > pos.character {
                 return start + byte_idx;
             }
             utf16 += ch.len_utf16() as u32;
@@ -633,6 +669,37 @@ enum SymbolKey {
     View(String),
 }
 
+impl SymbolKey {
+    fn renamed(&self, name: &str) -> Self {
+        match self {
+            Self::Node(id) => Self::Node(
+                id.rsplit_once('.')
+                    .map_or_else(|| name.to_owned(), |(parent, _)| format!("{parent}.{name}")),
+            ),
+            Self::Port(id, _) => Self::Port(id.clone(), name.to_owned()),
+            Self::Zone(_) => Self::Zone(name.to_owned()),
+            Self::Flow(_) => Self::Flow(name.to_owned()),
+            Self::View(_) => Self::View(name.to_owned()),
+        }
+    }
+
+    // Renaming a container also changes its descendants' fully qualified
+    // names, even at reference sites that do not spell out the container.
+    fn after_rename(&self, old: &Self, new: &Self) -> Self {
+        if self == old {
+            return new.clone();
+        }
+        let mut result = self.clone();
+        if let (Self::Node(from), Self::Node(to)) = (old, new)
+            && let Self::Node(id) | Self::Port(id, _) = &mut result
+            && (id == from || id.strip_prefix(from).is_some_and(|s| s.starts_with('.')))
+        {
+            id.replace_range(..from.len(), to);
+        }
+        result
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Occurrence {
     target: SymbolKey,
@@ -647,6 +714,33 @@ struct SemanticIndex {
 }
 
 impl SemanticIndex {
+    /// Resolve again before returning edits. A locally valid new name
+    /// can still shadow a sibling or capture a reference in a nested scope.
+    fn rename_preserves_bindings(&self, source: &str, old: &SymbolKey, name: &str) -> bool {
+        let new = old.renamed(name);
+        if *old == new {
+            return true;
+        }
+        if self.occurrences.iter().any(|o| o.target == new) {
+            return false;
+        }
+        let mut candidate = String::with_capacity(source.len());
+        let mut cursor = 0;
+        for r in self.references(old, true) {
+            candidate.push_str(&source[cursor..r.span.start]);
+            candidate.push_str(name);
+            cursor = r.span.end;
+        }
+        candidate.push_str(&source[cursor..]);
+        let next = analyze(&candidate);
+        self.occurrences.len() == next.occurrences.len()
+            && self
+                .occurrences
+                .iter()
+                .zip(next.occurrences)
+                .all(|(a, b)| a.is_def == b.is_def && a.target.after_rename(old, &new) == b.target)
+    }
+
     fn occurrence_at(&self, byte: usize) -> Option<&Occurrence> {
         self.occurrences
             .iter()
@@ -690,14 +784,29 @@ fn analyze(source: &str) -> SemanticIndex {
     let parse = syntax::parse(source);
     let scene = crate::model::lower(&parse);
     let mut occurrences = Vec::new();
-    collect_stmt_occurrences(
-        &parse,
-        &scene,
-        source,
-        &parse.syntax(),
-        "",
-        &mut occurrences,
-    );
+    collect_stmt_occurrences(&scene, source, &parse.syntax(), "", &mut occurrences);
+    for node in &scene.nodes {
+        collect_pin_refs(
+            &scene,
+            source,
+            &node.annotations,
+            node.parent.as_deref(),
+            &mut occurrences,
+        );
+    }
+    for rule in &scene.layout_rules {
+        if let Some(node) = scene.node(&rule.target) {
+            collect_pin_refs(
+                &scene,
+                source,
+                &rule.annotations,
+                node.parent.as_deref(),
+                &mut occurrences,
+            );
+        }
+    }
+    occurrences.sort_by_key(|r| (r.span.start, r.span.end));
+    occurrences.dedup_by_key(|r| r.span);
     // Ensure implicitly created nodes (via edges without a NodeDecl) treat their first occurrence as def.
     let explicit_nodes: BTreeSet<String> = occurrences
         .iter()
@@ -723,8 +832,7 @@ fn analyze(source: &str) -> SemanticIndex {
     }
 }
 
-fn header_tokens(source: &str, stmt: &SyntaxNode) -> Vec<Token> {
-    let mut out = Vec::new();
+fn header_tokens(stmt: &SyntaxNode) -> Vec<Token> {
     let mut stack = vec![stmt.clone()];
     let mut raw = Vec::new();
     while let Some(node) = stack.pop() {
@@ -764,44 +872,29 @@ fn header_tokens(source: &str, stmt: &SyntaxNode) -> Vec<Token> {
         }
     }
     raw.sort_by_key(|t| t.span.start);
-    for t in raw {
-        let _ = source;
-        out.push(t);
-    }
-    out
+    raw
 }
 
 fn collect_stmt_occurrences(
-    parse: &Parse,
     scene: &SceneGraph,
     source: &str,
     node: &SyntaxNode,
     scope: &str,
     out: &mut Vec<Occurrence>,
 ) {
-    let _ = parse;
     for child in node.children() {
         match child.kind() {
             Kind::NodeDecl => {
-                let ts = header_tokens(source, &child);
-                if let Some(first) = ts.first().filter(|t| t.kind == Kind::Ident) {
-                    let name = first.text(source);
-                    let id = if scope.is_empty() {
-                        name.to_string()
-                    } else {
-                        format!("{scope}.{name}")
-                    };
-                    out.push(Occurrence {
-                        target: SymbolKey::Node(id.clone()),
-                        span: first.span,
-                        is_def: true,
-                    });
-                    collect_annotation_node_refs(scene, source, &ts, &id, out);
-                    collect_stmt_occurrences(parse, scene, source, &child, &id, out);
+                let ts = header_tokens(&child);
+                if ts.first().is_some_and(|t| t.kind == Kind::Ident) {
+                    emit_qualified_chain(scene, source, &ts, 0, scope, NameUse::Declaration, out);
+                    if let Some(SymbolKey::Node(id)) = out.last().map(|o| o.target.clone()) {
+                        collect_stmt_occurrences(scene, source, &child, &id, out);
+                    }
                 }
             }
             Kind::PortDecl => {
-                let ts = header_tokens(source, &child);
+                let ts = header_tokens(&child);
                 if ts.len() >= 2 && ts[1].kind == Kind::Ident && !scope.is_empty() {
                     out.push(Occurrence {
                         target: SymbolKey::Port(scope.to_string(), ts[1].text(source).to_string()),
@@ -811,12 +904,11 @@ fn collect_stmt_occurrences(
                 }
             }
             Kind::EdgeStmt => {
-                let ts = header_tokens(source, &child);
+                let ts = header_tokens(&child);
                 collect_edge_header_refs(scene, source, &ts, scope, out);
-                collect_annotation_node_refs(scene, source, &ts, scope, out);
             }
             Kind::ZoneDecl => {
-                let ts = header_tokens(source, &child);
+                let ts = header_tokens(&child);
                 if ts.len() >= 2 && ts[1].kind == Kind::Ident {
                     out.push(Occurrence {
                         target: SymbolKey::Zone(ts[1].text(source).to_string()),
@@ -827,11 +919,11 @@ fn collect_stmt_occurrences(
                 collect_bracket_refs(scene, source, &ts, scope, out);
             }
             Kind::AlignDecl | Kind::DistributeDecl => {
-                let ts = header_tokens(source, &child);
+                let ts = header_tokens(&child);
                 collect_bracket_refs(scene, source, &ts, scope, out);
             }
             Kind::FlowDecl => {
-                let ts = header_tokens(source, &child);
+                let ts = header_tokens(&child);
                 if ts.len() >= 2 && ts[1].kind == Kind::Ident {
                     out.push(Occurrence {
                         target: SymbolKey::Flow(ts[1].text(source).to_string()),
@@ -840,12 +932,12 @@ fn collect_stmt_occurrences(
                     });
                 }
                 for sub in child.children().filter(|c| c.kind() == Kind::EdgeStmt) {
-                    let sub_ts = header_tokens(source, &sub);
+                    let sub_ts = header_tokens(&sub);
                     collect_edge_header_refs(scene, source, &sub_ts, scope, out);
                 }
             }
             Kind::ViewDecl => {
-                let ts = header_tokens(source, &child);
+                let ts = header_tokens(&child);
                 if ts.len() >= 2 && ts[1].kind == Kind::Ident {
                     out.push(Occurrence {
                         target: SymbolKey::View(ts[1].text(source).to_string()),
@@ -854,7 +946,7 @@ fn collect_stmt_occurrences(
                     });
                 }
                 for sub in child.children() {
-                    let sub_ts = header_tokens(source, &sub);
+                    let sub_ts = header_tokens(&sub);
                     if sub_ts.first().is_some_and(|t| t.text(source) == "include")
                         && sub_ts.len() > 1
                     {
@@ -863,11 +955,19 @@ fn collect_stmt_occurrences(
                 }
             }
             Kind::StoryDecl => {
-                let ts = header_tokens(source, &child);
+                let ts = header_tokens(&child);
                 let mut i = 2;
                 while i < ts.len() {
                     if ts[i].kind == Kind::Ident {
-                        i = emit_qualified_chain(scene, source, &ts, i, scope, false, out);
+                        i = emit_qualified_chain(
+                            scene,
+                            source,
+                            &ts,
+                            i,
+                            scope,
+                            NameUse::Reference,
+                            out,
+                        );
                     } else {
                         i += 1;
                     }
@@ -875,7 +975,7 @@ fn collect_stmt_occurrences(
             }
             Kind::LayoutBlock => {
                 for sub in child.children() {
-                    let sub_ts = header_tokens(source, &sub);
+                    let sub_ts = header_tokens(&sub);
                     let Some(at_pos) = sub_ts.iter().enumerate().position(|(i, t)| {
                         t.kind == Kind::At
                             && sub_ts.get(i + 1).is_some_and(|n| n.kind == Kind::Ident)
@@ -886,7 +986,12 @@ fn collect_stmt_occurrences(
                         continue;
                     }
                     if sub_ts[0].kind == Kind::LParen {
-                        collect_edge_header_refs(scene, source, &sub_ts[1..at_pos - 1], scope, out);
+                        let end = if sub_ts[at_pos - 1].kind == Kind::RParen {
+                            at_pos - 1
+                        } else {
+                            at_pos
+                        };
+                        collect_edge_header_refs(scene, source, &sub_ts[1..end], scope, out);
                     } else if sub_ts[0].kind == Kind::Ident {
                         emit_qualified_chain(
                             scene,
@@ -894,7 +999,7 @@ fn collect_stmt_occurrences(
                             &sub_ts[..at_pos],
                             0,
                             scope,
-                            false,
+                            NameUse::Reference,
                             out,
                         );
                     }
@@ -905,79 +1010,65 @@ fn collect_stmt_occurrences(
     }
 }
 
-fn resolve_in_scene(scene: &SceneGraph, raw: &str, scope: &str) -> String {
-    let mut prefix = scope;
-    loop {
-        let q = if prefix.is_empty() {
-            raw.to_string()
-        } else {
-            format!("{prefix}.{raw}")
-        };
-        if scene.node_index.contains_key(&q) {
-            return q;
-        }
-        if let Some((p, _)) = prefix.rsplit_once('.') {
-            prefix = p;
-        } else if !prefix.is_empty() {
-            prefix = "";
-        } else {
-            break;
-        }
-    }
-    if scope.is_empty() {
-        raw.to_string()
-    } else {
-        format!("{scope}.{raw}")
-    }
+#[derive(Clone, Copy, PartialEq)]
+enum NameUse {
+    Declaration,
+    Reference,
+    Endpoint,
 }
 
-/// Emit one `Occurrence` per segment of a dotted identifier sequence (`a.b.c`), stopping
-/// before a trailing `.N`/`.E`/`.S`/`.W` side anchor when `stop_before_side` is true.
+/// Resolve the whole path once. Resolving prefixes separately could bind
+/// the first part of a qualified name to a nearer, unrelated container.
 fn emit_qualified_chain(
     scene: &SceneGraph,
     source: &str,
     ts: &[Token],
     start: usize,
     scope: &str,
-    stop_before_side: bool,
+    usage: NameUse,
     out: &mut Vec<Occurrence>,
 ) -> usize {
-    if ts.get(start).is_none_or(|t| t.kind != Kind::Ident) {
-        return start;
+    let (mut raw, next) = model::qualified(source, ts, start);
+    if raw.is_empty() {
+        return next;
     }
-    let mut segs = vec![ts[start].clone()];
-    let mut i = start + 1;
-    while i + 1 < ts.len() && ts[i].kind == Kind::Dot && ts[i + 1].kind == Kind::Ident {
-        segs.push(ts[i + 1].clone());
-        i += 2;
+    let mut end = next;
+    if usage == NameUse::Endpoint
+        && let Some((base, part)) = raw.rsplit_once('.')
+        && Side::parse(part).is_some()
+    {
+        raw.truncate(base.len());
+        end -= 2;
     }
-    let has_side = stop_before_side
-        && segs.len() > 1
-        && segs
-            .last()
-            .is_some_and(|t| Side::parse(t.text(source)).is_some());
-    let node_segs = if has_side {
-        &segs[..segs.len() - 1]
+    let definition = usage == NameUse::Declaration;
+    let full = if definition {
+        if scope.is_empty() {
+            raw.clone()
+        } else {
+            format!("{scope}.{raw}")
+        }
     } else {
-        &segs[..]
+        model::resolve_scoped_node(scene, Some(scope), &raw)
+            .map(|n| n.id.clone())
+            .unwrap_or_else(|| {
+                if scope.is_empty() || raw.contains('.') {
+                    raw.clone()
+                } else {
+                    format!("{scope}.{raw}")
+                }
+            })
     };
-
-    let mut path = String::new();
-    for (idx, tok) in node_segs.iter().enumerate() {
-        if idx > 0 {
-            path.push('.');
-        }
-        path.push_str(tok.text(source));
-        let resolved = resolve_in_scene(scene, &path, scope);
-        if scene.node_index.contains_key(&resolved) || idx + 1 == node_segs.len() {
-            out.push(Occurrence {
-                target: SymbolKey::Node(resolved),
-                span: tok.span,
-                is_def: false,
-            });
-        }
+    let mut path = full[..full.len() - raw.len()].to_owned();
+    for i in (start..end).step_by(2) {
+        path.push_str(ts[i].text(source));
+        out.push(Occurrence {
+            target: SymbolKey::Node(path.clone()),
+            span: ts[i].span,
+            is_def: definition && i + 1 == end,
+        });
+        path.push('.');
     }
-    i
+    next
 }
 
 fn collect_edge_header_refs(
@@ -987,24 +1078,7 @@ fn collect_edge_header_refs(
     scope: &str,
     out: &mut Vec<Occurrence>,
 ) {
-    let mut depth = 0i32;
-    let mut ops = Vec::new();
-    let mut suffix = ts.len();
-    for (i, t) in ts.iter().enumerate() {
-        match t.kind {
-            Kind::LParen => depth += 1,
-            Kind::RParen => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            if syntax::is_edge(t.kind) {
-                ops.push(i);
-            } else if matches!(t.kind, Kind::Colon | Kind::LBracket | Kind::At) {
-                suffix = i;
-                break;
-            }
-        }
-    }
+    let (ops, suffix) = model::edge_operators(ts);
     let mut begin = 0;
     for &op in ops.iter().chain(std::iter::once(&suffix)) {
         if begin < op {
@@ -1021,7 +1095,10 @@ fn emit_endpoint_tokens(
     scope: &str,
     out: &mut Vec<Occurrence>,
 ) {
-    let mut i = emit_qualified_chain(scene, source, ts, 0, scope, true, out);
+    let mut i = emit_qualified_chain(scene, source, ts, 0, scope, NameUse::Endpoint, out);
+    if i == 0 {
+        return;
+    }
     // Compute full resolved target node id for any `#port` suffix
     let node_id = out.last().and_then(|o| match &o.target {
         SymbolKey::Node(id) => Some(id.clone()),
@@ -1074,7 +1151,7 @@ fn collect_bracket_refs(
             continue;
         }
         if ts[at].kind == Kind::Ident {
-            at = emit_qualified_chain(scene, source, ts, at, scope, false, out);
+            at = emit_qualified_chain(scene, source, ts, at, scope, NameUse::Reference, out);
         } else {
             at += 1;
         }
@@ -1091,7 +1168,7 @@ fn collect_include_refs(
     let mut i = 0;
     while i < ts.len() {
         if ts[i].kind == Kind::Ident {
-            let next = emit_qualified_chain(scene, source, ts, i, scope, true, out);
+            let next = emit_qualified_chain(scene, source, ts, i, scope, NameUse::Reference, out);
             i = next.max(i + 1);
         } else {
             i += 1;
@@ -1099,61 +1176,39 @@ fn collect_include_refs(
     }
 }
 
-fn collect_annotation_node_refs(
+/// Only value spans can contain pin references. Skip wall/axis suffixes
+/// and leave quoted labels and unrelated annotation arguments alone.
+fn collect_pin_refs(
     scene: &SceneGraph,
     source: &str,
-    ts: &[Token],
-    scope: &str,
+    annotations: &[model::Annotation],
+    scope: Option<&str>,
     out: &mut Vec<Occurrence>,
 ) {
-    // Look for `ref.E` / `ref.N` inside `@pin(...)` or similar annotations
-    let mut in_ann = false;
-    let mut depth = 0usize;
-    let mut i = 0;
-    while i < ts.len() {
-        if !in_ann
-            && ts[i].kind == Kind::At
-            && ts.get(i + 1).is_some_and(|t| t.kind == Kind::Ident)
-            && ts.get(i + 2).is_some_and(|t| t.kind == Kind::LParen)
-        {
-            in_ann = true;
-            depth = 1;
-            i += 3;
-            continue;
-        }
-        if in_ann {
-            if ts[i].kind == Kind::LParen {
-                depth += 1;
-            } else if ts[i].kind == Kind::RParen {
-                depth -= 1;
-                if depth == 0 {
-                    in_ann = false;
-                }
-                i += 1;
+    for pin in annotations.iter().filter(|a| a.name == "pin") {
+        for axis in ["x", "y"] {
+            let Some(value) = pin.attrs.get(axis) else {
                 continue;
-            }
-            if ts[i].kind == Kind::Ident {
-                let mut end = i + 1;
-                let mut has_side = false;
-                let mut tmp = i;
-                while tmp + 2 < ts.len()
-                    && ts[tmp + 1].kind == Kind::Dot
-                    && ts[tmp + 2].kind == Kind::Ident
-                {
-                    if Side::parse(ts[tmp + 2].text(source)).is_some() {
-                        has_side = true;
-                    }
-                    tmp += 2;
-                    end = tmp + 1;
-                }
-                if has_side {
-                    emit_qualified_chain(scene, source, ts, i, scope, true, out);
-                    i = end;
-                    continue;
-                }
+            };
+            let Some(raw) = model::pin_anchor_raw(&value.text) else {
+                continue;
+            };
+            let ts = model::tokens(source, value.span);
+            let count = raw.split('.').count() * 2 - 1;
+            if let Some(name) = ts.get(..count)
+                && model::qualified(source, name, 0).0 == raw
+            {
+                emit_qualified_chain(
+                    scene,
+                    source,
+                    name,
+                    0,
+                    scope.unwrap_or_default(),
+                    NameUse::Reference,
+                    out,
+                );
             }
         }
-        i += 1;
     }
 }
 
@@ -1294,6 +1349,10 @@ fn render_hover(scene: &SceneGraph, layout: Option<&Layout>, key: &SymbolKey) ->
 /// comments, attributes, and multi-line strings (including embedded code blocks) verbatim.
 pub fn format_source(source: &str) -> String {
     let tokens = syntax::lex(source);
+    let newline = tokens
+        .iter()
+        .find(|t| t.kind == Kind::Newline)
+        .map_or("\n", |t| t.text(source));
     let mut lines: Vec<Vec<(Kind, &str)>> = vec![Vec::new()];
     for tok in tokens {
         if tok.kind == Kind::Newline {
@@ -1359,8 +1418,8 @@ pub fn format_source(source: &str) -> String {
     if formatted_lines.is_empty() {
         return String::new();
     }
-    let mut out = formatted_lines.join("\n");
-    out.push('\n');
+    let mut out = formatted_lines.join(newline);
+    out.push_str(newline);
     out
 }
 
@@ -1390,6 +1449,101 @@ mod tests {
             }
         );
         assert_eq!(lines.pos_to_byte(src, after_emoji), emoji_start + 4);
+    }
+
+    #[test]
+    fn ranged_edits_preserve_the_document_across_utf16_and_mixed_newlines() {
+        let src = "start\r\nb: \"😀\"\rstart -> b\n";
+        let lines = LineIndex::new(src);
+        for (offset, _) in src.char_indices().chain([(src.len(), '\0')]) {
+            let pos = lines.byte_to_pos(src, offset);
+            let expected = if offset == 6 { 5 } else { offset };
+            assert_eq!(lines.pos_to_byte(src, pos), expected);
+        }
+        assert_eq!(
+            lines.byte_to_pos(src, src.find("start ->").unwrap()),
+            Position {
+                line: 2,
+                character: 0
+            }
+        );
+        let change = |line, start, end, text: &str| {
+            json!({
+                "range":{"start":{"line":line,"character":start},"end":{"line":line,"character":end}},
+                "text":text
+            })
+        };
+        let mut server = Server::new();
+        let uri = "file:///edits.diagram";
+        let did_change = |changes: Vec<Value>| {
+            json!({"method":"textDocument/didChange","params":{
+                "textDocument":{"uri":uri},"contentChanges":changes
+            }})
+        };
+        server.handle_value(did_change(vec![
+            json!({"text":src}),
+            change(1, 4, 6, "OK!"),
+            change(1, 6, 7, "?"),
+            change(2, 9, 10, "b"),
+        ]));
+        let edited = "start\r\nb: \"OK?\"\rstart -> b\n";
+        assert_eq!(server.docs[uri], edited);
+        // A split surrogate or invalid second range discards the entire batch.
+        assert_eq!(apply_changes(Some(src), &[change(1, 4, 5, "?")]), None);
+        server.handle_value(did_change(vec![
+            change(1, 4, 7, "hi"),
+            change(100, 0, 2, "invalid"),
+        ]));
+        assert_eq!(server.docs[uri], edited);
+        assert_eq!(
+            format_source("box {\r\nb\r\n}\r\n"),
+            "box {\r\n  b\r\n}\r\n"
+        );
+    }
+
+    #[test]
+    fn references_follow_pins_qualified_declarations_and_fractional_ports() {
+        let src = "a\ncluster {\n a\n b @pin(x: a.E + 8g, y: a.y)\n a.E@0.25 -> b.W: \"a.E is text\"\n}\ncluster.c\n@layout(alt) {\n cluster.b @pin(x: a.x + 12g, y: a)\n (cluster.a.E@0.25 -> cluster.b.W) @label(t: 0.5)\n}\n";
+        let index = analyze(src);
+        let refs = |name: &str| index.references(&SymbolKey::Node(name.into()), true);
+        assert_eq!(refs("a").len(), 1);
+        assert_eq!(refs("cluster.a").len(), 7);
+        assert_eq!(refs("cluster.b").len(), 4);
+        assert!(refs("cluster.c")[0].is_def);
+        assert_eq!(refs("cluster.c")[0].span.text(src), "c");
+        assert!(refs("cluster.a").iter().all(|r| r.span.text(src) == "a"));
+        assert!(index.rename_preserves_bindings(src, &SymbolKey::Node("cluster".into()), "group"));
+        assert!(index.rename_preserves_bindings(
+            src,
+            &SymbolKey::Node("cluster.a".into()),
+            "front"
+        ));
+        // A partial layout rule during typing must never panic.
+        analyze("@layout { ( @pin(x: 2g) }\n");
+    }
+
+    #[test]
+    fn rename_rejects_both_collisions_and_capture() {
+        let mut server = Server::new();
+        let uri = "file:///shadow.diagram";
+        let source = "outer\nbox {\n local\n outer -> local\n}\n";
+        server.docs.insert(uri.into(), source.into());
+        let rename =
+            |line, name: &str| {
+                server.handle_rename(json!(1), &json!({
+            "textDocument":{"uri":uri},"position":{"line":line,"character":1},"newName":name
+        }))
+            };
+        assert_eq!(rename(0, "box")["error"]["code"], -32602);
+        assert_eq!(rename(0, "local")["error"]["code"], -32602);
+        assert_eq!(rename(2, "outer")["error"]["code"], -32602);
+        assert_eq!(
+            rename(2, "other")["result"]["changes"][uri]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

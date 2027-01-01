@@ -1,26 +1,11 @@
 const assert = require('node:assert/strict');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { integrationBinary } = require('./layout-binaries.cjs');
 const root = path.resolve(__dirname, '..');
-
-function resolveBinary() {
-  if (process.env.SMARTER_DIAGRAMS_BIN && fs.existsSync(process.env.SMARTER_DIAGRAMS_BIN)) {
-    return process.env.SMARTER_DIAGRAMS_BIN;
-  }
-  const exe = process.platform === 'win32' ? '.exe' : '';
-  const debug = path.join(root, 'target', 'debug', `smarter-diagrams${exe}`);
-  const release = path.join(root, 'target', 'release', `smarter-diagrams${exe}`);
-  if (fs.existsSync(debug) && fs.existsSync(release)) {
-    return fs.statSync(debug).mtimeMs >= fs.statSync(release).mtimeMs ? debug : release;
-  }
-  if (fs.existsSync(debug)) return debug;
-  if (fs.existsSync(release)) return release;
-  execFileSync('cargo', ['build', '--locked', '--features', 'export'], { cwd: root, stdio: 'inherit' });
-  return debug;
-}
 
 function checkNvimAvailable() {
   const probe = spawnSync('nvim', ['--version'], { encoding: 'utf8' });
@@ -44,7 +29,7 @@ function runLuaScript(luaPath) {
 
 function main() {
   const nvimVersion = checkNvimAvailable();
-  const bin = resolveBinary();
+  const bin = integrationBinary();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sd-nvim-test-'));
 
   try {

@@ -1,0 +1,19 @@
+u0: Receiver [shape: rect]
+u1: Schedule work [shape: rect]
+u2: Issue token [shape: database]
+u3: Review [shape: rect]
+u4: Local storage [shape: rect]
+u5: Open case [shape: diamond]
+u6: Check limits [shape: rect]
+u7: Workers [shape: rect]
+u0 -> u1
+u1 -> u4
+u0 -> u2
+u2 -> u5: needs review
+u0 -> u3: new item
+u3 -> u6: notify
+u4 -> u7: accept
+u1 -> u5
+u5 -> u7
+u2 -> u6: new item
+u6 -> u7: on success

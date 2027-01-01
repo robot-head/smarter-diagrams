@@ -2,6 +2,8 @@
 //!
 //! Membership never implies ownership: members across containers share one
 //! contiguous elliptical blob rather than snaking rectangularly or carving cutouts.
+use crate::collections::CollectTree;
+use crate::math::{cos, exp, sin};
 use crate::{layout::*, model::*};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,7 +24,7 @@ pub(crate) struct ZoneEllipse {
 impl ZoneEllipse {
     /// Tight world-space axis-aligned bounding box of this ellipse.
     pub(crate) fn bounds(self) -> Rect {
-        let (c, s) = (self.theta.cos(), self.theta.sin());
+        let (c, s) = (cos(self.theta), sin(self.theta));
         let half_w = (self.rx * c).hypot(self.ry * s);
         let half_h = (self.rx * s).hypot(self.ry * c);
         Rect::new(self.cx, self.cy, 2. * half_w, 2. * half_h)
@@ -31,7 +33,7 @@ impl ZoneEllipse {
     /// True if `p` lies inside or on the boundary of this ellipse.
     pub(crate) fn contains(self, p: Point) -> bool {
         let (dx, dy) = (p.x - self.cx, p.y - self.cy);
-        let (c, s) = (self.theta.cos(), self.theta.sin());
+        let (c, s) = (cos(self.theta), sin(self.theta));
         let u = dx * c + dy * s;
         let v = -dx * s + dy * c;
         (u / self.rx).powi(2) + (v / self.ry).powi(2) <= 1. + 1e-9
@@ -40,26 +42,43 @@ impl ZoneEllipse {
     /// Sample `steps` vertices in clockwise screen order (positive shoelace area).
     pub(crate) fn sample_polygon(self, steps: usize) -> Vec<Point> {
         let steps = steps.max(12);
-        let (ct, st) = (self.theta.cos(), self.theta.sin());
+        let (ct, st) = (cos(self.theta), sin(self.theta));
         (0..steps)
             .map(|i| {
                 let t = TAU * (i as f64) / (steps as f64);
-                let (ux, uy) = (self.rx * t.cos(), self.ry * t.sin());
+                let (ux, uy) = (self.rx * cos(t), self.ry * sin(t));
                 Point::new(self.cx + ux * ct - uy * st, self.cy + ux * st + uy * ct)
             })
             .collect()
     }
 }
 
-/// Fit an oriented enclosing ellipse around `zone`'s members using `layout.nodes`.
+// The four axis endpoints occur at exact quarter turns in the stored mesh.
+pub(crate) const SAMPLES: usize = 64;
+
+/// Recover the fitted ellipse, including custom grid padding and translations.
+/// Hand-assembled layouts may not include a fitted contour.
 pub(crate) fn ellipse(scene: &SceneGraph, layout: &Layout, zone: &Zone) -> Option<ZoneEllipse> {
+    if let Some(p) = layout.zones.get(&zone.id).filter(|p| p.len() == SAMPLES) {
+        let (a, b, c, d) = (p[0], p[SAMPLES / 4], p[SAMPLES / 2], p[3 * SAMPLES / 4]);
+        return Some(ZoneEllipse {
+            cx: (a.x + c.x) * 0.5,
+            cy: (a.y + c.y) * 0.5,
+            rx: a.distance(c) * 0.5,
+            ry: b.distance(d) * 0.5,
+            theta: crate::math::atan2(a.y - c.y, a.x - c.x),
+        });
+    }
     ellipse_with_grid(scene, &layout.nodes, zone, GRID)
 }
 
 /// Sampled outer contour polygon matching [`ellipse`] for bounds/contour queries.
 pub(crate) fn contours(scene: &SceneGraph, layout: &Layout, zone: &Zone) -> Vec<Vec<Point>> {
+    if let Some(p) = layout.zones.get(&zone.id).filter(|p| p.len() == SAMPLES) {
+        return vec![p.clone()];
+    }
     ellipse(scene, layout, zone)
-        .map(|e| vec![e.sample_polygon(64)])
+        .map(|e| vec![e.sample_polygon(SAMPLES)])
         .unwrap_or_default()
 }
 
@@ -75,12 +94,10 @@ pub(crate) fn ellipse_with_grid(
         .iter()
         .filter(|n| {
             zone.members.contains(&n.id)
-                || ancestors(scene, &n.id)
-                    .iter()
-                    .any(|id| zone.members.contains(id))
+                || parent_ids(scene, &n.id).any(|id| zone.members.iter().any(|m| m == id))
         })
         .map(|n| n.id.clone())
-        .collect();
+        .collect_tree();
     if members.is_empty() {
         return None;
     }
@@ -145,7 +162,7 @@ fn sample_rounded_silhouette(r: Rect, min_clear: f64, rx_base: f64, out: &mut Ve
     const SEGMENTS_PER_QUADRANT: usize = 6;
     // Scale circular arc radius by sec(half-step) so the inscribed polygon covers the exact arcs.
     let rc = if cr > 0. {
-        cr / (PI / (4. * SEGMENTS_PER_QUADRANT as f64)).cos()
+        cr / cos(PI / (4. * SEGMENTS_PER_QUADRANT as f64))
     } else {
         0.
     };
@@ -159,8 +176,8 @@ fn sample_rounded_silhouette(r: Rect, min_clear: f64, rx_base: f64, out: &mut Ve
         for j in 0..=SEGMENTS_PER_QUADRANT {
             let a = a0 + FRAC_PI_2 * (j as f64) / (SEGMENTS_PER_QUADRANT as f64);
             out.push(Point::new(
-                r.x + sx * ix + rc * a.cos(),
-                r.y + sy * iy + rc * a.sin(),
+                r.x + sx * ix + rc * cos(a),
+                r.y + sy * iy + rc * sin(a),
             ));
         }
     }
@@ -171,22 +188,13 @@ fn common_container_interior(
     nodes: &BTreeMap<String, Rect>,
     members: &BTreeSet<String>,
 ) -> Option<Rect> {
-    let mut common: Option<BTreeSet<String>> = None;
-    for id in members {
-        let ancs: BTreeSet<String> = ancestors(scene, id)
-            .into_iter()
-            .filter(|a| !members.contains(a))
-            .collect();
-        common = Some(match common {
-            None => ancs,
-            Some(prev) => prev.intersection(&ancs).cloned().collect(),
-        });
-    }
-    let best_id = common?
-        .into_iter()
-        .max_by_key(|cid| (ancestors(scene, cid).len(), cid.clone()))?;
-    let c_node = scene.node(&best_id)?;
-    let cr = *nodes.get(&best_id)?;
+    // A common owner must occur on the first member's chain. The
+    // first match is the deepest, even if names sort in reverse order.
+    let best_id = parent_ids(scene, members.first()?).find(|&candidate| {
+        !members.contains(candidate) && members.iter().all(|id| has_ancestor(scene, id, candidate))
+    })?;
+    let c_node = scene.node(best_id)?;
+    let cr = *nodes.get(best_id)?;
     let left = cr.left() + 6.;
     let right = cr.right() - 6.;
     let top = cr.top() + header_height(c_node).max(28.);
@@ -226,7 +234,7 @@ fn eval_candidate(
     du_shift: f64,
     dv_shift: f64,
 ) -> FitCandidate {
-    let (cos_t, sin_t) = (theta.cos(), theta.sin());
+    let (cos_t, sin_t) = (cos(theta), sin(theta));
     let (mut u_min, mut u_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut v_min, mut v_max) = (f64::INFINITY, f64::NEG_INFINITY);
     for &p in pts {
@@ -313,24 +321,24 @@ fn eval_candidate(
     let mut b = 20.0_f64.ln();
     let mut x1 = b - phi * (b - a);
     let mut x2 = a + phi * (b - a);
-    let mut f1 = eval_s(x1.exp()).0;
-    let mut f2 = eval_s(x2.exp()).0;
+    let mut f1 = eval_s(exp(x1)).0;
+    let mut f2 = eval_s(exp(x2)).0;
     for _ in 0..45 {
         if f1 < f2 {
             b = x2;
             x2 = x1;
             f2 = f1;
             x1 = b - phi * (b - a);
-            f1 = eval_s(x1.exp()).0;
+            f1 = eval_s(exp(x1)).0;
         } else {
             a = x1;
             x1 = x2;
             f1 = f2;
             x2 = a + phi * (b - a);
-            f2 = eval_s(x2.exp()).0;
+            f2 = eval_s(exp(x2)).0;
         }
     }
-    let (cost, rx, ry) = eval_s(((a + b) / 2.).exp());
+    let (cost, rx, ry) = eval_s(exp((a + b) / 2.));
     FitCandidate {
         cost,
         ellipse: ZoneEllipse {

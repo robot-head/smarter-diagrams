@@ -1,7 +1,7 @@
 //! Weighted active-set projection (VPSC + primal-dual KKT) and bounded L-BFGS.
 use crate::Error;
+use crate::collections::StableSort;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 const COEFF_ZERO_EPS: f64 = 1e-12;
 const EMPTY_ROW_TOL: f64 = 1e-6;
@@ -10,6 +10,7 @@ const ACTIVATE_TOL: f64 = 1e-9;
 const PIN_WEIGHT_THRESHOLD: f64 = 1e4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Weights {
     pub pin: f64,
     pub crossing: f64,
@@ -148,7 +149,7 @@ impl CanonicalRow {
 
 fn coalesce_coeffs(raw: &[(usize, f64)]) -> Vec<(usize, f64)> {
     let mut sorted = raw.to_vec();
-    sorted.sort_unstable_by_key(|&(i, _)| i);
+    sorted.stable_sort_by_key(|&(i, _)| i);
     let mut out: Vec<(usize, f64)> = Vec::with_capacity(sorted.len());
     for (i, a) in sorted {
         if let Some(last) = out.last_mut()
@@ -189,6 +190,11 @@ fn canonicalize_constraints(
             continue;
         }
         let scale = coeffs.iter().map(|(_, a)| a.abs()).fold(0.0_f64, f64::max);
+        if !scale.is_finite() {
+            return Err(Error::Layout(
+                "combined constraint coefficient out of range".into(),
+            ));
+        }
         for (_, a) in &mut coeffs {
             *a /= scale;
         }
@@ -217,6 +223,135 @@ fn validate_objective(desired: &[f64], weights: &[f64]) -> Result<(), Error> {
     Ok(())
 }
 
+#[derive(Default)]
+struct Component {
+    vars: Vec<usize>,
+    row_ids: Vec<usize>,
+}
+
+/// Visit independent systems in the order of their smallest variable.
+/// Empty rows have already been checked and removed by canonicalization.
+fn components(n: usize, rows: &[CanonicalRow]) -> impl Iterator<Item = Component> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    let find_root = |parent: &mut [usize], mut x: usize| -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+    for r in rows {
+        let mut first = find_root(&mut parent, r.coeffs[0].0);
+        for &(v, _) in &r.coeffs[1..] {
+            let rv = find_root(&mut parent, v);
+            if rv != first {
+                // Keep smallest index as representative for deterministic ordering.
+                if first < rv {
+                    parent[rv] = first;
+                } else {
+                    parent[first] = rv;
+                    // The next coefficient must join the newly merged
+                    // root. Reusing the old one could detach an earlier
+                    // component when a row spans three or more groups.
+                    first = rv;
+                }
+            }
+        }
+    }
+
+    let mut groups: Vec<Component> = (0..n).map(|_| Component::default()).collect();
+    for (ri, row) in rows.iter().enumerate() {
+        let root = find_root(&mut parent, row.coeffs[0].0);
+        groups[root].row_ids.push(ri);
+    }
+    for i in 0..n {
+        let root = find_root(&mut parent, i);
+        if !groups[root].row_ids.is_empty() {
+            groups[root].vars.push(i);
+        }
+    }
+    groups.into_iter().filter(|group| !group.row_ids.is_empty())
+}
+
+/// During an edit, pin stable components to their prior solution whenever
+/// it is still feasible. Each independent component has its own shift and
+/// flip penalties, so a drag cannot carry a disconnected component with it.
+pub(crate) fn project_incremental(
+    desired: &[f64],
+    weights: &[f64],
+    constraints: &[Constraint],
+    prev_vals: &[Option<f64>],
+    is_elastic_wall: &[bool],
+    flip_penalty: f64,
+) -> Result<Vec<f64>, Error> {
+    let n = desired.len();
+    validate_objective(desired, weights)?;
+    let rows = canonicalize_constraints(n, constraints)?;
+    let mut out = desired.to_vec();
+    // Variables in different components never occur in the same row. Fill
+    // just the current entries rather than clearing n entries per component.
+    let mut local_idx = vec![0; n];
+    for Component { vars, row_ids } in components(n, &rows) {
+        let unchanged_vars = vars
+            .iter()
+            .all(|&v| prev_vals[v].is_some_and(|pv| (desired[v] - pv).abs() < 1e-9));
+        let all_feasible = unchanged_vars
+            && row_ids.iter().all(|&ri| {
+                let c = &rows[ri];
+                let lhs: f64 = c
+                    .coeffs
+                    .iter()
+                    .map(|&(v, a)| a * prev_vals[v].unwrap())
+                    .sum();
+                if c.equality {
+                    (lhs - c.rhs).abs() <= 1e-6
+                } else {
+                    lhs >= c.rhs - 1e-6
+                }
+            });
+        if all_feasible {
+            for &v in &vars {
+                out[v] = prev_vals[v].unwrap();
+            }
+            continue;
+        }
+        for (k, &v) in vars.iter().enumerate() {
+            local_idx[v] = k;
+        }
+        let comp_d: Vec<f64> = vars.iter().map(|&v| desired[v]).collect();
+        let comp_w: Vec<f64> = vars.iter().map(|&v| weights[v]).collect();
+        let comp_prev: Vec<Option<f64>> = vars
+            .iter()
+            .map(|&v| {
+                if is_elastic_wall[v] {
+                    None
+                } else {
+                    prev_vals[v]
+                }
+            })
+            .collect();
+        let local_cs: Vec<Constraint> = row_ids
+            .iter()
+            .map(|&ri| Constraint {
+                coefficients: rows[ri]
+                    .coeffs
+                    .iter()
+                    .map(|&(v, a)| (local_idx[v], a))
+                    .collect(),
+                rhs: rows[ri].rhs,
+                equality: rows[ri].equality,
+            })
+            .collect();
+        let solved = project_stable(&comp_d, &comp_w, &local_cs, &comp_prev, flip_penalty)
+            .or_else(|_| project_stable(&comp_d, &comp_w, &local_cs, &comp_prev, 0.))
+            .or_else(|_| project(&comp_d, &comp_w, &local_cs))?;
+        for (k, &v) in vars.iter().enumerate() {
+            out[v] = solved[k];
+        }
+    }
+    Ok(out)
+}
+
 /// Minimize `sum w_i (x_i - desired_i)^2` subject to linear constraints.
 /// Uses exact Dwyer-Marriott-Stuckey VPSC blocks on separation components and
 /// warm-started Goldfarb-Idnani active-set LDLT on components with general linear rows.
@@ -232,47 +367,9 @@ pub fn project(
         return Ok(desired.to_vec());
     }
 
-    // Partition variables and constraints into independent connected components.
-    let mut parent: Vec<usize> = (0..n).collect();
-    let find_root = |parent: &mut [usize], mut x: usize| -> usize {
-        while parent[x] != x {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        x
-    };
-    for r in &rows {
-        let first = find_root(&mut parent, r.coeffs[0].0);
-        for &(v, _) in &r.coeffs[1..] {
-            let rv = find_root(&mut parent, v);
-            if rv != first {
-                // Keep smallest index as representative for deterministic ordering.
-                if first < rv {
-                    parent[rv] = first;
-                } else {
-                    parent[first] = rv;
-                }
-            }
-        }
-    }
-
-    let mut comp_vars: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..n {
-        let r = find_root(&mut parent, i);
-        comp_vars.entry(r).or_default().push(i);
-    }
-    let mut comp_rows: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (ri, r) in rows.iter().enumerate() {
-        let root = find_root(&mut parent, r.coeffs[0].0);
-        comp_rows.entry(root).or_default().push(ri);
-    }
-
     let mut out = desired.to_vec();
     let mut local_idx = vec![0usize; n];
-    for (root, vars) in comp_vars {
-        let Some(row_ids) = comp_rows.get(&root) else {
-            continue;
-        };
+    for Component { vars, row_ids } in components(n, &rows) {
         let k = vars.len();
         for (li, &gi) in vars.iter().enumerate() {
             local_idx[gi] = li;
@@ -299,6 +396,9 @@ pub fn project(
             solve_kkt_component(&local_d, &local_w, &local_rows)?
         };
         for (li, &gi) in vars.iter().enumerate() {
+            if !sol[li].is_finite() {
+                return Err(Error::Layout("projection exceeds finite range".into()));
+            }
             out[gi] = sol[li];
         }
     }
@@ -329,7 +429,7 @@ pub fn project_with_linear(
 /// Minimize quadratic target distance plus linear terms (e.g. one-sided wall spans
 /// `lambda_w * (u_hi - u_lo)`) and L1 compaction terms `lambda_k * |a_k^T u - b_k|`.
 /// L1 terms use epigraph variables `z_k >= 0`, `-z_k <= a_k^T u - b_k <= z_k` with
-/// quadratic regularization `1e-6 * z_k^2` and linear cost `lambda_k * z_k`.
+/// quadratic regularization `0.5 * 1e-6 * z_k^2` and linear cost `lambda_k * z_k`.
 pub fn project_compacted(
     desired: &[f64],
     weights: &[f64],
@@ -355,6 +455,9 @@ pub fn project_compacted(
         }
     }
 
+    // Check the original dimension before allocating auxiliary variables.
+    // An invalid input index must never alias an epigraph variable.
+    validate_indices(n, constraints)?;
     let mut ext_desired = desired.to_vec();
     if !linear.is_empty() {
         for i in 0..n {
@@ -511,34 +614,36 @@ fn solve_vpsc_component(
         .chain(std::iter::once(0.0))
         .collect();
 
-    // Reduce inequalities onto super-variables, deduplicating parallel edges deterministically.
-    let mut edge_map: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    for ineq in raw_ineqs {
-        let su = node_super[ineq.u];
-        let sv = node_super[ineq.v];
-        let g_eff = ineq.gap - node_off[ineq.v] + node_off[ineq.u];
-        if su == sv {
-            if g_eff > FEAS_TOL {
-                return Err(Error::Layout("infeasible separation constraints".into()));
-            }
-            continue;
+    // Collapse onto super-variables in place. Only the strongest
+    // parallel lower bound matters. Lexicographic ordering also fixes
+    // the active-set tie breaks and makes the reverse bound searchable.
+    let mut ineqs = raw_ineqs;
+    for edge in &mut ineqs {
+        edge.gap = edge.gap - node_off[edge.v] + node_off[edge.u];
+        edge.u = node_super[edge.u];
+        edge.v = node_super[edge.v];
+        if edge.u == edge.v && edge.gap > FEAS_TOL {
+            return Err(Error::Layout("infeasible separation constraints".into()));
         }
-        edge_map
-            .entry((su, sv))
-            .and_modify(|g| *g = g.max(g_eff))
-            .or_insert(g_eff);
     }
-    for (&(su, sv), &g_uv) in &edge_map {
-        if let Some(&g_vu) = edge_map.get(&(sv, su))
-            && g_uv + g_vu > FEAS_TOL
+    ineqs.retain(|e| e.u != e.v);
+    let pair = |e: &VpscIneq| (e.u, e.v);
+    ineqs.stable_sort_by_key(pair);
+    ineqs.dedup_by(|next, prev| {
+        if pair(next) != pair(prev) {
+            return false;
+        }
+        prev.gap = prev.gap.max(next.gap);
+        true
+    });
+    for e in &ineqs {
+        if e.u < e.v
+            && let Ok(i) = ineqs.binary_search_by_key(&(e.v, e.u), pair)
+            && e.gap + ineqs[i].gap > FEAS_TOL
         {
             return Err(Error::Layout("infeasible separation constraints".into()));
         }
     }
-    let ineqs: Vec<VpscIneq> = edge_map
-        .into_iter()
-        .map(|((u, v), gap)| VpscIneq { u, v, gap })
-        .collect();
 
     let num_nodes = k + 1;
     let mut x = comp_d.clone();
@@ -1554,13 +1659,7 @@ impl Dual {
         }
     }
     pub fn softplus(&self, beta: f64) -> Self {
-        let z = beta * self.value;
-        let value = (z.max(0.) + (-z.abs()).exp().ln_1p()) / beta;
-        let sigmoid = if z >= 0. {
-            1. / (1. + (-z).exp())
-        } else {
-            z.exp() / (1. + z.exp())
-        };
+        let (value, sigmoid) = softplus(self.value, beta);
         Self {
             value,
             gradient: self.gradient.iter().map(|g| g * sigmoid).collect(),
@@ -1568,33 +1667,73 @@ impl Dual {
     }
 }
 
+/// Stable softplus and its derivative, sharing one exponential.
+pub(crate) fn softplus(x: f64, beta: f64) -> (f64, f64) {
+    let z = beta * x;
+    let t = crate::math::exp(-z.abs());
+    let value = (z.max(0.) + crate::math::log1p(t)) / beta;
+    (value, if z >= 0. { 1. / (1. + t) } else { t / (1. + t) })
+}
+
 /// Bounded L-BFGS with projected Armijo line search and exact forward-mode gradients.
+/// Curvature pairs are local to the current free subspace. A coordinate
+/// at a bound is free again as soon as its gradient points back inside.
 pub fn lbfgs(
     initial: &[f64],
     bounds: &[(f64, f64)],
     steps: usize,
     energy: impl Fn(&[Dual]) -> Dual,
 ) -> Vec<f64> {
+    lbfgs_eval(initial, bounds, steps, |x| {
+        energy(
+            &x.iter()
+                .enumerate()
+                .map(|(i, v)| Dual::variable(*v, i, x.len()))
+                .collect::<Vec<_>>(),
+        )
+    })
+}
+
+/// The caller can also assemble the gradient directly from local terms.
+pub(crate) fn lbfgs_eval(
+    initial: &[f64],
+    bounds: &[(f64, f64)],
+    steps: usize,
+    eval: impl Fn(&[f64]) -> Dual,
+) -> Vec<f64> {
     let n = initial.len();
     if n == 0 {
         return Vec::new();
     }
-    let eval = |x: &[f64]| {
-        energy(
-            &x.iter()
-                .enumerate()
-                .map(|(i, v)| Dual::variable(*v, i, n))
-                .collect::<Vec<_>>(),
-        )
-    };
     let mut x = initial.to_vec();
     for (i, v) in x.iter_mut().enumerate() {
         *v = v.clamp(bounds[i].0, bounds[i].1);
     }
     let mut f = eval(&x);
     let mut history: Vec<(Vec<f64>, Vec<f64>, f64)> = Vec::new();
+    let mut active = vec![false; n];
     for _ in 0..steps {
+        if !f.value.is_finite()
+            || f.gradient.len() != n
+            || !f.gradient.iter().all(|v| v.is_finite())
+        {
+            break;
+        }
         let mut q = f.gradient.clone();
+        for i in 0..n {
+            let (lo, hi) = bounds[i];
+            let blocked = (x[i] <= lo && q[i] >= 0.) || (x[i] >= hi && q[i] <= 0.);
+            if active[i] != blocked {
+                history.clear();
+                active[i] = blocked;
+            }
+            if blocked {
+                q[i] = 0.;
+            }
+        }
+        if dot(&q, &q) < 1e-20 {
+            break;
+        }
         let mut alphas = Vec::new();
         for (s, y, rho) in history.iter().rev() {
             let a = rho * dot(s, &q);
@@ -1616,37 +1755,45 @@ pub fn lbfgs(
                 q[i] += s[i] * (alpha - b);
             }
         }
-        let mut direction: Vec<_> = q.iter().map(|v| -v).collect();
-        if dot(&direction, &f.gradient) >= 0. {
-            direction = f.gradient.iter().map(|v| -v).collect();
-        }
-        let mut step = 1.;
-        let mut accepted = None;
-        for _ in 0..24 {
-            let candidate: Vec<_> = x
-                .iter()
-                .enumerate()
-                .map(|(i, v)| (v + step * direction[i]).clamp(bounds[i].0, bounds[i].1))
-                .collect();
-            let delta: Vec<_> = candidate.iter().zip(&x).map(|(a, b)| a - b).collect();
-            let next = eval(&candidate);
-            if next.value.is_finite() && next.value <= f.value + 1e-4 * dot(&f.gradient, &delta) {
-                accepted = Some((candidate, next, delta));
-                break;
+        let search = |gradient: &[f64]| {
+            let mut step = 1.;
+            for _ in 0..24 {
+                let candidate: Vec<_> = x
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (v - step * gradient[i]).clamp(bounds[i].0, bounds[i].1))
+                    .collect();
+                let delta: Vec<_> = candidate.iter().zip(&x).map(|(a, b)| a - b).collect();
+                // Projection can remove the entire downhill part of a
+                // quasi-Newton step. Test the displacement actually taken.
+                let slope = dot(&f.gradient, &delta);
+                if slope < 0. {
+                    let next = eval(&candidate);
+                    if next.value.is_finite() && next.value <= f.value + 1e-4 * slope {
+                        return Some((candidate, next, delta));
+                    }
+                }
+                step *= 0.5;
             }
-            step *= 0.5;
-        }
+            None
+        };
+        let accepted = search(&q).or_else(|| {
+            if history.is_empty() {
+                return None;
+            }
+            history.clear();
+            search(&f.gradient)
+        });
         let Some((next, nf, s)) = accepted else {
             break;
         };
-        if dot(&s, &s) < 1e-16 {
-            break;
-        }
+        let negligible = dot(&s, &s) < 1e-16;
         let y: Vec<_> = nf
             .gradient
             .iter()
             .zip(&f.gradient)
-            .map(|(a, b)| a - b)
+            .zip(&active)
+            .map(|((a, b), blocked)| if *blocked { 0. } else { a - b })
             .collect();
         let sy = dot(&s, &y);
         if sy > 1e-10 {
@@ -1657,12 +1804,27 @@ pub fn lbfgs(
         }
         x = next;
         f = nf;
+        if negligible {
+            break;
+        }
     }
     x
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn validate_indices(n: usize, constraints: &[Constraint]) -> Result<(), Error> {
+    if constraints
+        .iter()
+        .any(|c| c.coefficients.iter().any(|&(i, _)| i >= n))
+    {
+        return Err(Error::Layout(
+            "constraint index outside the original variables".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn transitive_reduced_dominance(
@@ -1675,7 +1837,7 @@ fn transitive_reduced_dominance(
         .filter(|&(i, _)| !is_pinned[i])
         .filter_map(|(i, v)| v.map(|val| (i, val)))
         .collect();
-    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    ranked.stable_sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
 
     let mut orders = Vec::new();
     for idx in 0..ranked.len() {
@@ -1720,6 +1882,7 @@ pub fn project_stable(
     {
         return Err(Error::Layout("invalid stability anchors".into()));
     }
+    validate_indices(n, constraints)?;
 
     let is_pinned: Vec<bool> = weights.iter().map(|&w| w >= PIN_WEIGHT_THRESHOLD).collect();
     let unpinned: Vec<usize> = (0..n).filter(|&i| !is_pinned[i]).collect();
@@ -1801,6 +1964,143 @@ pub fn project_stable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_edits_check_constants_and_leave_other_components_in_place() {
+        let impossible = Constraint {
+            coefficients: vec![],
+            rhs: 1.,
+            equality: false,
+        };
+        assert!(project_incremental(&[], &[], &[impossible], &[], &[], 0.).is_err());
+        let constraints = [
+            Constraint::equality(1, 3),
+            Constraint::fixed(0, 200.),
+            Constraint::equality(0, 4),
+        ];
+        let x = project_incremental(
+            &[0., 100., -32., 100., 0.],
+            &[1.; 5],
+            &constraints,
+            &[Some(0.), Some(100.), None, Some(100.), Some(0.)],
+            &[false; 5],
+            80.,
+        )
+        .unwrap();
+        assert_eq!([x[1], x[2], x[3]], [100., -32., 100.]);
+        assert!((x[0] - 200.).abs() < 1e-6 && (x[4] - 200.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn one_row_can_join_three_previously_independent_components() {
+        let mut constraints = [
+            Constraint::equality(0, 3),
+            Constraint::equality(1, 4),
+            Constraint {
+                coefficients: vec![(2, 1.), (3, 1.), (4, 1.)],
+                rhs: 10.,
+                equality: true,
+            },
+        ];
+        for _ in 0..3 {
+            let x = project(&[0.; 5], &[1.; 5], &constraints).unwrap();
+            for (a, b) in x.iter().zip([2.5, 2.5, 5., 2.5, 2.5]) {
+                assert!((a - b).abs() < 1e-8, "{x:?}");
+            }
+            constraints.rotate_left(1);
+        }
+    }
+
+    #[test]
+    fn user_constraints_cannot_alias_solver_auxiliary_variables() {
+        let bad = [Constraint::fixed(1, 0.)];
+        let term = L1Term::new(vec![(0, 1.)], 0., 1.);
+        assert!(project_compacted(&[0.], &[1.], &bad, &[], &[term]).is_err());
+        assert!(project_stable(&[0.], &[1.], &bad, &[None], 0.).is_err());
+        let huge = Constraint {
+            coefficients: vec![(0, f64::MAX); 2],
+            rhs: 1.,
+            equality: true,
+        };
+        assert!(project(&[0.], &[1.], &[huge]).is_err());
+    }
+
+    #[test]
+    fn bounded_polish_keeps_moving_on_the_free_axis() {
+        // Positive definite quadratics. The linear terms point out of
+        // the box on active bounds, so each (x,y) is the unique minimum.
+        for x in [-1., 0., 1.] {
+            for y in [-1., 0., 1.] {
+                for a in [-4., -2.5, -1., 0., 1., 2., 4.] {
+                    for b in [-0.75, 0., 0.75] {
+                        let z = lbfgs(&[0.7, -0.3], &[(-1., 1.); 2], 70, |v| {
+                            let u = v[0].sub(&Dual::constant(x, 2));
+                            let t = v[1].sub(&Dual::constant(y, 2));
+                            u.scale(a)
+                                .add(&t)
+                                .square()
+                                .add(&t.scale(0.5).square())
+                                .add(&u.square())
+                                .add(&u.scale(-x * (1. + b)))
+                                .add(&t.scale(-y * (1. - b)))
+                        });
+                        assert!((z[0] - x).hypot(z[1] - y) < 1e-5, "{a} {b} {x} {y} {z:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_projections_recover_known_optima() {
+        // Construct a feasible optimum and nonnegative inequality
+        // multipliers first. Stationarity gives d = x - W^-1 A^T lambda.
+        // Inactive inequalities have zero multipliers. Positive weights
+        // make the optimum unique, independently of the solver strategy.
+        let mut state = 0xa7ec_5912_u32;
+        let mut draw = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % n
+        };
+        for trial in 0..400 {
+            let n = 2 + draw(8);
+            let weights: Vec<_> = (0..n).map(|_| (1 + draw(16)) as f64 / 4.).collect();
+            let optimum: Vec<_> = (0..n).map(|_| draw(33) as f64 - 16.).collect();
+            let mut desired = optimum.clone();
+            let mut rows = Vec::new();
+            for _ in 0..1 + draw(2 * n) {
+                let equality = draw(4) == 0;
+                let slack = if equality || draw(2) == 0 {
+                    0.
+                } else {
+                    (1 + draw(10)) as f64
+                };
+                let lambda = if slack == 0. { draw(9) as f64 } else { 0. };
+                let mut coefficients = vec![(draw(n), 1.), (draw(n), -1.)];
+                if trial % 2 == 0 && draw(2) == 0 {
+                    coefficients.push((draw(n), if draw(2) == 0 { -0.5 } else { 2. }));
+                }
+                let mut rhs = -slack;
+                for &(i, a) in &coefficients {
+                    rhs += a * optimum[i];
+                    desired[i] -= a * lambda / weights[i];
+                }
+                rows.push(Constraint {
+                    coefficients,
+                    rhs,
+                    equality,
+                });
+            }
+            let got = project(&desired, &weights, &rows)
+                .unwrap_or_else(|e| panic!("trial {trial}: {e} {rows:?}"));
+            assert!(
+                got.iter().zip(&optimum).all(|(a, b)| (a - b).abs() < 1e-5),
+                "trial {trial}: {got:?} vs {optimum:?} {rows:?}"
+            );
+        }
+    }
 
     #[test]
     fn canonicalizes_duplicate_near_zero_and_empty_constraints() {
@@ -2071,6 +2371,28 @@ mod tests {
         assert!(flipped[3].abs() < 1e-6);
         assert!(flipped[1] >= 5. - 1e-6);
         assert!(flipped[2] >= flipped[1] + 5. - 1e-6);
+    }
+
+    #[test]
+    fn parallel_bounds_use_the_strongest_gap_after_collapsing_equalities() {
+        let desired = [3., 9., 1.];
+        let weights = [1.; 3];
+        let mut rows = [
+            Constraint::equality(0, 1),
+            Constraint::separation(1, 2, 7.),
+            Constraint::separation(0, 2, 5.),
+            Constraint::separation(2, 0, -7.),
+        ];
+        for _ in 0..rows.len() {
+            let x = project(&desired, &weights, &rows).unwrap();
+            // x0 = x1 = t and x2 = t + 7, so the least-squares t is 2.
+            for (actual, expected) in x.iter().zip([2., 2., 9.]) {
+                assert!((actual - expected).abs() < 1e-8, "{x:?}");
+            }
+            rows.rotate_left(1);
+        }
+        rows[3] = Constraint::separation(2, 0, -6.);
+        assert!(project(&desired, &weights, &rows).is_err());
     }
 
     #[test]

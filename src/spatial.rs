@@ -1,7 +1,46 @@
 //! Independent stratum planes and stable union layouts for branch comparison.
+use crate::collections::{CollectTree, StableSort};
+use crate::math::sin;
 use crate::{Error, layout::*, model::*, views};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod index;
+pub(crate) use index::{Indexed, RectIndex};
+
+pub(crate) fn node_index(scene: &SceneGraph, layout: &Layout) -> RectIndex {
+    index_nodes(scene, |id| layout.nodes[&scene.nodes[id].id])
+}
+
+pub(crate) fn index_nodes(scene: &SceneGraph, rect_at: impl Fn(usize) -> Rect) -> RectIndex {
+    RectIndex::bulk_load(
+        scene
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(id, node)| {
+                let rect = rect_at(id);
+                // A table title sits outside its body. A locked container may
+                // also have a tall title band. Include both in broad-phase queries.
+                let mut bounds = with_top_extra(node, rect);
+                if let Some(header) = container_header_rect(node, rect) {
+                    bounds = bounds.union(header);
+                }
+                Indexed { id, bounds }
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn span(a: Point, b: Point) -> Rect {
+    Rect::new(
+        (a.x + b.x) / 2.,
+        (a.y + b.y) / 2.,
+        (a.x - b.x).abs(),
+        (a.y - b.y).abs(),
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Stratum {
     pub id: String,
@@ -22,208 +61,487 @@ pub struct Stack {
     pub vias: Vec<Via>,
     pub theta: f64,
 }
-fn stratum_y_extent(layout: &Layout) -> (f64, f64) {
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for r in layout.nodes.values() {
-        min_y = min_y.min(r.top());
-        max_y = max_y.max(r.bottom());
+const GUTTER: f64 = 112.;
+const EMPTY_GUTTER: f64 = 44.;
+const TRACK: f64 = 12.;
+const STAGGER: f64 = 9.;
+
+fn plane_frame(graph: &SceneGraph, layout: &Layout) -> Rect {
+    if layout.nodes.is_empty() {
+        return Rect::new(0., 0., 208., 56.);
     }
-    for route in layout.routes.values() {
-        for p in &route.points {
-            min_y = min_y.min(p.y);
-            max_y = max_y.max(p.y);
+    let mut frame = crate::render::bounds(graph, layout);
+    for node in &graph.nodes {
+        if let Some(title) = sql_table_title_rect(node, layout.nodes[&node.id]) {
+            frame = frame.union(title.inflate(32.));
         }
     }
-    for label in &layout.labels {
-        min_y = min_y.min(label.bounds.top());
-        max_y = max_y.max(label.bounds.bottom());
-    }
-    for pts in layout.zones.values() {
-        for p in pts {
-            min_y = min_y.min(p.y);
-            max_y = max_y.max(p.y);
+    frame
+}
+
+fn via_offset(ep: &Endpoint, node: &Node, r: Rect, options: &LayoutOptions) -> Option<(f64, f64)> {
+    let horizontal = matches!(ep.constraint.side()?, Side::N | Side::S);
+    let length = if horizontal { r.w } else { r.h };
+    let t = match ep.constraint {
+        PortConstraint::FixedPos { offset_grid, .. } if horizontal => offset_grid * options.grid,
+        PortConstraint::FixedPos { offset_grid, .. } => {
+            record_slot_offset(node, offset_grid, options.grid)
         }
-    }
-    if !min_y.is_finite() || !max_y.is_finite() {
-        (-40., 40.)
+        PortConstraint::FixedRatio { ratio, .. } => ratio * length,
+        _ => return None,
+    };
+    Some((t, length))
+}
+
+fn via_caption(edge: &Edge) -> String {
+    if edge.label.is_empty() {
+        edge.attrs
+            .get("relation")
+            .map(|v| v.text.replace('_', " "))
+            .unwrap_or_else(|| "cross-plane".into())
     } else {
-        (min_y, max_y)
+        edge.label.clone()
     }
 }
 
-fn layer(node: &Node, default: &str) -> String {
-    node.attrs
-        .get("stratum")
-        .map(|v| v.text.trim_matches('"').to_string())
-        .unwrap_or_else(|| default.into())
+mod rows;
+fn translate(layout: &mut Layout, delta: impl Fn(&str) -> Point) {
+    layout.cache_key.clear();
+    for (id, r) in &mut layout.nodes {
+        let d = delta(id);
+        r.x += d.x;
+        r.y += d.y;
+    }
+    for (id, p) in &mut layout.ports {
+        let d = delta(id);
+        p.point = p.point.offset(d.x, d.y);
+        p.stub = p.stub.offset(d.x, d.y);
+    }
+    for (id, route) in &mut layout.routes {
+        let d = delta(id);
+        for p in &mut route.points {
+            *p = p.offset(d.x, d.y);
+        }
+    }
+    for label in &mut layout.labels {
+        let d = delta(&label.feature);
+        label.bounds.x += d.x;
+        label.bounds.y += d.y;
+        label.anchor = label.anchor.offset(d.x, d.y);
+    }
+    for (id, points) in &mut layout.zones {
+        let d = delta(id);
+        for point in points {
+            *point = point.offset(d.x, d.y);
+        }
+    }
 }
+
+// Align the expected contact points of constrained vias. For a lateral
+// port, the stem outside the node defines the free alignment position.
+fn terminal_x(
+    scene: &SceneGraph,
+    layout: &Layout,
+    edge: &Edge,
+    source: bool,
+    options: &LayoutOptions,
+) -> f64 {
+    if let Some(p) = layout.ports.get(&port_key(edge, source)) {
+        return p.stub.x;
+    }
+    let ep = if source { &edge.source } else { &edge.target };
+    let r = layout.nodes[&ep.node];
+    match ep.constraint.side() {
+        Some(Side::E) => r.right() + options.stub,
+        Some(Side::W) => r.left() - options.stub,
+        Some(_) => via_offset(ep, scene.node(&ep.node).unwrap(), r, options)
+            .map_or(r.x, |(t, _)| r.left() + t),
+        None => r.x,
+    }
+}
+
+/// Lay out each declared layer independently. A child without an
+/// explicit stratum stays with its parent, defaulting to the first layer.
 pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result<Stack, Error> {
     if !theta.is_finite() || !(0. ..=std::f64::consts::FRAC_PI_4).contains(&theta) {
         return Err(Error::Layout("stratum tilt must be in [0, pi/4]".into()));
     }
+    if !scene.diagnostics.is_empty() {
+        return Err(Error::Diagnostics(scene.diagnostics.clone()));
+    }
+    // Filtering out cross-plane edges must not hide malformed endpoints
+    // or cycles through parents on different planes.
+    validate_model(scene, options)?;
     let names = if scene.strata.is_empty() {
         vec!["default".into()]
     } else {
         scene.strata.clone()
     };
-    let mut ownership = BTreeMap::new();
-    for node in &scene.nodes {
-        let name = layer(node, &names[0]);
-        if !names.contains(&name) {
-            return Err(Error::Layout(format!("unknown stratum {name}")));
+    for (i, name) in names.iter().enumerate() {
+        if name.is_empty() || names[..i].contains(name) {
+            return Err(Error::Layout(format!(
+                "invalid or duplicate stratum {name}"
+            )));
         }
-        ownership.insert(node.id.clone(), name);
     }
-    let mut plane_graphs = Vec::with_capacity(names.len());
+    let mut membership = Vec::with_capacity(scene.nodes.len());
+    let mut keep = vec![BTreeSet::new(); names.len()];
+    for node in &scene.nodes {
+        let mut owner = node;
+        while !owner.attrs.contains_key("stratum")
+            && let Some(parent) = owner.parent.as_deref().and_then(|id| scene.node(id))
+        {
+            owner = parent;
+        }
+        let name = owner
+            .attrs
+            .get("stratum")
+            .map_or(names[0].as_str(), |v| v.text.trim_matches('"'));
+        let plane = names
+            .iter()
+            .position(|s| s == name)
+            .ok_or_else(|| Error::Layout(format!("unknown stratum {name}")))?;
+        keep[plane].insert(node.id.clone());
+        membership.push(plane);
+    }
+    let mut cross = Vec::new();
+    let mut departures = BTreeMap::<String, (bool, bool)>::new();
+    let mut reserves = vec![Vec::new(); names.len()];
+    let mut local = vec![false; scene.nodes.len()];
+    let mut sides = vec![[0usize; 2]; scene.nodes.len()];
+    for e in &scene.edges {
+        let u = scene.index(&e.source.node).unwrap();
+        let v = scene.index(&e.target.node).unwrap();
+        let (a, b) = (membership[u], membership[v]);
+        if a == b {
+            local[u] = true;
+            local[v] = true;
+            continue;
+        }
+        cross.push((e, a, b));
+        for (source, index, ep) in [(true, u, &e.source), (false, v, &e.target)] {
+            let key = port_key(e, source);
+            if ep.port.is_none() && !matches!(ep.constraint, PortConstraint::Free) {
+                reserves[membership[index]].push((ep, key.clone()));
+            }
+            let flags = departures.entry(key).or_default();
+            if (a < b) == source {
+                flags.0 = true;
+            } else {
+                flags.1 = true;
+            }
+            if let Some(side @ (Side::E | Side::W)) = ep.constraint.side()
+                && ep.port.is_none()
+            {
+                sides[index][usize::from(side == Side::E)] += 1;
+            }
+        }
+    }
+    let mut intrinsic = intrinsic_sizes(scene, options)?;
+    // On a short wall the local layout can occupy the middle slots.
+    // Leave room on both sides of that run for fixed-side vias before
+    // partitioning. Named ports are already present in the local solve.
+    for (i, [left, right]) in sides.into_iter().enumerate() {
+        let count = left.max(right);
+        if count == 0 || !local[i] {
+            continue;
+        }
+        let node = &scene.nodes[i];
+        if !node.container
+            && !is_record_shape(&node.shape)
+            && !is_compact_pseudostate(node)
+            && !effective_annotations(
+                scene,
+                &node.id,
+                &node.annotations,
+                options.variant.as_deref(),
+            )
+            .iter()
+            .any(|a| a.name == "pin")
+        {
+            let height =
+                2. * options.corner + (count + 1) as f64 * options.port_spacing + options.margin;
+            intrinsic[i].y = intrinsic[i].y.max(height);
+        }
+    }
+    let mut plane_options = options.clone();
+    plane_options.target_aspect_ratio *= names.len().min(4) as f64;
+    let mut parts = Vec::with_capacity(names.len());
+    let mut alternatives = Vec::new();
+    let mut aliases = Vec::new();
+    let mut pinned = Vec::with_capacity(names.len());
     let mut planes = Vec::with_capacity(names.len());
     for (i, name) in names.iter().enumerate() {
-        let keep = ownership
-            .iter()
-            .filter(|(_, v)| *v == name)
-            .map(|(k, _)| k.clone())
-            .collect();
-        let mut graph = views::filter_exact(scene, &keep);
+        let mut graph = views::filter_exact(scene, &keep[i]);
+        // Captions measure the step number in the complete request.
+        // A plane is one piece of the same drawing, so crossing a layer
+        // must not restart its numbering.
+        graph.flows.clone_from(&scene.flows);
         for node in &mut graph.nodes {
-            if node
-                .parent
-                .as_ref()
-                .is_some_and(|p| graph_ids_missing(scene, &ownership, p, name))
-            {
+            if node.parent.as_ref().is_some_and(|p| !keep[i].contains(p)) {
                 node.parent = None;
             }
         }
-        let layout = crate::layout::layout(&graph, options, None)?;
-        plane_graphs.push(graph);
+        // Exact offsets and clockwise orders must be solved with local
+        // edges. Removing the other endpoint from this plane must not
+        // release the slot. Keep a label-free reservation until the
+        // per-plane transformations finish.
+        // Sharing a short wall with a local edge, or sending multiple
+        // links from a common hub, also needs a joint assignment. A lone
+        // side choice can follow its caption after projection instead.
+        let mut demand = BTreeMap::new();
+        for (ep, _) in &reserves[i] {
+            *demand
+                .entry((ep.node.as_str(), ep.constraint.side()))
+                .or_insert(0usize) += 1;
+        }
+        for e in &graph.edges {
+            for ep in [&e.source, &e.target] {
+                if matches!(ep.constraint.side(), Some(Side::E | Side::W))
+                    || (graph.nodes.len() <= 3
+                        && reserves[i].iter().all(|(p, _)| {
+                            p.node == ep.node && p.constraint.side() == ep.constraint.side()
+                        }))
+                {
+                    *demand
+                        .entry((ep.node.as_str(), ep.constraint.side()))
+                        .or_insert(0usize) += 1;
+                }
+            }
+        }
+        let demand: Vec<_> = reserves[i]
+            .iter()
+            .map(|(ep, _)| demand[&(ep.node.as_str(), ep.constraint.side())])
+            .collect();
+        for ((ep, key), count) in reserves[i].iter().zip(demand) {
+            if matches!(ep.constraint, PortConstraint::FixedSide { .. }) && count < 2 {
+                continue;
+            }
+            let index = graph.index(&ep.node).unwrap();
+            let n = &mut graph.nodes[index];
+            let mut id = format!("@{key}");
+            while n.ports.contains_key(&id) {
+                id.push('_');
+            }
+            aliases.push((i, format!("{}#{id}", n.id), key));
+            n.ports.insert(
+                id.clone(),
+                Port {
+                    id,
+                    explicit: false,
+                    label: String::new(),
+                    constraint: ep.constraint.clone(),
+                    origin: ep.span,
+                },
+            );
+        }
+        let sizes: Vec<_> = graph
+            .nodes
+            .iter()
+            .map(|n| intrinsic[scene.index(&n.id).unwrap()])
+            .collect();
+        let packed = if cross.is_empty() {
+            None
+        } else {
+            rows::pack_components(&graph, &plane_options, &sizes)
+        };
+        let mut layout = if let Some((layout, components)) = packed {
+            alternatives.push(None);
+            parts.push(components);
+            layout
+        } else {
+            let mut layout = layout_plane(&graph, &plane_options, &sizes)?;
+            rows::open_fan(&graph, &mut layout, options, &reserves[i], &departures);
+            let variant = if cross.is_empty() {
+                None
+            } else {
+                rows::variants(&graph, &mut layout, options, &sizes)
+            };
+            alternatives.push(variant);
+            parts.push(rows::Components::default());
+            layout
+        };
+        // Leave the approach to a named port open on the side where its
+        // peers live. Keep the original position if another mark blocks it.
+        for j in 0..layout.labels.len() {
+            let label = &layout.labels[j];
+            if label.callout {
+                continue;
+            }
+            let Some(port) = layout.ports.get(&label.feature) else {
+                continue;
+            };
+            let Some(&(below, above)) = departures.get(&label.feature) else {
+                continue;
+            };
+            let original = label.bounds.y;
+            if below == above
+                || !matches!(port.side, Side::W | Side::E)
+                || below != (original > port.point.y)
+            {
+                continue;
+            }
+            layout.labels[j].bounds.y = 2. * port.point.y - original;
+            if !crate::labels::placements_clear(&graph, &layout) {
+                layout.labels[j].bounds.y = original;
+            }
+        }
+        pinned.push(graph.nodes.iter().any(|n| {
+            effective_annotations(&graph, &n.id, &n.annotations, options.variant.as_deref())
+                .iter()
+                .any(|a| a.name == "pin")
+        }));
         planes.push(Stratum {
             id: name.clone(),
             layout,
             index: i,
         });
     }
-    // Gently couple cross-stratum `via` X endpoints so aligned inter-plane links pull
-    // unpinned endpoints closer without violating intra-plane constraints.
-    let mut cross_partners: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for e in &scene.edges {
-        if ownership[&e.source.node] != ownership[&e.target.node] {
-            cross_partners
-                .entry(e.source.node.clone())
-                .or_default()
-                .push(e.target.node.clone());
-            cross_partners
-                .entry(e.target.node.clone())
-                .or_default()
-                .push(e.source.node.clone());
+    // Uniform rows of isolated nodes can use the same adjacent-exchange pass.
+    let free: Vec<_> = planes
+        .iter()
+        .zip(&alternatives)
+        .map(|(p, v)| {
+            let l = &p.layout;
+            v.is_some()
+                && l.ports.is_empty()
+                && l.routes.is_empty()
+                && l.labels.is_empty()
+                && l.nodes.len() <= 8
+                && l.nodes.values().all(|r| r.y == 0.)
+        })
+        .collect();
+    rows::orient(&mut planes, alternatives, &cross);
+    for i in 0..planes.len() {
+        if free[i] {
+            parts[i] = rows::Components::singletons(&planes[i].layout);
         }
     }
-    if !cross_partners.is_empty() && planes.len() >= 2 {
-        let mut plane_by_node = BTreeMap::new();
-        for (pi, graph) in plane_graphs.iter().enumerate() {
-            for node in &graph.nodes {
-                plane_by_node.insert(node.id.as_str(), pi);
+    rows::order_components(&mut planes, &parts, &cross);
+    for (i, alias, key) in aliases {
+        let ports = &mut planes[i].layout.ports;
+        let mut port = ports
+            .remove(&alias)
+            .ok_or_else(|| Error::Layout(format!("missing reserved terminal {key}")))?;
+        port.key = key.clone();
+        ports.insert(key.clone(), port);
+    }
+    // Move each free plane as a rigid unit. Re-solving from individually
+    // pulled coordinates distorts internal routes and branch columns.
+    let mut deltas = vec![Vec::new(); planes.len()];
+    // Weighted least squares on horizontal displacement. Give neighboring
+    // planes the most influence because longer links use outside lanes.
+    for &(e, a, b) in &cross {
+        let d = terminal_x(scene, &planes[b].layout, e, false, options)
+            - terminal_x(scene, &planes[a].layout, e, true, options);
+        let w = 1. / (a.abs_diff(b) as f64).powi(4);
+        deltas[a].push((b, d, w));
+        deltas[b].push((a, -d, w));
+    }
+    // Gauss-Seidel updates stop at subpixel convergence. The sweep cap
+    // also bounds work for weakly connected stacks of many planes.
+    let mut offsets = vec![0.; planes.len()];
+    for _ in 0..64 {
+        let mut change = 0_f64;
+        for (i, peers) in deltas.iter().enumerate() {
+            if !pinned[i] && !peers.is_empty() {
+                let mean = peers
+                    .iter()
+                    .map(|&(other, d, w)| (offsets[other] + d) * w)
+                    .sum::<f64>()
+                    / peers.iter().map(|p| p.2).sum::<f64>();
+                change = change.max((mean - offsets[i]).abs());
+                offsets[i] = mean;
             }
         }
-        for _ in 0..2 {
-            for pi in 0..planes.len() {
-                let mut changed = false;
-                let mut prior = planes[pi].layout.clone();
-                for node in &plane_graphs[pi].nodes {
-                    if node.annotations.iter().any(|a| a.name == "pin") {
-                        continue;
-                    }
-                    let Some(partners) = cross_partners.get(&node.id) else {
-                        continue;
-                    };
-                    let mut sum_x = 0.;
-                    let mut count = 0usize;
-                    for partner in partners {
-                        if let Some(&pj) = plane_by_node.get(partner.as_str())
-                            && let Some(pr) = planes[pj].layout.nodes.get(partner)
-                        {
-                            sum_x += pr.x;
-                            count += 1;
-                        }
-                    }
-                    if count > 0
-                        && let Some(r) = prior.nodes.get_mut(&node.id)
-                    {
-                        let target_x = sum_x / count as f64;
-                        if (target_x - r.x).abs() > 1e-3 {
-                            r.x += 0.35 * (target_x - r.x);
-                            changed = true;
-                        }
-                    }
-                }
-                if changed {
-                    prior.cache_key.clear();
-                    prior.cache_config.clear();
-                    prior.entity_keys.clear();
-                    if let Ok(updated) =
-                        crate::layout::layout(&plane_graphs[pi], options, Some(&prior))
-                    {
-                        planes[pi].layout = updated;
-                    }
-                }
-            }
+        if change < 0.001 {
+            break;
         }
     }
-    let gap = 160.;
-    let mut prev_cursor_y = 0.;
-    let mut prev_h = 0.;
-    for (idx, plane) in planes.iter_mut().enumerate() {
-        let (min_y, max_y) = stratum_y_extent(&plane.layout);
-        let cur_h = (max_y - min_y).max(0.);
-        let cur_mid = 0.5 * (min_y + max_y);
-        let dy = if idx == 0 {
-            prev_cursor_y = cur_mid;
-            prev_h = cur_h;
-            0.
-        } else {
-            let cursor_y = prev_cursor_y + prev_h * 0.5 + gap + cur_h * 0.5;
-            prev_cursor_y = cursor_y;
-            prev_h = cur_h;
-            cursor_y - cur_mid
-        };
-        let dx = dy * theta.sin();
-        for r in plane.layout.nodes.values_mut() {
-            r.x += dx;
-            r.y += dy;
-        }
-        for p in plane.layout.ports.values_mut() {
-            p.point = p.point.offset(dx, dy);
-            p.stub = p.stub.offset(dx, dy);
-        }
-        for route in plane.layout.routes.values_mut() {
-            for p in &mut route.points {
-                *p = p.offset(dx, dy);
+    let mut gaps: Vec<_> = planes
+        .windows(2)
+        .map(|p| {
+            if p.iter().any(|p| p.layout.nodes.is_empty()) {
+                EMPTY_GUTTER
+            } else {
+                GUTTER
             }
-        }
-        for label in &mut plane.layout.labels {
-            label.bounds.x += dx;
-            label.bounds.y += dy;
-            label.anchor = label.anchor.offset(dx, dy);
-        }
-        for points in plane.layout.zones.values_mut() {
-            for point in points {
-                *point = point.offset(dx, dy);
-            }
+        })
+        .collect();
+    let mut tallest = vec![0_f64; gaps.len()];
+    for &(e, a, b) in &cross {
+        if a.abs_diff(b) == 1 {
+            let text = crate::render::flow_caption(scene, e).unwrap_or_else(|| via_caption(e));
+            let h = crate::labels::text_height(&crate::labels::wrap_text(&text, 180.));
+            let i = a.min(b);
+            tallest[i] = tallest[i].max(h);
+            gaps[i] = gaps[i].max(h + 72.);
         }
     }
-    let mut vias = Vec::new();
-    for e in &scene.edges {
-        let a = &ownership[&e.source.node];
-        let b = &ownership[&e.target.node];
-        if a == b {
+    // A long row needs clearance for fan-out before reaching the
+    // caption band. Count incident links in each neighboring gap.
+    let mut fans = BTreeMap::new();
+    let mut walls = BTreeMap::new();
+    for &(edge, a, b) in &cross {
+        if a.abs_diff(b) != 1 {
             continue;
         }
-        let pa = planes.iter().find(|p| p.id == *a).unwrap().layout.nodes[&e.source.node].center();
-        let pb = planes.iter().find(|p| p.id == *b).unwrap().layout.nodes[&e.target.node].center();
+        for ep in [&edge.source, &edge.target] {
+            let gap = a.min(b);
+            // A fan rounding the same wall needs one staggered turn per
+            // path. Keep the whole turn band clear of the tallest caption.
+            if let PortConstraint::FixedSide { side } = ep.constraint
+                && ep.port.is_none()
+            {
+                let n = walls.entry((&ep.node, side, gap)).or_insert(0usize);
+                let band = 2. * TRACK + *n as f64 * STAGGER + 2.;
+                gaps[gap] = gaps[gap].max(tallest[gap] + 2. * band);
+                *n += 1;
+            }
+            let degree = fans.entry((&ep.node, gap)).or_insert(0usize);
+            *degree += 1;
+            if *degree >= 5 {
+                gaps[gap] = gaps[gap].max(32. * (*degree).min(16) as f64 + 16.);
+            }
+        }
+    }
+    let mut previous = 0.;
+    let mut first = 0.;
+    for (idx, plane) in planes.iter_mut().enumerate() {
+        let graph = views::filter_exact(scene, &keep[idx]);
+        let frame = plane_frame(&graph, &plane.layout);
+        let dy = if idx == 0 {
+            first = frame.y;
+            0.
+        } else {
+            previous + gaps[idx - 1] - frame.top()
+        };
+        previous = frame.bottom() + dy;
+        let dx = offsets[idx] + (frame.y + dy - first) * sin(theta);
+        translate(&mut plane.layout, |_| Point::new(dx, dy));
+    }
+    rows::order_fan_ports(&mut planes, &cross);
+    let mut vias = Vec::with_capacity(cross.len());
+    for (e, a, b) in cross {
+        for (ep, i) in [(&e.source, a), (&e.target, b)] {
+            let node = scene.node(&ep.node).unwrap();
+            let rect = planes[i].layout.nodes[&ep.node];
+            if let Some((t, len)) = via_offset(ep, node, rect, options) {
+                let corner = options.corner.min(len / 4.);
+                if t < corner - 1e-5 || t > len - corner + 1e-5 {
+                    return Err(Error::Layout(format!(
+                        "via port outside the available face of {}",
+                        node.id
+                    )));
+                }
+            }
+        }
         vias.push(Via {
             edge: e.id.clone(),
-            source: pa,
-            target: pb,
-            source_layer: a.clone(),
-            target_layer: b.clone(),
+            source: planes[a].layout.nodes[&e.source.node].center(),
+            target: planes[b].layout.nodes[&e.target.node].center(),
+            source_layer: names[a].clone(),
+            target_layer: names[b].clone(),
         });
     }
     Ok(Stack {
@@ -233,247 +551,79 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
     })
 }
 
-/// A visibility path keeps via ink clear of headings and unrelated node bodies.
 #[cfg(feature = "wasm-runtime")]
-fn heading_route(a: Point, b: Point, headings: &[Rect]) -> Result<Vec<Point>, Error> {
-    let clear = |a, b| {
-        !headings
-            .iter()
-            .any(|r| crate::labels::segment_hits(a, b, *r))
-    };
-    if clear(a, b) {
-        return Ok(vec![a, b]);
-    }
-    let mut points = vec![a, b];
-    for r in headings {
-        points.extend([
-            Point::new(r.left(), r.top()),
-            Point::new(r.right(), r.top()),
-            Point::new(r.right(), r.bottom()),
-            Point::new(r.left(), r.bottom()),
-        ]);
-    }
-    let mut distance = vec![f64::INFINITY; points.len()];
-    let mut previous = vec![None; points.len()];
-    let mut visited = vec![false; points.len()];
-    distance[0] = 0.;
-    for _ in 0..points.len() {
-        let Some(i) = (0..points.len())
-            .filter(|&i| !visited[i])
-            .min_by(|&i, &j| distance[i].total_cmp(&distance[j]))
-        else {
-            break;
-        };
-        if !distance[i].is_finite() {
-            break;
-        }
-        if i == 1 {
-            break;
-        }
-        visited[i] = true;
-        for j in 0..points.len() {
-            if !visited[j] && clear(points[i], points[j]) {
-                let next = distance[i] + points[i].distance(points[j]);
-                if next < distance[j] {
-                    distance[j] = next;
-                    previous[j] = Some(i);
-                }
-            }
-        }
-    }
-    if !distance[1].is_finite() {
-        return Err(Error::Layout("no via path outside stratum headings".into()));
-    }
-    let mut route = vec![b];
-    let mut i = 1;
-    while let Some(parent) = previous[i] {
-        route.push(points[parent]);
-        i = parent;
-    }
-    route.reverse();
-    Ok(route)
+mod vias;
+
+#[cfg(feature = "wasm-runtime")]
+struct Surface {
+    name: String,
+    frame: Rect,
+    heading: Rect,
 }
 
-/// Presentation keeps the core renderer's silhouettes, directions, and labels
-/// in both the SVG fallback and the WebGPU fill/text composition.
 #[cfg(feature = "wasm-runtime")]
-pub(crate) fn presentation(scene: &SceneGraph, stack: &Stack) -> Result<serde_json::Value, Error> {
+fn compose(scene: &SceneGraph, stack: &Stack) -> Result<(SceneGraph, Layout, Vec<Surface>), Error> {
     let mut layout = Layout::default();
     let mut drawing = scene.clone();
-    let mut surfaces = Vec::new();
+    let mut surfaces: Vec<Surface> = Vec::new();
     for plane in &stack.planes {
         layout.nodes.extend(plane.layout.nodes.clone());
         layout.ports.extend(plane.layout.ports.clone());
         layout.routes.extend(plane.layout.routes.clone());
         layout.labels.extend(plane.layout.labels.clone());
-        layout.zones.extend(plane.layout.zones.clone());
+        // A zone may span several planes. Let the renderer fit it to the
+        // complete, translated membership instead of the last plane's subset.
         let keep = plane.layout.nodes.keys().cloned().collect();
-        let mut frame = crate::render::bounds(&views::filter_exact(scene, &keep), &plane.layout);
-        let width = crate::labels::text_width(&format!("Stratum: {}", plane.id)) * 12. / 13. + 16.;
-        if frame.w < width + 16. {
-            frame = Rect::new(
-                frame.left() + (width + 16.) / 2.,
-                frame.y,
-                width + 16.,
-                frame.h,
-            );
+        let mut frame = plane_frame(&views::filter_exact(scene, &keep), &plane.layout);
+        if plane.layout.nodes.is_empty()
+            && let Some(last) = surfaces.last()
+        {
+            frame.y = last.frame.bottom() + EMPTY_GUTTER + frame.h * 0.5;
+            frame.x = (frame.y - surfaces[0].frame.y) * sin(stack.theta);
         }
+        // The heading uses 12px type, while text_width measures at 15px.
+        // Reserve a clear approach to the leftmost west-facing port.
+        let width = crate::labels::text_width(&format!("Stratum: {}", plane.id)) * 12. / 15.;
+        let left = frame.left() - (width + LayoutOptions::default().stub - 22.).max(0.);
+        frame = Rect::new(
+            (left + frame.right()) * 0.5,
+            frame.y,
+            frame.right() - left,
+            frame.h,
+        );
         let heading = Rect::new(
             frame.left() + 8. + width / 2.,
             frame.top() + 12.,
             width,
             24.,
         );
-        surfaces.push((plane.id.clone(), frame, heading));
+        surfaces.push(Surface {
+            name: plane.id.clone(),
+            frame,
+            heading,
+        });
     }
-    // Padding also keeps arrowhead bases clear of the text, not just shafts.
-    let headings: Vec<_> = surfaces
-        .iter()
-        .map(|(_, _, h)| Rect::new(h.x, h.y, h.w + 32., h.h + 14.))
-        .collect();
-    for via in &stack.vias {
-        let edge = drawing
-            .edges
-            .iter_mut()
-            .find(|e| e.id == via.edge)
-            .ok_or_else(|| Error::Layout("unknown via".into()))?;
-        let source = scene.node(&edge.source.node).unwrap();
-        let target = scene.node(&edge.target.node).unwrap();
-        let sr = layout.nodes[&source.id];
-        let tr = layout.nodes[&target.id];
-        let fixed_a = layout.ports.get(&crate::layout::port_key(edge, true));
-        let fixed_b = layout.ports.get(&crate::layout::port_key(edge, false));
-        let mut a = fixed_a
-            .map(|p| p.point)
-            .unwrap_or_else(|| crate::shapes::ray_attachment(&source.shape, sr, tr.center()));
-        let mut b = fixed_b
-            .map(|p| p.point)
-            .unwrap_or_else(|| crate::shapes::ray_attachment(&target.shape, tr, sr.center()));
-        let mut obstacles = headings.clone();
-        obstacles.extend(
-            scene
-                .nodes
-                .iter()
-                .filter(|n| !n.container && n.id != source.id && n.id != target.id)
-                .map(|n| layout.nodes[&n.id].inflate(8.)),
-        );
-        obstacles.extend(
-            scene
-                .nodes
-                .iter()
-                .filter(|n| n.id != source.id && n.id != target.id)
-                .filter_map(|n| crate::layout::sql_table_title_rect(n, layout.nodes[&n.id]))
-                .map(|tr| tr.inflate(8.)),
-        );
-        let mut points = heading_route(a, b, &obstacles)?;
-        for _ in 0..2 {
-            if fixed_a.is_none() {
-                a = crate::shapes::ray_attachment(&source.shape, sr, points[1]);
-            }
-            if fixed_b.is_none() {
-                b = crate::shapes::ray_attachment(&target.shape, tr, points[points.len() - 2]);
-            }
-            points = heading_route(a, b, &obstacles)?;
-        }
-        layout.routes.insert(
-            edge.id.clone(),
-            Route {
-                edge: edge.id.clone(),
-                points,
-            },
-        );
-        edge.attrs.insert(
-            "style".into(),
-            Value {
-                text: "dashed".into(),
-                ..Default::default()
-            },
-        );
-        if edge.label.is_empty() {
-            edge.label = edge
-                .attrs
-                .get("relation")
-                .map(|v| v.text.replace('_', " "))
-                .unwrap_or_else(|| "cross-plane".into());
-        }
-    }
-    // Every via route is known before assigning any captions.
-    for via in &stack.vias {
-        let edge = drawing.edge(&via.edge).unwrap();
-        let points = &layout.routes[&edge.id].points;
-        let w = crate::labels::text_width(&edge.label) + 16.;
-        let mut placed = None;
-        'positions: for extra in [0., 24., 48., 96., 160.] {
-            for t in [0.5_f64, 0.3, 0.7] {
-                let anchor = crate::render::at_arc(points, t);
-                let before = crate::render::at_arc(points, t - 0.01);
-                let after = crate::render::at_arc(points, t + 0.01);
-                let length = before.distance(after).max(1.);
-                let (nx, ny) = (
-                    -(after.y - before.y) / length,
-                    (after.x - before.x) / length,
-                );
-                let distance = nx.abs() * w / 2. + ny.abs() * 12. + 8.;
-                for side in [-1., 1.] {
-                    let center = anchor.offset(
-                        nx * (distance + extra) * side,
-                        ny * (distance + extra) * side,
-                    );
-                    let bounds = Rect::new(center.x, center.y, w, 24.);
-                    let padded = bounds.inflate(2.);
-                    if scene
-                        .nodes
-                        .iter()
-                        .filter(|n| !n.container)
-                        .any(|n| padded.intersects(layout.nodes[&n.id]))
-                        || layout
-                            .labels
-                            .iter()
-                            .any(|l| padded.intersects(l.bounds.inflate(2.)))
-                        || headings.iter().any(|h| padded.intersects(*h))
-                        || surfaces.iter().any(|(_, r, _)| {
-                            let corners = [
-                                Point::new(r.left(), r.top()),
-                                Point::new(r.right(), r.top()),
-                                Point::new(r.right(), r.bottom()),
-                                Point::new(r.left(), r.bottom()),
-                                Point::new(r.left(), r.top()),
-                            ];
-                            corners
-                                .windows(2)
-                                .any(|p| crate::labels::segment_hits(p[0], p[1], padded))
-                        })
-                        || layout.routes.values().any(|r| {
-                            r.points
-                                .windows(2)
-                                .any(|p| crate::labels::segment_hits(p[0], p[1], padded))
-                        })
-                    {
-                        continue;
-                    }
-                    placed = Some(crate::labels::LabelPlacement {
-                        feature: edge.id.clone(),
-                        text: edge.label.clone(),
-                        bounds,
-                        anchor,
-                        knockout: false,
-                        callout: false,
-                        orthogonal_leader: false,
-                        horizontal: true,
-                        slide: t,
-                    });
-                    break 'positions;
-                }
-            }
-        }
-        if let Some(label) = placed {
-            layout.labels.push(label);
-        }
-    }
+    vias::connect(&mut drawing, &mut layout, &mut surfaces, stack)?;
+    Ok((drawing, layout, surfaces))
+}
+
+/// Presentation keeps the core renderer's silhouettes, directions, and labels
+/// in both the SVG fallback and the WebGPU fill/text composition.
+#[cfg(feature = "wasm-runtime")]
+pub(crate) fn presentation(
+    scene: &SceneGraph,
+    mut stack: Stack,
+) -> Result<serde_json::Value, Error> {
+    let (drawing, mut layout, surfaces) = compose(scene, &stack)?;
     let mut svg = crate::render::svg(&drawing, &layout);
     let mut backdrops = String::new();
     let mut bounds = crate::render::bounds(&drawing, &layout);
-    for (name, r, heading) in &surfaces {
+    for Surface {
+        name,
+        frame: r,
+        heading,
+    } in &surfaces
+    {
         use std::fmt::Write;
         bounds = bounds.union(r.inflate(4.));
         let _ = write!(
@@ -509,20 +659,21 @@ pub(crate) fn presentation(scene: &SceneGraph, stack: &Stack) -> Result<serde_js
         bounds.w,
         bounds.h
     );
+    // The final corner choices can permute anonymous slots on the
+    // same wall. Report the same reservations as the painted drawing.
+    for plane in &mut stack.planes {
+        for (key, slot) in &mut plane.layout.ports {
+            if let Some(port) = layout.ports.remove(key) {
+                *slot = port;
+            }
+        }
+    }
     let mut result = serde_json::to_value(stack).map_err(|e| Error::Layout(e.to_string()))?;
     result["svg"] = serde_json::json!(svg);
     result["description"] = serde_json::json!(crate::render::description(&drawing));
     Ok(result)
 }
 
-fn graph_ids_missing(
-    _scene: &SceneGraph,
-    ownership: &BTreeMap<String, String>,
-    id: &str,
-    name: &str,
-) -> bool {
-    ownership.get(id).is_none_or(|s| s != name)
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     Unchanged,
@@ -612,27 +763,20 @@ pub fn compare(
         .collect();
     defer_pin.extend(changed_ancestors.iter().cloned());
 
-    // Any node referenced by a relation that changed between base and proposal cannot stay rigidly pinned.
-    let base_rels: BTreeSet<(usize, Vec<String>, bool, Option<u64>)> = base
-        .relations
-        .iter()
-        .map(|r| {
-            (
-                r.axis as usize,
-                r.members.clone(),
-                r.distribute,
-                r.gap_grid.map(f64::to_bits),
-            )
-        })
-        .collect();
-    for r in &proposal.relations {
-        let sig = (
+    // Only new or changed constraints can conflict with the old pins.
+    // Compare the borrowed peer lists in declaration order.
+    fn signature(r: &Relation) -> (usize, &[NodeId], bool, Option<u64>) {
+        (
             r.axis as usize,
-            r.members.clone(),
+            &r.members,
             r.distribute,
             r.gap_grid.map(f64::to_bits),
-        );
-        if !base_rels.contains(&sig) {
+        )
+    }
+    let mut base_rels: Vec<_> = base.relations.iter().map(signature).collect();
+    base_rels.stable_sort_by(Ord::cmp);
+    for r in &proposal.relations {
+        if base_rels.binary_search(&signature(r)).is_err() {
             defer_pin.extend(r.members.iter().cloned());
         }
     }
@@ -702,7 +846,15 @@ pub fn compare(
 
     let mut chosen = None;
     let mut last_err = None;
-    for relaxed in [&defer_pin, &one_hop_neighbors, &all_unpinned_unchanged] {
+    // Try the exact prior boxes first. A union can temporarily double
+    // the number of ports on an unchanged node. Let it grow only when
+    // those ports genuinely cannot fit on the original face.
+    for (relaxed, keep_size) in [
+        (&defer_pin, true),
+        (&defer_pin, false),
+        (&one_hop_neighbors, false),
+        (&all_unpinned_unchanged, false),
+    ] {
         let mut attempt = union.clone();
         for n in &mut attempt.nodes {
             if changes[&n.id] == Change::Unchanged
@@ -710,24 +862,40 @@ pub fn compare(
                 && !relaxed.contains(&n.id)
                 && let Some(r) = base_layout.nodes.get(&n.id)
             {
+                let mut attrs: BTreeMap<_, _> = [
+                    (
+                        "x".into(),
+                        Value {
+                            text: format!("{}g", r.x / options.grid),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "y".into(),
+                        Value {
+                            text: format!("{}g", r.y / options.grid),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect_tree();
+                if keep_size && !n.container {
+                    attrs.insert(
+                        "lock".into(),
+                        Value {
+                            text: format!(
+                                "[w: {}g, h: {}g]",
+                                r.w / options.grid,
+                                r.h / options.grid
+                            ),
+                            ..Default::default()
+                        },
+                    );
+                }
                 n.annotations.push(Annotation {
                     name: "pin".into(),
-                    attrs: BTreeMap::from([
-                        (
-                            "x".into(),
-                            Value {
-                                text: format!("{}g", r.x / options.grid),
-                                ..Default::default()
-                            },
-                        ),
-                        (
-                            "y".into(),
-                            Value {
-                                text: format!("{}g", r.y / options.grid),
-                                ..Default::default()
-                            },
-                        ),
-                    ]),
+                    attrs,
                     ..Default::default()
                 });
             }
@@ -887,10 +1055,14 @@ pub fn diff_svg(diff: &SpatialDiff, tau: f64) -> Result<String, Error> {
                 layout.labels.push(label);
             }
         }
-        layout.ports.retain(|key, _| {
-            key.rsplit_once('#')
-                .is_none_or(|(node, _)| diff.changes.get(node) == Some(&Change::Added))
-        });
+        layout.ports = layout
+            .ports
+            .into_iter()
+            .filter(|(key, _)| {
+                key.rsplit_once('#')
+                    .is_none_or(|(node, _)| diff.changes.get(node) == Some(&Change::Added))
+            })
+            .collect_tree();
         for (key, port) in &diff.base_layout.ports {
             if let Some((node, _)) = key.rsplit_once('#') {
                 let mut port = port.clone();
@@ -1177,6 +1349,156 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fixed_slots_on_two_layers_share_the_same_clockwise_order() {
+        let layout = |a: &str, b: &str| {
+            let src = format!(
+                "strata [clients, data]\na [stratum: clients]\nb [stratum: clients]\nc [stratum: data]\na.S{a} -> b: local\na.S{b} -> c: remote"
+            );
+            let scene = crate::model::lower(&crate::syntax::parse(&src));
+            strata(&scene, &LayoutOptions::default(), 0.4)
+        };
+        let stack = layout("(order: 1)", "(order: 2)").unwrap();
+        let plane = &stack.planes[0].layout;
+        let first = plane.ports["a->b:source"].point;
+        let second = plane.ports["a->c:source"].point;
+        assert!(first.x - second.x >= LayoutOptions::default().port_spacing - 1e-6);
+        assert_eq!(first.y, second.y);
+        assert_eq!(plane.ports.len(), 3);
+        assert_eq!(plane.labels.len(), 1);
+        assert!(layout("(pos: 2)", "(pos: 2)").is_err());
+        assert!(layout("@0.5", "@0.5").is_err());
+
+        let two_remote = "strata [clients, data]\na [stratum: clients]\nb [stratum: data]\nc [stratum: data]\na.S(pos: 2) -> b\na.S(pos: 2) -> c";
+        let scene = crate::model::lower(&crate::syntax::parse(two_remote));
+        assert!(strata(&scene, &LayoutOptions::default(), 0.).is_err());
+    }
+
+    #[test]
+    fn fixed_side_fans_reserve_space_for_local_connections_and_order_peers() {
+        let opts = LayoutOptions::default();
+        for (face, side) in [
+            ("N", Side::N),
+            ("E", Side::E),
+            ("S", Side::S),
+            ("W", Side::W),
+        ] {
+            for count in [2, 6, 12] {
+                let mut text = format!(
+                    "strata [dispatch, workers]\nhub [stratum: dispatch]\nhub.{face}@0.5 -> log: record\n"
+                );
+                for i in 0..count {
+                    text.push_str(&format!("s{i} [stratum: workers]\n"));
+                    if i % 3 == 0 {
+                        text.push_str(&format!("s{i} -> hub.{face}: reply\n"));
+                    } else {
+                        text.push_str(&format!("hub.{face} -> s{i}: run\n"));
+                    }
+                }
+                let scene = crate::model::lower(&crate::syntax::parse(&text));
+                let stack = strata(&scene, &opts, 0.4).unwrap();
+                let plane = &stack.planes[0].layout;
+                let local = &plane.ports["hub->log:source"];
+                let along = |p: Point| {
+                    if matches!(side, Side::W | Side::E) {
+                        p.y
+                    } else {
+                        p.x
+                    }
+                };
+                assert!((along(local.point) - along(plane.nodes["hub"].center())).abs() < 1e-5);
+                let mut occupied = vec![along(local.point)];
+                for edge in scene.edges.iter().skip(1) {
+                    let p = &plane.ports[&port_key(edge, edge.source.node == "hub")];
+                    assert_eq!(p.side, side);
+                    let at = along(p.point);
+                    assert!(
+                        occupied
+                            .iter()
+                            .all(|x| (x - at).abs() >= opts.port_spacing - 1e-5)
+                    );
+                    occupied.push(at);
+                }
+                if side == Side::S {
+                    assert!(occupied[1..].windows(2).all(|w| w[0] < w[1]));
+                }
+                assert_eq!(stack.vias.len(), count);
+                #[cfg(feature = "wasm-runtime")]
+                presentation(&scene, stack).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn independent_regions_keep_their_children_and_local_attachments_together() {
+        let scene = crate::model::lower(&crate::syntax::parse(include_str!(
+            "../tests/fixtures/stack-regions.diagram"
+        )));
+        let opts = LayoutOptions::default();
+        let stack = strata(&scene, &opts, 0.4).unwrap();
+        let clients = &stack.planes[0].layout.nodes;
+        assert!(clients["app0"].x < clients["app2"].x && clients["app2"].x < clients["app1"].x);
+        let gateway = &stack.planes[1].layout;
+        let [west, east] = ["region0", "region1"].map(|id| gateway.nodes[id]);
+        assert!(west.right() < east.left());
+        for id in ["region0", "region1"] {
+            let nodes = &gateway.nodes;
+            for child in ["api", "auth", "journal"] {
+                assert!(nodes[id].encloses(nodes[&format!("{id}.{child}")]));
+            }
+        }
+        let jobs = &stack.planes[2].layout.nodes;
+        assert!(jobs.values().all(|r| (r.y - jobs["b0"].y).abs() < 1e-6));
+        for plane in &stack.planes {
+            let ids = plane.layout.nodes.keys().cloned().collect();
+            let graph = views::filter_exact(&scene, &ids);
+            validate(&graph, &plane.layout, &opts).unwrap();
+        }
+    }
+
+    #[test]
+    fn cross_plane_ports_contribute_to_intrinsic_size_before_layout() {
+        let draw = |pin: &str| {
+            let text = format!(
+                "strata [app, data]\na [stratum: app] {pin}\nb [stratum: data]\na.S(pos: 10) -> b.W(pos: 7): store"
+            );
+            let scene = crate::model::lower(&crate::syntax::parse(&text));
+            strata(&scene, &LayoutOptions::default(), 0.)
+        };
+        let stack = draw("").unwrap();
+        assert!(stack.planes[0].layout.nodes["a"].w >= 172.);
+        assert!(stack.planes[1].layout.nodes["b"].h >= 124.);
+        assert!(draw("@pin(lock: [w: 6g])").is_err());
+        assert!(draw("@pin(lock: [w: 12g])").is_ok());
+    }
+
+    #[test]
+    fn via_coupling_translates_pinned_and_free_rows_without_deforming_them() {
+        let scene = crate::model::lower(&crate::syntax::parse(
+            "strata [ui, services]\nform @pin(grid: 0, 0)\nsubmit @pin(grid: 24, 0)\napi [stratum: services]\nqueue [stratum: services]\nform -> submit: post\napi -> queue: accept\nsubmit -> queue: dispatch\n",
+        ));
+        let options = LayoutOptions::default();
+        let flat = strata(&scene, &options, 0.).unwrap();
+        let tilted = strata(&scene, &options, 0.4).unwrap();
+        assert_eq!(flat.planes[0].layout.nodes, tilted.planes[0].layout.nodes);
+        assert_eq!(flat.planes[0].layout.nodes["submit"].x, 24. * options.grid);
+        let a = &flat.planes[1].layout;
+        let b = &tilted.planes[1].layout;
+        assert!((a.nodes["queue"].x - 24. * options.grid).abs() < 1e-5);
+        let dx = b.nodes["api"].x - a.nodes["api"].x;
+        assert!(dx > 0.);
+        for id in ["api", "queue"] {
+            assert!((a.nodes[id].x + dx - b.nodes[id].x).abs() < 1e-5);
+            assert_eq!(a.nodes[id].y, b.nodes[id].y);
+        }
+        for (id, r) in &a.routes {
+            assert_eq!(r.points.len(), b.routes[id].points.len());
+            for (p, q) in r.points.iter().zip(&b.routes[id].points) {
+                assert!(p.offset(dx, 0.).distance(*q) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
     fn strata_stacks_by_actual_plane_heights_and_couples_via_x() {
         let source = "\
 strata [app, hardware]
@@ -1193,8 +1515,13 @@ bridge -> host [relation: runs_on]
         let diag = crate::compile(source).unwrap();
         let stack = strata(&diag.scene, &LayoutOptions::default(), 0.).unwrap();
         assert_eq!(stack.planes.len(), 2);
-        let (_, p0_max) = stratum_y_extent(&stack.planes[0].layout);
-        let (p1_min, _) = stratum_y_extent(&stack.planes[1].layout);
+        let p0_max = stack.planes[0]
+            .layout
+            .nodes
+            .values()
+            .map(|r| r.bottom())
+            .fold(f64::NEG_INFINITY, f64::max);
+        let p1_min = stack.planes[1].layout.nodes["host"].top();
         assert!(
             p1_min >= p0_max + 159.9,
             "tall plane 0 (bottom={p0_max}) must not overlap plane 1 (top={p1_min})"
@@ -1235,7 +1562,7 @@ mod presentation_tests {
     fn stack_presentation_preserves_directions_labels_and_plane_names() {
         let d=crate::compile("strata [app, hardware]\napi [stratum: app]\nworker [stratum: app]\nhost [stratum: hardware]\napi -> worker: RPC\napi -> host [relation: runs_on]\nworker -> host [relation: runs_on]\n").unwrap();
         let stack = super::strata(&d.scene, &Default::default(), 0.4).unwrap();
-        let result = super::presentation(&d.scene, &stack).unwrap();
+        let result = super::presentation(&d.scene, stack).unwrap();
         let svg = result["svg"].as_str().unwrap();
         assert_eq!(svg.matches("data-arrowhead=\"end\"").count(), 3);
         assert!(svg.contains("RPC") && svg.contains("runs on"));

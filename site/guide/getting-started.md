@@ -8,7 +8,7 @@ Open the [playground](/playground). Change the source, drag a node, then press *
 
 ## Install the CLI
 
-Use a current stable Rust toolchain. The recorded validation used Rust 1.99.1; the code uses edition 2024 and APIs such as `slice::as_chunks` available in Rust 1.88+.
+Use a current stable Rust toolchain. The recorded validation used Rust 1.101.0. The code uses edition 2024 and APIs such as `slice::as_chunks` available in Rust 1.88+.
 
 ```sh
 git clone https://github.com/robot-head/smarter-diagrams.git

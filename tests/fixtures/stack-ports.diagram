@@ -1,0 +1,21 @@
+strata [jobs, storage, hardware]
+m00: "Event queue" [stratum: jobs, shape: ellipse]
+m01: "Reports runner" [stratum: jobs, shape: rect]
+m02: "Scheduled jobs" [stratum: jobs, shape: rect]
+m10: "Invoice table" [stratum: storage, shape: diamond]
+m11: "Session store" [stratum: storage, shape: state]
+m20: "Host A" [stratum: hardware, shape: rect]
+m21: "Host B" [stratum: hardware, shape: rect]
+m22: "Fallback" [stratum: hardware, shape: state]
+m00.S -> m01: "restore"
+m01 -> m02: "ID"
+m00 -> m11: "restore"
+m11.W -> m01: "send result"
+m02.S -> m10: "read status"
+m10 -> m11: "publish event"
+m10 <-> m21: "sync"
+m22 -> m11.W: "restore"
+m11 <-> m22: "third attempt"
+m20 -> m21.S: "restore"
+m21 <-> m22.N: "publish event"
+m00 -> m22: "read-only access"

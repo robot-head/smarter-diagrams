@@ -1,4 +1,5 @@
 //! Scoped relational scenegraph. Cross-cutting operators never change node ownership.
+use crate::collections::CollectTree;
 use crate::syntax::{self, Kind, Parse, Span, SyntaxNode, Token};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,6 +145,11 @@ pub enum EdgeKind {
     Undirected,
     Bold,
 }
+impl EdgeKind {
+    pub(crate) fn reversible(self) -> bool {
+        matches!(self, Self::Bidirectional | Self::Undirected)
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Edge {
     pub id: EdgeId,
@@ -156,6 +162,17 @@ pub struct Edge {
     pub origin: SourceOrigin,
 }
 impl Edge {
+    /// Synthetic summaries keep a complete accessible label even when
+    /// the printed caption must fit a much smaller slot.
+    pub(crate) fn caption(&self) -> &str {
+        if self.attrs.contains_key("summary")
+            && let Some(short) = self.attrs.get("summary_caption")
+        {
+            return &short.text;
+        }
+        &self.label
+    }
+
     /// Return the validated hyperlink URL attached via `[link: "..."]` or `[href: "..."]`, if any.
     pub fn link(&self) -> Option<String> {
         extract_link(&self.attrs).ok().flatten()
@@ -297,17 +314,22 @@ impl SceneGraph {
             .iter()
             .enumerate()
             .map(|(i, n)| (n.id.clone(), i))
-            .collect();
+            .collect_tree();
     }
 }
 
 pub fn number(s: &str) -> Option<f64> {
-    s.trim()
-        .trim_end_matches('g')
+    let s = s.trim();
+    s.strip_suffix('g')
+        .unwrap_or(s)
         .trim()
         .parse::<f64>()
         .ok()
         .filter(|x| x.is_finite())
+}
+pub(crate) fn grid_pair(s: &str) -> Option<(f64, f64)> {
+    let (x, y) = s.split_once(',')?;
+    Some((number(x)?, number(y)?))
 }
 pub fn value(attrs: &Attributes, k: &str) -> Option<f64> {
     attrs.get(k).and_then(|v| number(&v.text))
@@ -341,7 +363,7 @@ pub(crate) fn unquote(s: &str) -> String {
     }
     serde_json::from_str::<String>(s).unwrap_or_else(|_| s.to_owned())
 }
-fn tokens(source: &str, span: Span) -> Vec<Token> {
+pub(crate) fn tokens(source: &str, span: Span) -> Vec<Token> {
     syntax::lex(span.text(source))
         .into_iter()
         .filter(|t| {
@@ -379,6 +401,9 @@ fn matching(ts: &[Token], at: usize) -> usize {
     ts.len().saturating_sub(1)
 }
 pub(crate) fn attributes(source: &str, ts: &[Token]) -> Attributes {
+    read_attributes(source, ts, |_, _| {})
+}
+fn read_attributes(source: &str, ts: &[Token], mut report: impl FnMut(Span, String)) -> Attributes {
     let mut out = Attributes::new();
     let mut i = 0;
     while i < ts.len() {
@@ -387,6 +412,9 @@ pub(crate) fn attributes(source: &str, ts: &[Token]) -> Attributes {
             continue;
         }
         let key = ts[i].text(source).to_string();
+        if out.contains_key(&key) {
+            report(ts[i].span, format!("duplicate attribute {key}"));
+        }
         let start = i;
         i += 1;
         if ts.get(i).is_none_or(|t| t.kind != Kind::Colon) {
@@ -427,25 +455,8 @@ pub(crate) fn attributes(source: &str, ts: &[Token]) -> Attributes {
                     span,
                 },
             );
-        }
-    }
-    out
-}
-pub(crate) fn annotations(source: &str, ts: &[Token]) -> Vec<Annotation> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + 2 < ts.len() {
-        if ts[i].kind == Kind::At && ts[i + 1].kind == Kind::Ident && ts[i + 2].kind == Kind::LParen
-        {
-            let end = matching(ts, i + 2);
-            out.push(Annotation {
-                name: ts[i + 1].text(source).into(),
-                attrs: attributes(source, &ts[i + 3..end]),
-                span: Span::new(ts[i].span.start, ts[end].span.end),
-            });
-            i = end + 1;
         } else {
-            i += 1;
+            report(ts[start].span, format!("missing value for {key}"));
         }
     }
     out
@@ -542,7 +553,6 @@ pub fn lower(parse: &Parse) -> SceneGraph {
         match stmt.kind() {
             Kind::ZoneDecl => l.zone(stmt, scope),
             Kind::AlignDecl | Kind::DistributeDecl => l.relation(stmt, scope),
-            Kind::FlowDecl => l.flow(stmt, scope),
             Kind::LayoutBlock => l.layout_block(stmt, scope),
             Kind::ViewDecl => l.view(stmt, scope),
             Kind::StrataDecl => l.strata(stmt),
@@ -625,6 +635,13 @@ pub fn lower(parse: &Parse) -> SceneGraph {
             }
         }
     }
+    // Resolve flow selectors against the final port definitions, including
+    // virtual ports declared on later connections.
+    for (stmt, scope) in &pending {
+        if stmt.kind() == Kind::FlowDecl {
+            l.flow(stmt, scope);
+        }
+    }
     let specs: Vec<_> = l
         .scene
         .edges
@@ -668,7 +685,7 @@ pub(crate) fn lower_incremental(
     scene: &SceneGraph,
     range: Span,
     inserted: &str,
-) -> SceneGraph {
+) -> (SceneGraph, Option<usize>) {
     fn isolated(parse: &Parse) -> Option<Node> {
         let graph = lower(parse);
         if !graph.diagnostics.is_empty()
@@ -692,7 +709,7 @@ pub(crate) fn lower_incremental(
             && node.annotations.is_empty())
         .then_some(node)
     }
-    let reuse = || -> Option<SceneGraph> {
+    let reuse = || -> Option<(SceneGraph, usize)> {
         // Limit reuse to plain label characters. Quotes, comment delimiters,
         // statement separators and line breaks can change adjacent syntax.
         let plain = |text: &str| {
@@ -740,9 +757,15 @@ pub(crate) fn lower_incremental(
         let mut next = scene.clone();
         next.nodes[index].label = new.label;
         shift_origins(&mut next, range, inserted.len());
-        Some(next)
+        // Half-open ranges normally exclude an insertion exactly at the end.
+        // At EOF that text extends this declaration's final token.
+        next.nodes[index].origin.primary_decl.end = span.start + new.origin.primary_decl.end;
+        Some((next, index))
     };
-    reuse().unwrap_or_else(|| lower(parse))
+    match reuse() {
+        Some((scene, index)) => (scene, Some(index)),
+        None => (lower(parse), None),
+    }
 }
 
 fn shift_origins(scene: &mut SceneGraph, range: Span, inserted: usize) {
@@ -818,6 +841,58 @@ fn shift_origins(scene: &mut SceneGraph, range: Span, inserted: usize) {
 }
 
 impl Lower<'_> {
+    fn attrs(&mut self, ts: &[Token]) -> Attributes {
+        read_attributes(self.source, ts, |span, message| self.error(span, message))
+    }
+
+    // Attributes and annotations are independent modifiers. Consume whole
+    // groups so a bracketed size lock cannot be read as node attributes.
+    fn modifiers(&mut self, ts: &[Token]) -> (Attributes, Vec<Annotation>) {
+        let mut attrs = Attributes::new();
+        let mut anns: Vec<Annotation> = Vec::new();
+        let mut i = 0;
+        while i < ts.len() {
+            if ts[i].kind == Kind::LBracket {
+                let end = matching(ts, i);
+                if end == i {
+                    break;
+                }
+                for (key, value) in self.attrs(&ts[i + 1..end]) {
+                    if attrs.contains_key(&key) {
+                        self.error(value.span, format!("duplicate attribute {key}"));
+                    }
+                    attrs.insert(key, value);
+                }
+                i = end + 1;
+            } else if ts[i].kind == Kind::At
+                && ts.get(i + 1).is_some_and(|t| t.kind == Kind::Ident)
+                && ts.get(i + 2).is_some_and(|t| t.kind == Kind::LParen)
+            {
+                let end = matching(ts, i + 2);
+                if end < i + 3 {
+                    break;
+                }
+                let name = ts[i + 1].text(self.source);
+                let span = Span::new(ts[i].span.start, ts[end].span.end);
+                if matches!(name, "pin" | "label" | "route" | "sim")
+                    && anns.iter().any(|a| a.name == name)
+                {
+                    self.error(span, format!("duplicate @{name} annotation"));
+                }
+                anns.push(Annotation {
+                    name: name.into(),
+                    attrs: self.attrs(&ts[i + 3..end]),
+                    span,
+                });
+                i = end + 1;
+            } else {
+                self.error(ts[i].span, "expected attributes or an annotation".into());
+                break;
+            }
+        }
+        (attrs, anns)
+    }
+
     fn error(&mut self, span: Span, message: String) {
         self.scene.diagnostics.push(Diagnostic {
             severity: Severity::Error,
@@ -933,7 +1008,8 @@ impl Lower<'_> {
             format!("{scope}.{raw}")
         };
         let mut label = id.rsplit('.').next().unwrap().to_string();
-        if ts.get(i).is_some_and(|t| t.kind == Kind::Colon) {
+        let inline_label = ts.get(i).is_some_and(|t| t.kind == Kind::Colon);
+        if inline_label {
             i += 1;
             let begin = i;
             while i < ts.len() && !matches!(ts[i].kind, Kind::LBracket | Kind::At) {
@@ -947,15 +1023,13 @@ impl Lower<'_> {
                 );
             }
         }
-        let mut attrs = Attributes::new();
-        if ts.get(i).is_some_and(|t| t.kind == Kind::LBracket) {
-            let end = matching(&ts, i);
-            attrs = attributes(self.source, &ts[i + 1..end]);
+        let (attrs, anns) = self.modifiers(&ts[i..]);
+        if !inline_label && let Some(value) = attrs.get("label") {
+            label = unquote(&value.text);
         }
         if let Err(diag) = extract_link(&attrs) {
             self.scene.diagnostics.push(diag);
         }
-        let anns = annotations(self.source, &ts);
         let span = Span::from(stmt.text_range());
         let has_owned = stmt
             .children()
@@ -1000,18 +1074,25 @@ impl Lower<'_> {
         }
         self.walk(stmt, &id);
     }
-    fn validate_port_attrs(&mut self, attrs: &Attributes) {
+    fn validate_port_attrs(&mut self, attrs: &Attributes, side: Option<Side>) {
         if let Some(v) = attrs.get("side")
             && Side::parse(&v.text).is_none()
         {
             self.error(v.span, "port side must be N, E, S, or W".into());
         }
+        let mut constrained = false;
         for key in ["order", "ratio", "pos"] {
-            if let Some(v) = attrs.get(key)
-                && let Err(diag) = parse_port_value(key, v)
-            {
+            let Some(v) = attrs.get(key) else { continue };
+            if let Err(diag) = parse_port_value(key, v) {
                 self.scene.diagnostics.push(diag);
             }
+            if side.is_none() && !attrs.contains_key("side") {
+                self.error(v.span, format!("port {key} requires a side"));
+            }
+            if constrained {
+                self.error(v.span, "choose only one of order, ratio, or pos".into());
+            }
+            constrained = true;
         }
     }
     fn port_decl(&mut self, stmt: &SyntaxNode, scope: &str) {
@@ -1027,9 +1108,9 @@ impl Lower<'_> {
         let mut attrs = Attributes::new();
         if let Some(i) = ts.iter().position(|t| t.kind == Kind::LBracket) {
             let end = matching(&ts, i);
-            attrs = attributes(self.source, &ts[i + 1..end]);
+            attrs = self.attrs(&ts[i + 1..end]);
         }
-        self.validate_port_attrs(&attrs);
+        self.validate_port_attrs(&attrs, None);
         let label = if ts.get(2).is_some_and(|t| t.kind == Kind::Colon) {
             let end = ts[3..]
                 .iter()
@@ -1067,7 +1148,7 @@ impl Lower<'_> {
             );
         }
     }
-    fn endpoint(&mut self, ts: &[Token], scope: &str) -> Option<Endpoint> {
+    fn endpoint(&mut self, ts: &[Token], scope: &str, declare: bool) -> Option<Endpoint> {
         if ts.is_empty() {
             return None;
         }
@@ -1089,7 +1170,11 @@ impl Lower<'_> {
         };
         let raw = parts.join(".");
         let span = Span::new(ts[0].span.start, ts.last().unwrap().span.end);
-        let node = self.ensure(&raw, scope, span);
+        let node = if declare {
+            self.ensure(&raw, scope, span)
+        } else {
+            self.resolve(&raw, scope)
+        };
         let mut spec = side
             .map(|side| PortConstraint::FixedSide { side })
             .unwrap_or_default();
@@ -1123,8 +1208,8 @@ impl Lower<'_> {
         }
         if ts.get(i).is_some_and(|t| t.kind == Kind::LParen) {
             let end = matching(ts, i);
-            let attrs = attributes(self.source, &ts[i + 1..end]);
-            self.validate_port_attrs(&attrs);
+            let attrs = self.attrs(&ts[i + 1..end]);
+            self.validate_port_attrs(&attrs, side);
             spec = port_spec(&attrs, side);
             i = end + 1;
         }
@@ -1146,38 +1231,16 @@ impl Lower<'_> {
     }
     fn edge_stmt(&mut self, stmt: &SyntaxNode, scope: &str) {
         let ts = self.header(stmt);
-        let mut depth = 0;
-        let mut ops = Vec::new();
-        let mut suffix = ts.len();
-        for (i, t) in ts.iter().enumerate() {
-            match t.kind {
-                Kind::LParen => depth += 1,
-                Kind::RParen => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                if syntax::is_edge(t.kind) {
-                    ops.push(i);
-                }
-                if matches!(t.kind, Kind::Colon | Kind::LBracket)
-                    || (t.kind == Kind::At
-                        && ts.get(i + 1).is_some_and(|t| t.kind == Kind::Ident)
-                        && ts.get(i + 2).is_some_and(|t| t.kind == Kind::LParen))
-                {
-                    suffix = i;
-                    break;
-                }
-            }
-        }
+        let (ops, suffix) = edge_operators(&ts);
         let mut endpoints = Vec::new();
         let mut begin = 0;
         for &op in &ops {
-            if let Some(ep) = self.endpoint(&ts[begin..op], scope) {
+            if let Some(ep) = self.endpoint(&ts[begin..op], scope, true) {
                 endpoints.push(ep);
             }
             begin = op + 1;
         }
-        if let Some(ep) = self.endpoint(&ts[begin..suffix], scope) {
+        if let Some(ep) = self.endpoint(&ts[begin..suffix], scope, true) {
             endpoints.push(ep);
         }
         if endpoints.len() != ops.len() + 1 || ops.is_empty() {
@@ -1188,9 +1251,9 @@ impl Lower<'_> {
             return;
         }
         let mut label = String::new();
-        let mut attrs = Attributes::new();
         let mut i = suffix;
-        if ts.get(i).is_some_and(|t| t.kind == Kind::Colon) {
+        let inline_label = ts.get(i).is_some_and(|t| t.kind == Kind::Colon);
+        if inline_label {
             i += 1;
             let start = i;
             while i < ts.len() && !matches!(ts[i].kind, Kind::LBracket | Kind::At) {
@@ -1201,14 +1264,13 @@ impl Lower<'_> {
                     unquote(Span::new(ts[start].span.start, ts[i - 1].span.end).text(self.source));
             }
         }
-        if ts.get(i).is_some_and(|t| t.kind == Kind::LBracket) {
-            let end = matching(&ts, i);
-            attrs = attributes(self.source, &ts[i + 1..end]);
+        let (attrs, anns) = self.modifiers(&ts[i..]);
+        if !inline_label && let Some(value) = attrs.get("label") {
+            label = unquote(&value.text);
         }
         if let Err(diag) = extract_link(&attrs) {
             self.scene.diagnostics.push(diag);
         }
-        let anns = annotations(self.source, &ts);
         for (j, &op) in ops.iter().enumerate() {
             let from = &endpoints[j];
             let to = &endpoints[j + 1];
@@ -1271,21 +1333,42 @@ impl Lower<'_> {
     fn relation(&mut self, stmt: &SyntaxNode, scope: &str) {
         let ts = self.header(stmt);
         let (members, list_span) = self.refs(&ts, scope);
-        let axis = if ts.get(1).is_some_and(|t| t.text(self.source) == "col") {
-            Axis::Col
-        } else {
-            Axis::Row
+        let axis = match ts.get(1).map(|t| t.text(self.source)) {
+            Some("row") => Axis::Row,
+            Some("col") => Axis::Col,
+            _ => {
+                self.error(
+                    Span::from(stmt.text_range()),
+                    "expected relation axis row or col".into(),
+                );
+                return;
+            }
         };
         let mut attrs = Attributes::new();
         if let Some(i) = ts
             .iter()
-            .position(|t| t.span.start > list_span.end && t.kind == Kind::LBracket)
+            .position(|t| t.span.start >= list_span.end && t.kind == Kind::LBracket)
         {
             let end = matching(&ts, i);
-            attrs = attributes(self.source, &ts[i + 1..end]);
+            attrs = self.attrs(&ts[i + 1..end]);
         }
-        if members.len() < 2 {
-            self.error(list_span, "relation requires at least two members".into());
+        if members.len() < 2
+            || members
+                .iter()
+                .map(String::as_str)
+                .collect_tree::<BTreeSet<_>>()
+                .len()
+                != members.len()
+        {
+            self.error(
+                list_span,
+                "relation requires at least two distinct members and no duplicates".into(),
+            );
+        }
+        if let Some(gap) = attrs.get("gap")
+            && !number(&gap.text).is_some_and(|g| g >= 0.)
+        {
+            self.error(gap.span, "gap must be a nonnegative grid distance".into());
         }
         self.scene.relations.push(Relation {
             axis,
@@ -1303,6 +1386,9 @@ impl Lower<'_> {
         }
         let (members, refspan) = self.refs(&ts, scope);
         let id = ts[1].text(self.source).into();
+        if self.scene.zones.iter().any(|z| z.id == id) {
+            self.error(ts[1].span, format!("duplicate zone {id}"));
+        }
         let label = ts
             .get(2)
             .filter(|t| t.kind == Kind::String)
@@ -1311,10 +1397,10 @@ impl Lower<'_> {
         let mut attrs = Attributes::new();
         if let Some(i) = ts
             .iter()
-            .position(|t| t.kind == Kind::LBracket && t.span.start > refspan.end)
+            .position(|t| t.kind == Kind::LBracket && t.span.start >= refspan.end)
         {
             let end = matching(&ts, i);
-            attrs = attributes(self.source, &ts[i + 1..end]);
+            attrs = self.attrs(&ts[i + 1..end]);
         }
         for child in stmt.children() {
             let t = self.header(&child);
@@ -1323,8 +1409,12 @@ impl Lower<'_> {
                 && matches!(t[0].text(self.source), "invariant" | "state")
             {
                 let span = Span::new(t[3].span.start, t.last().unwrap().span.end);
+                let name = format!("{}:{}", t[0].text(self.source), t[1].text(self.source));
+                if attrs.contains_key(&name) {
+                    self.error(t[1].span, format!("duplicate zone declaration {name}"));
+                }
                 attrs.insert(
-                    format!("{}:{}", t[0].text(self.source), t[1].text(self.source)),
+                    name,
                     Value {
                         text: span.text(self.source).into(),
                         span,
@@ -1363,19 +1453,38 @@ impl Lower<'_> {
             let mut eps = Vec::new();
             for i in 0..=ts.len() {
                 if i == ts.len() || syntax::is_edge(ts[i].kind) {
-                    if let Some(ep) = self.endpoint(&ts[begin..i], scope) {
+                    if let Some(ep) = self.endpoint(&ts[begin..i], scope, false) {
                         eps.push(ep);
                     }
                     begin = i + 1;
                 }
             }
             for pair in eps.windows(2) {
-                if let Some(e) = self
+                let matches = |selector: &Endpoint, actual: &Endpoint| {
+                    selector.node == actual.node
+                        && (selector.port.is_none() || selector.port == actual.port)
+                        && match selector.constraint {
+                            PortConstraint::Free => true,
+                            PortConstraint::FixedSide { side } => {
+                                actual.constraint.side() == Some(side)
+                            }
+                            _ => selector.constraint == actual.constraint,
+                        }
+                };
+                // Preserve the authored choice for a bare node pair. A
+                // reversible edge is also usable in the other direction.
+                let direct = self
                     .scene
                     .edges
                     .iter()
-                    .find(|e| e.source.node == pair[0].node && e.target.node == pair[1].node)
-                {
+                    .find(|e| matches(&pair[0], &e.source) && matches(&pair[1], &e.target));
+                if let Some(e) = direct.or_else(|| {
+                    self.scene.edges.iter().find(|e| {
+                        e.kind.reversible()
+                            && matches(&pair[0], &e.target)
+                            && matches(&pair[1], &e.source)
+                    })
+                }) {
                     edges.push(e.id.clone());
                 } else {
                     self.error(
@@ -1384,13 +1493,17 @@ impl Lower<'_> {
                     );
                 }
             }
-            for ep in eps {
-                if steps.last() != Some(&ep.node) {
+            for (i, ep) in eps.into_iter().enumerate() {
+                if i != 0 || steps.last() != Some(&ep.node) {
                     steps.push(ep.node);
                 }
             }
         }
         let id = ts[1].text(self.source).into();
+        if self.scene.flows.iter().any(|f| f.id == id) {
+            self.error(ts[1].span, format!("duplicate flow {id}"));
+            return;
+        }
         let label = ts
             .get(2)
             .filter(|t| t.kind == Kind::String)
@@ -1415,6 +1528,10 @@ impl Lower<'_> {
             _ => ViewKind::View,
         };
         let id = unquote(ts[1].text(self.source));
+        if self.scene.views.iter().any(|v| v.id == id) {
+            self.error(ts[1].span, format!("duplicate view {id}"));
+            return;
+        }
         let mut label = None;
         let mut i = 2;
         if ts.get(i).is_some_and(|t| t.kind == Kind::Colon) {
@@ -1433,7 +1550,7 @@ impl Lower<'_> {
         }
         if ts.get(i).is_some_and(|t| t.kind == Kind::LBracket) {
             let end = matching(&ts, i);
-            let attrs = attributes(self.source, &ts[i + 1..end]);
+            let attrs = self.attrs(&ts[i + 1..end]);
             if let Some(v) = attrs.get("label") {
                 label = Some(unquote(&v.text));
             }
@@ -1464,13 +1581,31 @@ impl Lower<'_> {
         });
     }
     fn strata(&mut self, stmt: &SyntaxNode) {
-        let ts = self.header(stmt);
-        self.scene.strata = ts
-            .iter()
-            .skip(1)
-            .filter(|t| t.kind == Kind::Ident)
-            .map(|t| t.text(self.source).to_string())
-            .collect();
+        let span = Span::from(stmt.text_range());
+        let ts = tokens(self.source, span);
+        if !self.scene.strata.is_empty() {
+            self.error(span, "duplicate strata declaration".into());
+            return;
+        }
+        if ts.len() < 4
+            || ts[1].kind != Kind::LBracket
+            || ts[ts.len() - 1].kind != Kind::RBracket
+            || ts[2..ts.len() - 1]
+                .iter()
+                .enumerate()
+                .any(|(i, t)| t.kind != if i % 2 == 0 { Kind::Ident } else { Kind::Comma })
+        {
+            self.error(span, "expected strata [name, ...]".into());
+            return;
+        }
+        for token in ts[2..ts.len() - 1].iter().step_by(2) {
+            let name = token.text(self.source);
+            if self.scene.strata.iter().any(|layer| layer == name) {
+                self.error(token.span, format!("duplicate stratum {name}"));
+                return;
+            }
+            self.scene.strata.push(name.to_string());
+        }
     }
     fn theme_decl(&mut self, stmt: &SyntaxNode) {
         let ts = self.header(stmt);
@@ -1543,14 +1678,25 @@ impl Lower<'_> {
             let raw = Span::new(ts[0].span.start, ts[end - 1].span.end)
                 .text(self.source)
                 .trim();
-            let target = if raw.starts_with('(') {
-                let inner = &ts[1..end - 1];
+            let target = if raw.starts_with('(') && end >= 2 && ts[end - 1].kind == Kind::RParen {
+                // Editors address repeated edges by their stable suffix,
+                // e.g. (client -> server~1). Keep it out of endpoint parsing.
+                let mut inner = &ts[1..end - 1];
+                let suffix = if let [prefix @ .., tilde, index] = inner
+                    && tilde.text(self.source) == "~"
+                    && index.kind == Kind::Number
+                {
+                    inner = prefix;
+                    format!("~{}", index.text(self.source))
+                } else {
+                    String::new()
+                };
                 if let Some(op) = inner.iter().position(|t| syntax::is_edge(t.kind)) {
                     if let (Some(a), Some(b)) = (
-                        self.endpoint(&inner[..op], scope),
-                        self.endpoint(&inner[op + 1..], scope),
+                        self.endpoint(&inner[..op], scope, false),
+                        self.endpoint(&inner[op + 1..], scope, false),
                     ) {
-                        format!("{}->{}", endpoint_key(&a), endpoint_key(&b))
+                        format!("{}->{}{suffix}", endpoint_key(&a), endpoint_key(&b))
                     } else {
                         raw.to_string()
                     }
@@ -1560,14 +1706,14 @@ impl Lower<'_> {
             } else {
                 self.resolve(raw, scope)
             };
-            let anns = annotations(self.source, &ts);
+            let (_, anns) = self.modifiers(&ts[end..]);
             let span = Span::from(child.text_range());
-            if variant.is_none() {
-                if let Some(i) = self.scene.index(&target) {
+            if let Some(i) = self.scene.index(&target) {
+                if variant.is_none() {
                     self.scene.nodes[i].origin.layout_rule = Some(span);
-                } else if self.scene.edge(&target).is_none() {
-                    self.error(span, format!("unknown layout target {target}"));
                 }
+            } else if self.scene.edge(&target).is_none() {
+                self.error(span, format!("unknown layout target {target}"));
             }
             self.scene.layout_rules.push(LayoutRule {
                 target,
@@ -1578,7 +1724,55 @@ impl Lower<'_> {
         }
     }
 }
-fn qualified(source: &str, ts: &[Token], start: usize) -> (String, usize) {
+/// Identify operators before the first caption, attribute or annotation.
+/// An @ followed by a number is part of a port anchor.
+pub(crate) fn edge_operators(ts: &[Token]) -> (Vec<usize>, usize) {
+    let mut depth = 0;
+    let mut ops = Vec::new();
+    let mut suffix = ts.len();
+    for (i, t) in ts.iter().enumerate() {
+        match t.kind {
+            Kind::LParen => depth += 1,
+            Kind::RParen => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            if syntax::is_edge(t.kind) {
+                ops.push(i);
+            }
+            if matches!(t.kind, Kind::Colon | Kind::LBracket)
+                || (t.kind == Kind::At
+                    && ts.get(i + 1).is_some_and(|t| t.kind == Kind::Ident)
+                    && ts.get(i + 2).is_some_and(|t| t.kind == Kind::LParen))
+            {
+                suffix = i;
+                break;
+            }
+        }
+    }
+    (ops, suffix)
+}
+
+/// Node part of a relative pin, excluding its axis or wall and offset.
+pub(crate) fn pin_anchor_raw(expr: &str) -> Option<String> {
+    let e: String = expr.split_whitespace().collect();
+    if number(&e).is_some() {
+        return None;
+    }
+    let split = e
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| *c == '+' || *c == '-')
+        .map(|(i, _)| i);
+    let base = split.map_or(e.as_str(), |i| &e[..i]);
+    let raw = base
+        .rsplit_once('.')
+        .filter(|(_, a)| matches!(*a, "N" | "E" | "S" | "W" | "x" | "y"))
+        .map_or(base, |(id, _)| id);
+    (!raw.is_empty()).then(|| raw.to_string())
+}
+
+pub(crate) fn qualified(source: &str, ts: &[Token], start: usize) -> (String, usize) {
     let mut i = start;
     let mut out = String::new();
     if ts.get(i).is_none_or(|t| t.kind != Kind::Ident) {
@@ -1594,7 +1788,12 @@ fn qualified(source: &str, ts: &[Token], start: usize) -> (String, usize) {
     (out, i)
 }
 fn infer_shape(id: &str) -> String {
-    let id = id.to_lowercase();
+    // Only the local identifier names this node. A parent called
+    // "database" must not turn all of its explicitly declared children
+    // into cylinders. The English hints need only ASCII case folding,
+    // plus the Kelvin sign (canonically equivalent to K).
+    let local = id.rsplit('.').next().unwrap_or(id);
+    let id = local.to_ascii_lowercase().replace('K', "k");
     if id.contains("postgres") || id.ends_with("db") || id.contains("database") {
         "database"
     } else if id.contains("queue") || id == "dlq" || id.contains("broker") || id.contains("kafka") {
@@ -1616,14 +1815,26 @@ pub fn endpoint_key(ep: &Endpoint) -> String {
         None => ep.node.clone(),
     }
 }
+/// Borrow the owner chain from nearest to farthest. Bound the walk
+/// even for a hand-built graph that hasn't passed cycle validation.
+pub(crate) fn parent_ids<'a>(
+    scene: &'a SceneGraph,
+    id: &str,
+) -> impl Iterator<Item = &'a str> + use<'a> {
+    let parent = |id: &str| scene.node(id).and_then(|n| n.parent.as_deref());
+    std::iter::successors(parent(id), move |id| parent(id)).take(scene.nodes.len())
+}
+
+pub(crate) fn has_ancestor(scene: &SceneGraph, id: &str, owner: &str) -> bool {
+    parent_ids(scene, id).any(|p| p == owner)
+}
+
 pub fn ancestors(scene: &SceneGraph, id: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let mut at = scene.node(id).and_then(|n| n.parent.as_deref());
-    while let Some(p) = at {
+    for p in parent_ids(scene, id) {
         if !out.insert(p.to_owned()) {
             break;
         }
-        at = scene.node(p).and_then(|n| n.parent.as_deref());
     }
     out
 }

@@ -1,1784 +1,1784 @@
 {
   "status": "complete",
   "reviewer": "Codex visual inspection",
-  "reviewedAt": "2026-11-13",
-  "engineFingerprint": "67d129be4eb893c8e90aa43b447cdf31265c07cb08d85568a6637a8259094df9",
-  "method": "Inspect every distinct SVG on Chromium contact sheets; reopen dense or ambiguous examples at native size. Reuse a review only when SVG SHA-256 bytes match. Scores are subjective visual judgments, separate from semantic and geometry assertions. After discovery, every one of the 220 distinct sources was recompiled in each of five complete confirmation passes; every SVG byte hash matched its inspected image.",
+  "reviewedAt": "2027-01-01",
+  "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+  "method": "I inspected Chromium renderings of each distinct diagram, including new renders after layout changes. I reopened dense or ambiguous cases at a larger scale. To match the review images to the CLI output I ignored outer whitespace in the SVG files. The hashes below and the five confirmation passes cover exact CLI output bytes.",
   "rubric": {
-    "beauty": "5: no observed material spacing, alignment, shape, clipping or connector defect at readable/native zoom; 4 or below: a concrete visual improvement remains.",
-    "clarity": "5: the stated concept, directions, ownership, captions and attachments are unambiguous at readable/native zoom; 4 or below: a concrete communication problem remains."
+    "beauty": "A score of 5 means I saw no material issue with whitespace, alignment, shapes, clipping or connector routing at readable zoom.",
+    "clarity": "A score of 5 means I could follow the concept, ownership, arrow directions and captions at readable zoom."
   },
   "limitations": [
-    "Bounded authored concepts and seeded grammars, not all possible input graphs.",
-    "Dense graphs can require panning; a full-fit thumbnail is not the legibility standard for a large diagram.",
-    "Crossing minima are asserted for named graph families only; arbitrary graphs have no global optimality proof.",
-    "One Chromium/Linux font environment; authored hard constraints and diagnostic controls are evaluated separately."
+    "These are subjective judgments for the reviewed diagrams. Repeated rounds check reproducibility and reuse the assessment for byte-identical drawings.",
+    "The set covers authored concepts and seeded grammars. Pinned diagnostic controls are evaluated separately.",
+    "Dense graphs can require zooming. Some diagrams retain crossings. The engine does not guarantee a minimum number of crossings on arbitrary graphs.",
+    "I used Chromium on Linux with the installed fonts. Other renderers and fonts can differ."
   ],
   "reproduce": [
-    "cargo build --locked --all-features",
+    "cargo build --locked --all-features --bin smarter-diagrams --example layout-audit",
     "npm run test:layout-quality",
     "npm run test:layout-review"
   ],
   "images": [
     {
       "id": "01-pipeline",
-      "svgSha256": "ab5db83418bd7634d2d5cb2fb073e8ba513876964b3678f15af0b55c897fdbc3",
+      "svgSha256": "8a47e35c243c5c815e0abb35dc2e187a472823becb49e07d58beecc91fd8416e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-01.png",
-      "notes": "Four aligned stages, short facing connectors and local captions preserve the request progression."
+      "notes": "Browser and Ledger frame one straight row. Each of the three short operations sits directly above its own arrow."
     },
     {
       "id": "02-long-pipeline",
-      "svgSha256": "c50111567de6d73681c031a6ff71914de4d3256d366e09126274b5bdbc3c4ef1",
+      "svgSha256": "ef0c76b3f3c82fd34365f19f3b6beb0c5558d41f96c2a8a9ded34669cc254928",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-01.png",
-      "notes": "The eight stages fold in an obvious snake with labeled turns and readable boxes."
+      "notes": "Turning down at Normalize and Aggregate keeps the path continuous. The dots tie the repeated data labels to the two vertical runs."
     },
     {
       "id": "03-fan-out",
-      "svgSha256": "8471f163c539b581abafc4e74c7b7d2f9783da40d6746ef6897138c40f9dce59",
+      "svgSha256": "a053ce654f3ec0ca8256b6a16224d109afd9ca2d427c647f3835c67706464c07",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-01.png",
-      "notes": "Five ordered consumer branches have separate shafts and the same caption position near each leaf."
+      "notes": "Consumer 3 lines up with Event log. The event marks form one column, making the outer branches easy to compare."
     },
     {
       "id": "04-fan-in",
-      "svgSha256": "0a2c538866a7be33b3904d7242860186207af8fa8dfafd0f491edad4bdb4c345",
+      "svgSha256": "b82fb9af2e31f9edaab3286f082e9774f16dc810eb3f58273496537b3f902c60",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-01.png",
-      "notes": "Aligned producers feed ordered ports; upload captions stay beside their individual source branches."
+      "notes": "The five uploads converge in producer order and the arrowheads land at five distinct heights on Warehouse."
     },
     {
       "id": "05-decision",
-      "svgSha256": "f9923f77600b7cf270a9c016d3e4251488e3f9822e0b0a2c089bf40c0ad8badf",
+      "svgSha256": "0445fb283f2b785f271f2ad72c49c4fc6ae0e13b5c79cedbd4cbe1fd3be5125f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-01.png",
-      "notes": "The diamond branches into distinct yes/no rows and rejoins at Response without a crossing."
+      "notes": "The yes and no labels sit on the last runs into Execute and Reject. The matching elbows into Response make the join clear."
     },
     {
       "id": "06-feedback",
-      "svgSha256": "99fb862ea53f4c56304276096bb7352b2788ec20cabbfcb4bee6b3d00741899a",
+      "svgSha256": "b27f2b0546deb16245d074b2f856e90c9587b596ee2e4f6938e1d49009c0d881",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-01.png",
-      "notes": "The retry connector visibly returns above Jobs and Worker; persistence leaves below the main progression."
+      "notes": "The main queue path reads across one row. Retry uses a separate track above consume and turns down into Jobs."
     },
     {
       "id": "07-ring",
-      "svgSha256": "8ecdc2f1c0c3d887ba3629674dbe15956a81d6236bb0aa08c9d501de815aff68",
+      "svgSha256": "b7ff2c5145fcd1d0c2bad57f6079335adffc8d441bbebc4534a2ecab2a91ef54",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-02.png",
-      "notes": "Four peers form an unmistakable directed loop, with captions or short leaders identifying each side."
+      "notes": "The rectangular ring reads clockwise. Both vertical token labels face inward with their stems pointing to opposite sides."
     },
     {
       "id": "08-self-loop",
-      "svgSha256": "64a16c1a9b5f7990b6f565e2a08825333a1e81180d5ef3bc2d2e6b5430fc952c",
+      "svgSha256": "bd5f534bd5abd74764b0795319adbc179b113b81ff777e74c97bbcad87fcff75",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-02.png",
-      "notes": "The service has a real outside return loop with a clean incoming arrow and readable retry caption."
+      "notes": "The retry line leaves the right edge, rounds the upper corner and returns to Worker on top. Its caption clears the return arrowhead."
     },
     {
       "id": "09-parallel",
-      "svgSha256": "81541040921c122653f464ca493e2bf616683f77de48cc67a3bfade8c390cec4",
+      "svgSha256": "41d3e70fd5ae1356f65c0550ecfee616e5952a06e68a5f79f32420d5637bc339",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-02.png",
-      "notes": "Three protocol tracks face across the gap; their captions sit separately above their shafts."
+      "notes": "Three centered gaps separate HTTPS, WebSocket and telemetry. The longer WebSocket label still leaves visible line at both ends."
     },
     {
       "id": "10-bidirectional",
-      "svgSha256": "08aa478d2b606db51902a19a4fdaff6635479e18d84ebd837fb405144faa063a",
+      "svgSha256": "0f4a893a9e1411d47e10b3f29f08f0b8dbdbd332e690c4601c9988eb9ecc5a84",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-02.png",
-      "notes": "Both arrowheads are visible and the request/reply and publish/ack descriptions belong to their own links."
+      "notes": "Client, API and Queue share an axis. The two inline captions leave visible shafts and arrows at both ends."
     },
     {
       "id": "11-disconnected",
-      "svgSha256": "91643efd1c4732e04a32d2bf3efa2732897180f96220e82c2f82991332127058",
+      "svgSha256": "e997849b3fcef43457e5f3adba6e639e419d299c4445d6c2a0082b2781f09583",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-02.png",
-      "notes": "Checkout and Search occupy separate coherent rows and the standalone Observer is kept apart."
+      "notes": "Write and query form two separate rows. Centering Observer below them leaves a clear band of space above the isolated node."
     },
     {
       "id": "12-butterfly",
-      "svgSha256": "91287a1af5ea2dfcdecaabda6dae46bcbb1afba40948003bd77e124c3b2f7abd",
+      "svgSha256": "caff964aba63364b1e7fb12e4e9484d7872267e3312d49a1a846ad492104458c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-02.png",
-      "notes": "The two primary paths remain horizontal and the fallback links use distinct inside/outside channels."
+      "notes": "Primary traffic runs along the top and bottom edges. The opposite directions of the two vertical fallback paths are easy to see."
     },
     {
       "id": "13-mesh",
-      "svgSha256": "ab16fb39ca674096a5a38c2e4c096141b7f01ef49bbf5ecd6ef08b7f1896afb2",
+      "svgSha256": "6ce37ce4c71fa7edfbccf0469591da5d58f7b3a0ceb703e3ee6cb28ac482183a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-03.png",
-      "notes": "The K3,3 presentation keeps all nine dependencies traceable, with a visible bridge at its unavoidable crossing."
+      "notes": "The single crossing breaks the vertical line from Service A to Store Y. Each access label points to just one run, including the two long outside returns."
     },
     {
       "id": "14-long-labels",
-      "svgSha256": "426b4640434a72d5ccaee6ba76a6aef5cae5b95e323953133918b401641873a1",
+      "svgSha256": "4704cf303d97aa5074b6379dee23fe37d94a57171fac71f8664a511a23815b05",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-03.png",
-      "notes": "Wrapped node titles and captions form a compact vertical progression with straight facing attachments."
+      "notes": "The narrow column trades height for legible wraps. The authentication and membership captions both sit left of the vertical path, clear of the boxes."
     },
     {
       "id": "15-unicode",
-      "svgSha256": "0a4b70bb1771af96b5d6cdc5c7e804d16fade7d2dc2299d9388363289a9ed34d",
+      "svgSha256": "74c99f262a0575532a9ed62dc7fd5e50ef875829e92521b17cc705634efb71e8",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-03.png",
-      "notes": "Japanese, accented Latin and Greek glyphs retain their hierarchy and fit inside their shapes."
+      "notes": "認証 fits its short run out of 東京 API. The longer übertragen has a wider interval before the Greek database label."
     },
     {
       "id": "16-container",
-      "svgSha256": "ee70b2574c8beeef75be83c82cba28b8d9bd2efc429646c3f036208293dcd47e",
+      "svgSha256": "fc069414b121f4b746ae8e5252855be1649e9309842f7d5fdef4834daca039fa",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-03.png",
-      "notes": "Production encloses its API and database tightly; the external HTTPS entry clears the header."
+      "notes": "HTTPS starts outside Production and query stays entirely inside it. Both arrows leave the group heading unobstructed."
     },
     {
       "id": "17-nested",
-      "svgSha256": "61a8ccfda72fdda52b472869c8794f07be291e95dfe47f0f1bda3b1163d116ac",
+      "svgSha256": "2cdf29e5d5bec71388a9fdd59339c43d7117b583dbb946cfc63e1579a0477f77",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-03.png",
-      "notes": "Cloud and Region ownership remain distinct and the audit connection leaves the inner group cleanly."
+      "notes": "The audit line travels below Database, crosses the inner Region border and ends in Cloud. The two titles have their own bands of space."
     },
     {
       "id": "18-cross-scope",
-      "svgSha256": "f73dcb3555909360d28844d801ff72f826c16c94c3cff240e8c57f5de5193c39",
+      "svgSha256": "c43fa5f80d316640983fbb96b2c9aab9e27ddf1b3e38264753461f23d5f0fe72",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-03.png",
-      "notes": "Both peer ownership groups contain compact sequences with one direct replicate connection between them."
+      "notes": "The replicate mark sits halfway between West and East. The shorter send and write arrows stay inside their respective boxes."
     },
     {
       "id": "19-zone",
-      "svgSha256": "70783c100251cd5f7cf6c5add2b97ad31e0d02902f914ff2a17b36e39dea76ea",
+      "svgSha256": "d63da41b48106fdd30b7e2c6f98ca2dabee313201f32e47d2dd0185e9526a1fb",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-04.png",
-      "notes": "API, Ledger and Key service share one contiguous trust enclosure, while Browser stays outside."
+      "notes": "HTTPS remains to the left of the incoming line while the Trusted boundary title fits on the right. Both lower services sit inside the tint."
     },
     {
       "id": "20-records",
-      "svgSha256": "6d292ca1935baa0e1d64dbeb1337dc8b392d9da82324f6acb978f1adcd2518be",
+      "svgSha256": "eee629d3739be7d605fe098d51a54ad7e612141bcf0ccee05cb3404c73a48611",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-04.png",
-      "notes": "Parallel insert and lookup edges attach cleanly to Orders table slots as straight horizontal lines with local captions."
+      "notes": "Insert and lookup sit on opposite sides of the two closely spaced arrows. The arrowheads align with id and customer_id in Orders."
     },
     {
       "id": "21-ports",
-      "svgSha256": "ca513df05607273bcb59a2cf71dd4f24092851d9a48e9879362b6e8d57324adf",
+      "svgSha256": "54a094e8aa785b5bf2fcaae3f94950c128b415fc5ec5c5b8f2262c6b8bd44050",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-04.png",
-      "notes": "Facing publish and ack connectors run along separated horizontal lanes with crisp orthogonal port steps and clear port and edge captions."
+      "notes": "The forward arrow has two nearby texts. A stem identifies publish as the action and input stays at the receiving port. Ack points back below."
     },
     {
       "id": "22-obstacle",
-      "svgSha256": "7458d783e4848685257b0b899e71d18030c4f00c4ef716f7b8fe6515484784f7",
+      "svgSha256": "6879423aa8e824ee95b18051ea31320af5441abf28939f92ea5193944d06d47f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-04.png",
-      "notes": "The tunnel takes a compact orthogonal detour around the authored firewall position."
+      "notes": "The line steps up around Firewall and drops to the height of Target. The stem under tunnel lands on the short segment directly over the obstacle."
     },
     {
       "id": "23-trace",
-      "svgSha256": "c5368ef2c2a8875d66d4f63c8b4372badcc9b5028c3729552995dd2b550fc82e",
+      "svgSha256": "2fbfe3c47fe5157c27b733c1579407ae610a383c5da50901bc2c808686b1454e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-04.png",
-      "notes": "Numbered trace badges sit flush on straight horizontal connectors without sky-rail callout leaders."
+      "notes": "The blue steps form a left column alongside the downward arrows. All three short stems remain visible beside the badges."
     },
     {
       "id": "24-vertical",
-      "svgSha256": "acfa64af429813b75d28f6e443df29cee6ff308e734f81ea3ea7ff3222ff6328",
+      "svgSha256": "92a8769dd21330d61f592e490c00b0cf2ec95f3a5b9afb58a4d4274b5cf94444",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-04.png",
-      "notes": "Three centered stages retain north/south attachments and centered gap captions."
+      "notes": "The two short marks on the left connect request and accepted to successive arrows. All three boxes share a center line."
     },
     {
       "id": "fuzz-dag-0",
-      "svgSha256": "aed8d2376fdfd8843e83c25224c0e32640076e2687a6cf65a8d211476888aad8",
+      "svgSha256": "46a231d5895c9ee17e115a1a24c9f7caf64a0e75286d6b4fddd876f0cbd01741",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The path turns down from gateway 2 into Cache 3. The larger lower diamond still leaves space for a short retry and ack on each side."
     },
     {
       "id": "fuzz-dag-1",
-      "svgSha256": "cbadd8628f9520088b9ebc4545f149fde6093746c807da2e0bc82b0b446a335a",
+      "svgSha256": "ddf118dec9bca9841e69b0fb83ec971af0f064e59905680b894340caded1d2a1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "API 5 has four arriving arrows on three faces. At full size the separate marks on read through and send distinguish the tracks above and below Event log 4."
     },
     {
       "id": "fuzz-dag-2",
-      "svgSha256": "9465383cadaf01e33ed717789b7580cc8ce410397b603e96b5946fb3f96ffef9",
+      "svgSha256": "725a9abeccfd0d14e785dc3a2364a37c3a48daca2a20c8da2c405498df48f4c4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "Two links leave gateway 2 for the lower left. The short one enters service 3 and the elbow continues into Event log 4 just above send."
     },
     {
       "id": "fuzz-dag-3",
-      "svgSha256": "6963c98938ccf0088db2784efa3d59ad5f2da7d99d0a0d07cd2d6ad5a22ab95f",
+      "svgSha256": "b687b55cb3a6028b31f98e42fb8ec56193b210a5017afa7b1a4634d748fb89e3",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The row of read through captions breaks for a clear turn at Cache 2. Its longer link reaches the top of API 5 above the reverse row."
     },
     {
       "id": "fuzz-dag-4",
-      "svgSha256": "094f31be69039a2f71dd05b443b306d098467dd5008fa5c82b4c7e5d31a78354",
+      "svgSha256": "9110be9997656e85d00ad1b0c1ffcfc42e39cea3a5e58132fcf8d2f10d0eb34e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text. Also inspected at native size."
+      "notes": "Gateway 7 takes four arrivals. One comes from above, one from below and two distinct tips on the right belong to read through and the validation detour."
     },
     {
       "id": "fuzz-dag-5",
-      "svgSha256": "3c78dc91b3566f006200f0a79d571a9a7d8ad8a69350f08b5c1bdb51491ed2c3",
+      "svgSha256": "bcad254f3f7109c12c47784afd15ab6a0533192b2b4c662bc2717bcf2d2ed89b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "Three lines approach Ledger 5. The long access link passes below Ledger 4 while the direct send retains its own arrow above."
     },
     {
       "id": "fuzz-dag-6",
-      "svgSha256": "deb935ff2428971aadf58fc1b3bc37b76333d68ecf65f1f1884a377e1a03446a",
+      "svgSha256": "0a953677ad1e5f4d694b6682251563eb0d929eabddb2078505563ad5d1f40de6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "Worker 4 is easy to pick out at the center. The outside validation caption interrupts its own vertical line and leaves the inner retry clear."
     },
     {
       "id": "fuzz-dag-7",
-      "svgSha256": "520228ce4fcfe1ada62e22089315d8e3b3c439e43725eb285f5d809e67ac0579",
+      "svgSha256": "ed16edde7a311449f22703deb959c018ffd392040d5f13e9bdb718a41089e8b6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "Three ack paths frame the top half of the graph. The send connection continues straight down from Validate request 3 to Ledger 4."
     },
     {
       "id": "fuzz-cycle-0",
-      "svgSha256": "24e7090d3defabf80a7e0b8c7913568597ecd79eaa04fee75426bfdb697eb970",
+      "svgSha256": "3cf7e0d2019eba82e5cd3fa8b2f3bd9fae6233d750fb0f41d627ac3f32f25987",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "Retry on the far left and send on the far right appear in gaps. The much shorter read through loop remains local to the diamond."
     },
     {
       "id": "fuzz-cycle-1",
-      "svgSha256": "6786971183ae5cc0fc589f5340c02cf877db0d8805f74c524bd3bbb9ca8d577e",
+      "svgSha256": "2b1b04b4aad07fc793d3e139fa9292ab6b603cc5de732f2e13ac1af7e5a6404f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "Three access captions cluster near Event log 1. Their marks distinguish the top, vertical and returning paths without needing a leader."
     },
     {
       "id": "fuzz-cycle-2",
-      "svgSha256": "f30f2ddfd3c868f5d6f371a8aaa082186fc96899911b5a8b1714c6d13f57fec2",
+      "svgSha256": "445d5f932867fbd68a0a750cd7ff3c204c7b6e7d097646cd1b4a923200b9a711",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths. Also inspected at native size."
+      "notes": "The right-hand retry returns through a long outside channel. Validation and read through sit on opposite sides of the Worker 0 pair."
     },
     {
       "id": "fuzz-cycle-3",
-      "svgSha256": "08ec2d2aa6397839740ef0fcde4ef86435d74cddcc116adadde19545ab6bd4eb",
+      "svgSha256": "d7eabf2dc5a6a12f7021b2bd22c3c25264f81484902f9ee40e9fad3e7781e1af",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-06.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The long access label above service 4 wraps on the small loop. Both links to API 3 still have a clear run of their own."
     },
     {
       "id": "fuzz-cycle-4",
-      "svgSha256": "02a94cd7e9feeb3d944766279551fbd0c1b1ac5d6787cb3533c85481030a0c96",
+      "svgSha256": "634beaf95e5a6b0ac637e998ba59590519fb042eff3f0a3c36361968288ca0bb",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The two paths between Ledger 0 and Cache 1 have text on their outer sides, leaving the opposing arrow directions clear."
     },
     {
       "id": "fuzz-cycle-5",
-      "svgSha256": "8b11e7dfecb53df314e4649e8f5ccf0bb93fd0e0d2b9bacec22f21a412caf9f2",
+      "svgSha256": "3747147fddca02deee57dd1c73b972b1192e6c4fa9dfd8ee0a267e16f1eac36b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The two links between API 0 and Worker 1 leave room for ack below the return. Retry enters the lower database from the left."
     },
     {
       "id": "fuzz-cycle-6",
-      "svgSha256": "646d3301a84a027344c582658f90c3553e43791b3d8bf026cb4ba9041599817b",
+      "svgSha256": "bd9da4cc3ff80f2ccd5752b486d16b57c25af5a9bafab7dd32d31be429102a44",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "Access checks occupy the two outer channels, with a gap on the left and a stem on the right. The inner return into Validate request 2 is easy to trace."
     },
     {
       "id": "fuzz-cycle-7",
-      "svgSha256": "dd80f4a7a2a888e9adf137991d48aeb899a0d50f446743ac96de9a92b3e3aca3",
+      "svgSha256": "c4b8c6d34ad496e997a2459610a7c33a64a180294aacde1ee51eac5f40765c8e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The long retry and shorter ack into Cache 0 sit on opposite sides of the stack. The direct ack rises from Ledger 6 between them."
     },
     {
       "id": "fuzz-parallel-0",
-      "svgSha256": "f06d63acf933de77405a5777ed038dca1af42b6a5cf71de31d66a49ea88b3ff2",
+      "svgSha256": "a3cfadf0a16016c3796ce9031d964619c81c6e5c102416f7eec61e6204c6018a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Validate request 8 has five arrivals. On the top face, ack sits in the middle arrow and the longer connection from gateway 4 turns down beside it."
     },
     {
       "id": "fuzz-parallel-1",
-      "svgSha256": "b6bb5639af074c8cec1916a049b4dd72953dbdf593c41a91898ed96047a1ecc0",
+      "svgSha256": "f41d7d6d69666bebc5f020f0219488a022a606edad59061703d03105c96b1f4c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-07.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "The five arrivals at API 8 split across three faces. The upper retry and ack approach above the two long level arrows."
     },
     {
       "id": "fuzz-parallel-2",
-      "svgSha256": "b02bd04b62dd447c4ec068dee2d019734c9828b75e56ad2aa67aac05063afc70",
+      "svgSha256": "cf002663222c12967c409f50dfc6857f11bcd3889a91746be02205b48017ca50",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "The elbow from Ledger 2 enters Cache 6 just above the send line. Ack sits on the short vertical leg, keeping those two arrivals distinct."
     },
     {
       "id": "fuzz-parallel-3",
-      "svgSha256": "a8634829dfcb4a2decc82e8336b0203a31836d6be3ef699043bb702af9f721fa",
+      "svgSha256": "d5d211da3c696bf77b6218309715085d6e57496eec2a4af8393064997ee39847",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded. Also inspected at native size."
+      "notes": "Service 4 has two arrivals from the left and three from API 3. The long access text fits inside the lowest track without hiding its arrowhead."
     },
     {
       "id": "fuzz-parallel-4",
-      "svgSha256": "a2a5a3e8f49dd6fdd94766e7aca3f1c421a78aae4917a3808340fb23ece8e7dc",
+      "svgSha256": "d4d79ec5fcdc44627afdd073e33c1b6fd4c8b95d4bb05535c19e0916172dbf35",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "The two outside send paths enter Cache 7 on different faces. A gap identifies the inner read through route back to Event log 5."
     },
     {
       "id": "fuzz-parallel-5",
-      "svgSha256": "28ae85ed802904c9db2cff9f723eecead3621cf0174eadc2612c3cfa1269a5b1",
+      "svgSha256": "4a16af26510eb4201852635601cef48f366509458c684f3065fbd2a6c5cf0404",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "A long retry rises from gateway 2 into API 7 below the two shorter arrivals. Its inline label keeps it apart from the retry above service 0."
     },
     {
       "id": "fuzz-parallel-6",
-      "svgSha256": "c6bd46ba77c90c4527c4dc594947267854a098cee66ce3da8932482cf06164d5",
+      "svgSha256": "697830dd843f11d7971540a346e8cf6b1e611e6695e55236b3a3a64919497873",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "The longer of the two access lines takes a free vertical channel to the right of Worker 4. Both captions sit directly on or beside the right line."
     },
     {
       "id": "fuzz-parallel-7",
-      "svgSha256": "83f0da6405f8313408a734bea77b4adfdf6a2eb0bc2f9a158ea5a7b88131465e",
+      "svgSha256": "d8444b8961d5148f3098ac5012c2e3b6ac32aef0f7cc0e7c696a829b46cbfc4e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-08.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded. Also inspected at native size."
+      "notes": "The two rising arrows out of service 2 carry their text on opposite sides. The horizontal ack and retry pair meets gateway 4 separately."
     },
     {
       "id": "fuzz-pinned-0",
-      "svgSha256": "1301b8721422924052752d198cf4c69306ae2d96bc992144704655847b13ce9b",
+      "svgSha256": "9c474942ba45af57ff7d7ae7660fee079cef5ac211ddd89fa81ed458a91874a4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-09.png",
-      "notes": "The authored node positions are preserved; detours clear the bodies and labels stay attached to their individual routes."
+      "notes": "The fixed row positions create long returns, especially send along the top. Its outer turn stays distinct from the connection to Worker 5."
     },
     {
       "id": "fuzz-pinned-1",
-      "svgSha256": "edecece2ed9e9c6d676a2b7d482ccc35d2ba767d29d81cbba8bf453ade5c1be6",
+      "svgSha256": "a5cc78f1961b712e1b76ca8c9dafc193a18679995037736884d1d82eda5c88a6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-09.png",
-      "notes": "The authored node positions are preserved; detours clear the bodies and labels stay attached to their individual routes."
+      "notes": "The access line crosses the vertical read through between the pinned rows. The gap for the words is well above the break at the crossing."
     },
     {
       "id": "fuzz-pinned-2",
-      "svgSha256": "d34e18e5b10442a789575487365043ce5e0feae7190bfd33bc9bc206639db975",
+      "svgSha256": "c4b65680647c04b5211718d7e04a2c25123ec6baefbbe69c444f1414812be0b1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-09.png",
-      "notes": "The authored node positions are preserved; detours clear the bodies and labels stay attached to their individual routes."
+      "notes": "The central validation check runs between the two pinned rows. The longer return from Event log 5 reaches Worker 6 along the bottom margin."
     },
     {
       "id": "fuzz-pinned-3",
-      "svgSha256": "39bb5050955a89a98a65fc5f6070652888509c9f766ae89aca1b2d77db3ff0bb",
+      "svgSha256": "0fd5c9ee60198f3385f771bf124dd999d99c9249cd3b7b74894d7d14483b0b48",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-09.png",
-      "notes": "The authored node positions are preserved; detours clear the bodies and labels stay attached to their individual routes."
+      "notes": "With Cache 2 fixed at the upper right, its two returns use the outside channels. The retry into Validate request 5 stays in the open middle."
     },
     {
       "id": "fuzz-pinned-4",
-      "svgSha256": "70e6aa29b324e467c48e7ad2266c9de8f1c52d4b66a001cd4496b92e946f4610",
+      "svgSha256": "93495310a1b436af231823ed70e43ff054f62dcc28d88d2dd70d3c71a42f12dd",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-09.png",
-      "notes": "The authored node positions are preserved; detours clear the bodies and labels stay attached to their individual routes."
+      "notes": "The two long lines below Worker 2 run close together. The upper read through and lower send each have a visible mark on the outside of the pair."
     },
     {
       "id": "fuzz-pinned-5",
-      "svgSha256": "51c8a0c073aae898b1f97916aa3a8f382aed3dc261b2aa68a75183a3b386c648",
+      "svgSha256": "0e3f389439eece7ec7a85cf4189632fd48439d5c72f0b7a7b407c8288a80bb9d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-09.png",
-      "notes": "The authored node positions are preserved; detours clear the bodies and labels stay attached to their individual routes."
+      "notes": "The second retry out of gateway 0 sits in the vertical leg. It is easy to distinguish from the two level retries above."
     },
     {
       "id": "fuzz-pinned-6",
-      "svgSha256": "ed3e8313f1b72b81a80103ddb889b0d0eec3e01684326ee046b5fceb1f444c73",
+      "svgSha256": "a2212a3e0ea49414e5e3e66d6327668c63463fb3ef2fd981d9b8144223d66206",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
-      "notes": "The authored node positions are preserved; detours clear the bodies and labels stay attached to their individual routes."
+      "notes": "The outer return from gateway 2 uses the open bottom margin. Ack and retry sit in separate gaps before Validate request 4."
     },
     {
       "id": "fuzz-pinned-7",
-      "svgSha256": "38f56824655badc78848964a547fc7a0acfd980bb773f89d1176373cd4af53ff",
+      "svgSha256": "53de4971445d14fd056116d5f6fea38eb1b5a2caa51da00ba7431c95e722299b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
-      "notes": "The authored node positions are preserved; detours clear the bodies and labels stay attached to their individual routes."
+      "notes": "The access check reaches the upper slope of Event log 4. The two send paths below it terminate at different boxes with visible arrowheads."
     },
     {
       "id": "fuzz-tree-0",
-      "svgSha256": "6aad59d575950dcf7b18123008c1abbf161ce8551cb82b2e914d9971a160abb7",
+      "svgSha256": "aa9bd79cbac4d6167adeea12bd97ed97cc95ee9dfb90758811f1fb2a2c5b709a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Ledger 0 spans two clearly separated subtrees. The wide left diamond sits directly above the extra leaf Ledger 7."
     },
     {
       "id": "fuzz-tree-1",
-      "svgSha256": "79b2f4a726b23a1b56dc0928c0c6c96ed5337437f2d2c1d85c94b039e15fab49",
+      "svgSha256": "7b37764b2e924295fef1e7888f5c91e00df627b619038d3eefc39fa377794fbd",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Read through sits in the drop from the root. The left half accommodates the additional children of Event log 3 without shifting the right leaves."
     },
     {
       "id": "fuzz-tree-2",
-      "svgSha256": "822bbd25bca5ad6819c07c80a97ee920ece89ffc148c295b69408e270e86c869",
+      "svgSha256": "630e9e177d9ff50c2b85a0ea9d0b695c4e35ff1307947d419ceece17fd7b3a46",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The right branch stops one level earlier. The extra row below service 3 has enough space for the large diamond and Cache 8."
     },
     {
       "id": "fuzz-tree-3",
-      "svgSha256": "2ce4c92d18a4ad9fbe26309d2288b08df5a9638c939044f926f3ffbab7b9c93b",
+      "svgSha256": "2cb70d6a74786f8bdcbe12a70e0b68d21eb654911b84b44055768d274786ffd3",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-10.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Worker 0 has a balanced split. The two access captions below gateway 2 attach to separate branches even though both sit left of their lines."
     },
     {
       "id": "fuzz-tree-4",
-      "svgSha256": "81efc4f6e4f7a22ee1e0be66471061910afce833b2bacaefcb854c41f37aa1f9",
+      "svgSha256": "2659b5b9aee1481a77b9d280dc38c2c279ae34c831639f45c177af37e3fe719b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The long upper access check sits at the right turn. Its stem touches the horizontal run just before the elbow, clear of the down arrow."
     },
     {
       "id": "fuzz-tree-5",
-      "svgSha256": "67873b077b6a69e0da628fc5c9a2bd008e3603773afb4ea59c44e1849b6f5e00",
+      "svgSha256": "046ee90894cf728d0bc371818d048b7e2bef23e6228ff5f415d85729bceb6f72",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Two send labels sit by the outer drops into Event log 3 and gateway 6. The separate read through mark ties the extra row to Event log 3."
     },
     {
       "id": "fuzz-tree-6",
-      "svgSha256": "01acedb0873c112fac6d20a4e22fba3c5def34fdc1d33d3e3e8eb178031f1b86",
+      "svgSha256": "27cb0b8359d30e38f14c6717e7844b59946d3dafed50e9f4555612464f46fc82",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The access labels at the top left and bottom left are well separated. The right-hand branch ends cleanly at service 5 and Worker 6."
     },
     {
       "id": "fuzz-tree-7",
-      "svgSha256": "3f0d681a00ab9e133236f8abd93b9d32f2742522dfae75e8611bb406dae04b3b",
+      "svgSha256": "b83c8edafca1348608d2c99f4ad9d7a4443f9d5ff757cd79594044a4ea42878a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The large service diamond dictates the height of the lower row. Aligning the smaller nodes by center keeps both pairs of children together."
     },
     {
       "id": "01-dispatch-collect",
-      "svgSha256": "4f28a1813239922a486bb5a022e8d01aa5cd590ab2660712ffc5adaae596dc23",
+      "svgSha256": "7803d97ec2a47d202116a67a1ff26e6810f6d42bf030013375a3f30feea340b4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
-      "notes": "A single aligned worker column separates ordered dispatch and result tracks; all five branches remain visible."
+      "notes": "Dispatch and result form two clear columns around the five workers. The straight path through Worker 3 anchors the symmetry."
     },
     {
       "id": "02-planar-mesh",
-      "svgSha256": "31162835b8c6e31dfc84743817f1df6b7bc122d9ea3f567cd0a7eae80fde3167",
+      "svgSha256": "9f5d17aeada567656a71b6603eb8316a5c6eb95c7dd4095b5fc3aca985e1fcfc",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-11.png",
-      "notes": "Two services surround four stores in a balanced arrangement with zero crossings or shared shafts."
+      "notes": "The four stores form a central column. Matching left and right arrows make it easy to compare the two services without tracing crossings."
     },
     {
       "id": "03-dense-mesh",
-      "svgSha256": "3585a0220938b7a6535a35b2a9fac396a2cbc3fa9c1b4b6965352f0c91376b4b",
+      "svgSha256": "183c0fefa41aa30476d93270318a65871a4ef0c5592c4febe4a6aac35cc706cc",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
-      "notes": "The balanced four-quadrant K4,4 arrangement retains every access caption and only the four necessary crossings."
+      "notes": "Store 1 and Store 4 take the longer routes. Four symmetric crossing breaks preserve the shorter horizontal links to the middle stores."
     },
     {
       "id": "04-sixteen-stages",
-      "svgSha256": "3a89d262607280e04fc8e2cae1ed2999a6d31a659a378bc415652120af35a14a",
+      "svgSha256": "c2c567b1902a206328e918e3fdfdabe64eefcd521abd862456effdc7fa65f885",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
-      "notes": "Sixteen numbered stages fold in four consistent rows; each turn continues the reading direction."
+      "notes": "The four rows alternate direction. The three short downward data arrows make the turns obvious without a long return across a row."
     },
     {
       "id": "05-balanced-tree",
-      "svgSha256": "9c1a7a740c7b65abf1cac32c9d6f7b3e51416b50716c739fa209c217ebd31ef1",
+      "svgSha256": "14ecbdb85e8c929ceb09cc3fa80cef74e646c63027d7ba2b50e04ff01a277077",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
-      "notes": "A four-level hierarchy retains separate branch channels and comparable sibling geometry."
+      "notes": "Every parent sits between its children. The leaves numbered 8 to 15 stay in order, with enough spacing for all the delegate marks."
     },
     {
       "id": "06-unbalanced-tree",
-      "svgSha256": "d8611a19d41fa1cfbac60f4c2d7bacd72801da1a7a0db3aebb3e47f16fbb68f5",
+      "svgSha256": "825865f5469856fdc64ba27d7123c6cf1fb16980ae0218fa59924e9f2e1a01ca",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
-      "notes": "The three branches remain aligned by depth while their differing lengths stay visible."
+      "notes": "The left chain uses extra height and leaves white space at lower right. Its repeated verify labels remain clear of the shallower global and emergency branches."
     },
     {
       "id": "07-multiple-retries",
-      "svgSha256": "55e370a0dd995959df99569f34186142d5b1b67ceb218a7713e3419169e2f16c",
+      "svgSha256": "0583af0b2a7c9a7e16add17c2b11b305b1a839fcffe1ebaec00b9e7559190fff",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
-      "notes": "The main progression begins at Stage 1 and the three returns use separate outside channels or a true local loop."
+      "notes": "Restart rises along the left, transient retry crosses the top and retry locally stays on Stage 5. The four kinds of return are distinct."
     },
     {
       "id": "08-cross-ownership",
-      "svgSha256": "790b2ef1efcee026a5ae5ed777085ecd6aef8e4b916794c3c46cddca32e0e7d6",
+      "svgSha256": "8e340358ab145b0796bd1847cc8f1b378f46923bd9ffcc6b90daf97b3af5ad34",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-12.png",
-      "notes": "West, East and Shared services stay distinct while the Shared trusted scope zone forms one contiguous halo."
+      "notes": "The shared tint crosses the West and East borders without obscuring their titles. The two write arrows enter Ledger from different sides."
     },
     {
       "id": "09-many-record-slots",
-      "svgSha256": "b39b4dc17d9a71e27ec979801e809a3fc7accebd7f5be55e28db6267f6b6cfcf",
+      "svgSha256": "efb14c2fffae2e48425b9fd6a707ca9e31601bb75964c8c6bc3d44dbc94c9c5e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
-      "notes": "All six operations follow distinct ordered tracks to their correct rows; Reporting fits inside the Audit branch region."
+      "notes": "The six tips line up with Orders fields. Correlate loops below Reporting to reach audit_id without passing through the other row labels."
     },
     {
       "id": "10-many-named-ports",
-      "svgSha256": "cf057328f51c4d1aa19d09aa896eafa2f0481dea56fe7f74d08b69fda716f407",
+      "svgSha256": "faad593265fbb61bd0872ec67010105ab1ce7ffd343ecaa7f8304ef0069a4bdb",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
-      "notes": "Four comparable publishers use nested noncrossing publish/acceptance rails and all eight complete port captions remain visible."
+      "notes": "Four publishers line up with separate input slots. The accepted routes are long, but their order above and below Event log keeps every return traceable."
     },
     {
       "id": "11-mixed-typography",
-      "svgSha256": "e7073a03b00699bf868f38ca796a4e599a6dd06905446b1ae0ce57b1fd876a12",
+      "svgSha256": "913a13ae756f481003763703d8ce6475f55d45055721c43f15794b398dcd6681",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
-      "notes": "Wrapped multilingual titles have enough vertical room and the two long operation captions remain associated with separate branches."
+      "notes": "Three writing systems fit legibly. The two longer decision captions face outward and keep clear of the German and Japanese database title."
     },
     {
       "id": "12-independent-systems",
-      "svgSha256": "d7bdc66f3fdcfbd14f3eaf847e6a691ef2717fa16432d2b745f924737106f911",
+      "svgSha256": "b988572291d93835bfa0e3031bb966745bed69f6e50206027c05e9e3e048de23",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
-      "notes": "Checkout forms one folded component, Search stays in its own row, and Observer is placed separately below."
+      "notes": "Checkout and Search each have their own pair of rows. The separate Observer stays centered in the spare space below them."
     },
     {
       "id": "c0ffee01-dag",
-      "svgSha256": "64d312e1737fc99484b1c86ea8251b0407a654f90d2e55869d51ddb9436f433e",
+      "svgSha256": "052425f17efbeb6ac7a206c0714df5d60756ddd13a4b04fcd6494cb682ad5202",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text. Also inspected at native size."
+      "notes": "At readable zoom the three short gaps left of gateway 6 distinguish a vertical link into 東京 API 7. On the outer right the two captions face away from their parallel lines."
     },
     {
       "id": "c0ffee01-cycle",
-      "svgSha256": "855987c827b7f8815f8679adc2a5d26c84fecd2f4b127b8da8be7d5c46480680",
+      "svgSha256": "01456c5f179f9b845c7ea00a52f8fa5d70f6b7e0975910d20d47ba74c06b3a8f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-13.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The longest ack loops over the top to Event journal 10. Two other acknowledgments stay on short drops beside the central send paths."
     },
     {
       "id": "c0ffee01-parallel",
-      "svgSha256": "713de5ede7fa9d0ce64e089ca47dd10f6ad58a6639e59a5bc0a7f8a83aade88d",
+      "svgSha256": "5194cc499355d3121c50fdeb38c433c0eeb4785e20825ca415a6a0073cc92af9",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Two arrows enter Event journal 10 from underneath. Only the right one carries retry and its short mark faces away from the other path."
     },
     {
       "id": "c0ffee01-tree",
-      "svgSha256": "2ab1a9bfbb174db1fbe23e20490c8f7516af93c3aa46187d3c8107829502fe3e",
+      "svgSha256": "9075d5ed1f6f98a989198ffe8a8846d3f47f399a2f4205bd4c652c286b1f6aea",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The upper checks sit beside the turns out of service 0. The deeper left branch leaves enough height to keep both large bottom diamonds clear."
     },
     {
       "id": "c0ffee01-two-stage",
-      "svgSha256": "ffff98fa9e799bcf53619d5c29376fcc9fcb2093e74809ea317564cf2e075726",
+      "svgSha256": "f731a9034b190edcc1f743e9dd8560405ef5e3c79b6076dbc888d1be0acf3c83",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The middle two retries lead to Workers 3 and 4. Both marks line up with the shorter output runs and the second group ends with a separate retry."
     },
     {
       "id": "c0ffee01-sparse-mesh",
-      "svgSha256": "fbc6d4e1e3ce4dc27c428564426368c8cf01d072355a0d835266e953de4cb061",
+      "svgSha256": "bcfaea5e0d96451d5df0cc392e63abf0ec243e5d98d8c69a2215b2a44a8f711c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "Service 1 has three departures below it. The left ack stays on the long drop to Store 2, while the other two sit on different horizontal lanes."
     },
     {
       "id": "c0ffee01-branch-join",
-      "svgSha256": "26039123b05458de1d9502112282c99f06f46b54138e19a5bbcb13a63b55a41d",
+      "svgSha256": "5e41e48a30675cb2b934264dfdfaefcd6b94b1b52ce87c4e65855c9f5c7c2e0e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The reverse row has three send marks, two pointing toward Process 2 and Skip 2 and one toward Merge 2. The final drop has its own vertical read through."
     },
     {
       "id": "c0ffee01-scoped",
-      "svgSha256": "44a70e44692c762cdfc740851573b87c22271120c9668618a053ebf335bc1df5",
+      "svgSha256": "bf8c26fdafdcbdc56b981f3ec852e27459747727ebe76846ef5054261ba0617a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-14.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The two access captions on the left match the two groups. The centered send link stays clear of the return that bends above West."
     },
     {
       "id": "a11ce002-dag",
-      "svgSha256": "9f913a58e86b1e589f999e24be04314f411935138a4f33758bccf92c0fe4026d",
+      "svgSha256": "966b511492cb53940cb79b62f7fa72d267c7ba52114dd2df0728c50ee04b7ec0",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The three crossing breaks are visible at full size. Two retries share the upper margin and sit on opposite sides of their lines. Trace the closely spaced central routes from their tips."
     },
     {
       "id": "a11ce002-cycle",
-      "svgSha256": "b54ad1b727cbe16b0861700478e16da85cab9d22ea7532aa9fdb5931666cc924",
+      "svgSha256": "2243b7b5c5416584df84f967113fb221a997f0653e9b05576337c74b7bae14b3",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "Ack takes a gap below API 7. Send runs back from Event journal 8 to service 9, where the outer retry turns up the left margin to gateway 0."
     },
     {
       "id": "a11ce002-parallel",
-      "svgSha256": "c6ff70a2cc1f3acb6321a4afd92b2cb9de93a01a75cfff956286f7d19c09e20e",
+      "svgSha256": "7b5b3f11bfa7cc3e9efe64984722a063cdaae429e62b2510ac6c3029d785595b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded. Also inspected at native size."
+      "notes": "Five arrows enter the right side of Worker 11. The last two put send and read through in distinct gaps, leaving room for the access check above."
     },
     {
       "id": "a11ce002-tree",
-      "svgSha256": "027993609656d2da8361a022f9f2f3c0c1010be05851a0bd330c6a70f1f30774",
+      "svgSha256": "d42f642c8cdf1c48b4a167a8a982c66d76893ce2d3c3f7804b81483e0ec7b853",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The wide decision at the root gives both sends their own gap. Two access captions flank the pair of arrows below Worker 1."
     },
     {
       "id": "a11ce002-two-stage",
-      "svgSha256": "62d95b27be82dea3705241c1800ea1581b11ecd19d163adf0419f7fe9b657770",
+      "svgSha256": "bab1f772f0f92cb02917fc1f8565f61bb5bbec154bcc51c579629b36db494e02",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Read through labels on the top and bottom outputs of Region A frame the short center ack. The matching sends below have room for separate marks."
     },
     {
       "id": "a11ce002-sparse-mesh",
-      "svgSha256": "438a0740e2003e152d770e57f97d22eecb840c49c13098dfb5b2302102d44f25",
+      "svgSha256": "6e1e12c282ce73790a63d7c893f512367b6184f2cc86ee49be2239284055d4d1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-15.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The top ack pair is separate from the lower mesh. The two access checks around Store 5 face different ways and leave the shared endpoint clear."
     },
     {
       "id": "a11ce002-branch-join",
-      "svgSha256": "6d63ed4aa68aee521852ba4bbac12746f662ce118064c491d7b36323246c1185",
+      "svgSha256": "b81619721f1936800e2738e1f562cea57a12d7c90f3622dc25f9390512e98120",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The long access drop beside Merge 1 uses the outer margin. The two sends near Exit attach to different sides of the last turn."
     },
     {
       "id": "a11ce002-scoped",
-      "svgSha256": "f0e204981b4adde34bf2baf1279df72a9af4507830b5d2356ab460abb05fe702",
+      "svgSha256": "e0a2ede3c9964e0de21fbf048e82b1d52360bc3bbeba2547e9852e80da7f246c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The two acknowledgments have their own horizontal marks. The high return above the West worker is well separated from the downward transfer to East."
     },
     {
       "id": "5eed1203-dag",
-      "svgSha256": "01a1c408eccb9e7a7275cb7081189fba0542dccf747221620a7dfe445b70f59a",
+      "svgSha256": "a8061c3fe2bdd14adfebe8d821de28883ad68884b2b7c0bca226d5a080bf7756",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The two shortcuts into Worker 6 approach on opposite sides, leaving the straight link from 東京 API 4 easy to identify."
     },
     {
       "id": "5eed1203-cycle",
-      "svgSha256": "a07d3b1add053386ef09964621adecb42dac41197bc1f60db04d78e6b4824b21",
+      "svgSha256": "b4a61e4fdb4d993f7af0ce6abcdcc134803788f7d84fa17deb71f799b785257d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "Worker 9 now sends directly to Regional gateway 10. The two arrows above Gateway 10 put the short send on the left and the long validation caption on the right."
     },
     {
       "id": "5eed1203-parallel",
-      "svgSha256": "599708f268831e0091839260513375d95c497283716ef0fdfce8131109284ec6",
+      "svgSha256": "57a17f72048e73207bb41898bc5054f1ffba16f97504694038e98d8e7e31f780",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Four close arrowheads enter 東京 API 8 from the left. The lower pair turn at different columns and the two read through captions mark separate runs."
     },
     {
       "id": "5eed1203-tree",
-      "svgSha256": "bb976fd294ddd97e24d6fefb72d883982f0041d7ab7e59d5382dedd356212897",
+      "svgSha256": "1271eadf2db80b56f72da419e252951efef5c4f4143981eb7d9b51bb6bf7a85d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-16.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The two branches below Event Journal 1 have space for their own read through labels. The deeper path under Event Journal 5 still aligns with the bottom row."
     },
     {
       "id": "5eed1203-two-stage",
-      "svgSha256": "23c74998feebbc037afbd16b38aba6e9e9c51000ff03e6a6831caf4521bd4c4b",
+      "svgSha256": "223ff5e30f4c6bf72df871f8dccee215e82a685d7da0bfbaba6cae8cb37a682b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-17.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Dispatch splits between two centered regions. The three-line access caption fits between Worker 4 and Worker 6 without shifting Worker 5."
     },
     {
       "id": "5eed1203-sparse-mesh",
-      "svgSha256": "71ace7a8b29b174a418379ab61ed9b6786b0c7f4e1520c820244029acad6c531",
+      "svgSha256": "f05983a1e0fa7f9d84189b68308aa907bc076e539f3e809eb58e32b47a659903",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-17.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The two ack labels at Store 4 have different anchors. Following the higher one back along its elbow leads to Service 3."
     },
     {
       "id": "5eed1203-branch-join",
-      "svgSha256": "2c1aa7d2a2ea6b948810b13f57ebc9cd1b2a8c170ca703e5a9ba3992adbf8cd6",
+      "svgSha256": "69692d3c7ae255ac4ada23f1848c680ad2a9de98d7b85e881149e47edeb1730b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-17.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "Each branch keeps Skip above Process even where the second stage reads right to left. The three merge arrows line up with their exits."
     },
     {
       "id": "5eed1203-scoped",
-      "svgSha256": "727dc00fc328f9ae1170de0cce9a07f54906179f3b8657af731bffec665b8c43",
+      "svgSha256": "daf82a76c1364ac2b63ff165693bda96f3f3cb4c389d5b5c00d706845a27ef8d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/baseline/sheet-17.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "Both jobs paths stay horizontal within their region. The return above West leaves the transfer between regions clear."
     },
     {
       "id": "d1a60001-dag",
-      "svgSha256": "5fc7a2771d10d39016639a0ae85b03b5c0a2672bb114fee54a8ba33fbb52b4c9",
+      "svgSha256": "463aed89e4996b139a80a935a64f4aedb4db4ab35cf1ea4153aafb9f02138458",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "Worker 2 is the busy node on top. The two turns around it lead to Event journal 5 and API 3 while read through drops straight down to API 4."
     },
     {
       "id": "d1a60001-cycle",
-      "svgSha256": "b0ce6f7798030a076bb6653620e1a9d8e7167556cca4278acee4d03751f8531b",
+      "svgSha256": "91a48f6193a21dfdcebe9374e7961c4294bed6c9af2f3845e8cb3c346191f015",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths. Also inspected at native size."
+      "notes": "The central access checks point opposite ways between Event journal 10 and 東京 API 11. Their text sits above and below the pair."
     },
     {
       "id": "d1a60001-parallel",
-      "svgSha256": "78e6b3a6161ee9fa98edae122ad641538fb1310f97d9ba72d723a875d8220238",
+      "svgSha256": "015ef15ac2c896997201c564cca1b9cfe74d68819a393744bbd357590efc24f1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Four retry labels sit near the bottom. The two on the lowest parallel tracks face outward, while the shorter one from Event journal 9 fits in a gap."
     },
     {
       "id": "d1a60001-tree",
-      "svgSha256": "6cc35ef5a55ba163ee66eff12e310704f01d13100022a08e17f9c9b9b3bc7c1a",
+      "svgSha256": "edc377631541b1c5dcc550b3d9ed80fba99e41103ce83187350a33968c7d43be",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The two root access captions sit on the long horizontal runs. Worker 5 drops straight down to the broad Event journal 11 diamond, clear of the other leaves."
     },
     {
       "id": "d1a60001-two-stage",
-      "svgSha256": "2f5bfbcdecd4628e0fc11e18c35397bb73316cd6c29dc3e65fb71e3a375db2c4",
+      "svgSha256": "5dc65c49021d5bf7d4cc27927f7ec7725847f43e060e0baf975e7ea752e7fe3e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The access checks on either side of Region A balance each other. The two reads around Worker 5 occupy the outer outputs of Region B."
     },
     {
       "id": "d1a60001-sparse-mesh",
-      "svgSha256": "43786a11225ce029da2f5643449e78c86ef47a6925e7a51c972a56933cb7157e",
+      "svgSha256": "7cd2434e5e58563f63e2e82e8da045ab095da538fb9dea27e2d928ca60ed4a10",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-03.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "Store 2 receives arrows from all four sides. Keeping the extra check from Service 2 on its own elbow leaves retry directly below Store 2."
     },
     {
       "id": "d1a60001-branch-join",
-      "svgSha256": "cfcb807cb1a51ddcec6d9b24c006ebaec2a5ab4ae7fd5a7a9bc6a467e3a0332b",
+      "svgSha256": "ea01124c05e47738a8bbc83855015ec736208cd203d1bfd9847e30d3eaac1aaf",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The access caption below Merge 2 occupies the outer left margin. Both retry labels in the bottom group fit between the decision and the merge."
     },
     {
       "id": "d1a60001-scoped",
-      "svgSha256": "ddd91f5d2c9e3658609c1133c5d3559ece471072ebe653e121e2d0c965a47787",
+      "svgSha256": "dfd355de133960ab762c2e163e5c3a1638638a44614f622bf234d6df5298f50d",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The acknowledgments to West and from its Worker have separate marked runs. The return from East stays clear of the West heading."
     },
     {
       "id": "c0ffee77-dag",
-      "svgSha256": "6ffb94dc420a9d7f674795f2a94b573d8c514404992b67593d7e5957d13e6ddf",
+      "svgSha256": "4fd9e31d8b80e18fcfedcb2828d9e6f9193486d24db58792c1db05e751f43f47",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The two acknowledgments from Worker 6 each break once at another line. At full size the text stays away from the breaks and the small return into API 7 is distinct."
     },
     {
       "id": "c0ffee77-cycle",
-      "svgSha256": "400f51b6d77843c55f5f3ac445ce57eb38c25bba4db7baf0e48cefa723dab9e4",
+      "svgSha256": "88121a0ee272f0417d10d4ee760ca2a9fbe83901d3d0e0b5e256d313031ef592",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The top send and the bottom read through span wider gaps than the inner steps. Both remain centered, leaving the gateway returns easy to trace."
     },
     {
       "id": "c0ffee77-parallel",
-      "svgSha256": "977f9f5a7f298a6d035353783aaa142062043f578067309a12666dbf7397d593",
+      "svgSha256": "1e36a6c60c6022153cc1b530f3e641235c3b3f7cb0f9a50d65c64a7c0ce4c79a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Three labels sit between services 8 and 9. The shorter retry and ack use inline gaps while read through sits above the bottom arrow."
     },
     {
       "id": "c0ffee77-tree",
-      "svgSha256": "6b5821ececccaa480b3e9267a906d1924bfd78b7b60bb0ecf2ca5c3fa420d4cc",
+      "svgSha256": "dd79b434a878777b1cce0928e99ff2d358eb217039c3b43524787a0b9f46d9a1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-04.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The six bottom nodes vary in size and shape. The shared center line and long drops below Worker 4 keep them in clear pairs."
     },
     {
       "id": "c0ffee77-two-stage",
-      "svgSha256": "0f10a436f11fbb28bd64546c1acdaee10a4a22a44771bb261bfd55797881295f",
+      "svgSha256": "e493c3ff4ed81abcabcc3ad363b8c0e267ca6c58fd7ec800b00ad4477abb12c4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Two sends bracket the unlabeled link out of Region A. The two reads in Region B also have separate marks, with clear space to the right of the turns."
     },
     {
       "id": "c0ffee77-sparse-mesh",
-      "svgSha256": "ae3981de9dd87a36b688f4f6a8b405a2535bf080ad4a1aee2804f20393848217",
+      "svgSha256": "bd653c5f326370b05e338b21e9e7a49a01cfd90ef149df2e8bc263c4b4dfdc75",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The service and store columns keep the vertical comparisons compact. The access check follows the outside return into Store 5 on the right."
     },
     {
       "id": "c0ffee77-branch-join",
-      "svgSha256": "dfa6294663da9f8885ac10c5c1135cb0546f832c35a8182dd1f8824a87008bf8",
+      "svgSha256": "2c391437bcec721a50d5b96d0171a42944ee2063acbad39e9c5844e5ea71ba6b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "Merge 3 has two horizontal approaches with room for the access text beside the exit. The middle return row preserves the order of Skip and Process."
     },
     {
       "id": "c0ffee77-scoped",
-      "svgSha256": "969ed2a5b0578694be08f72e52c7041afc955232003faca6296f6024c8c4fe11",
+      "svgSha256": "1e42e70f7ad29dd154efa101ec63eea3acd7d204157583bb6ac970ff4ae03229",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The send path to West has its own top mark. Read through appears twice, once in the space between the regions and once to the left of East."
     },
     {
       "id": "5eedf00d-dag",
-      "svgSha256": "d21ebdebd218e121294815e5a0c585838733370b49e1b0dddcd57766c08b3d10",
+      "svgSha256": "b45469a07cd7ff682ca0d9b51d2876b921302781f95677359651d23eb0b72518",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The two outside links, send on the left and ack on the right, frame the diagram. Access into 東京 API 9 fits beneath gateway 8."
     },
     {
       "id": "5eedf00d-cycle",
-      "svgSha256": "e1083ad7bc775ffa7643303b85e1133b4678589ceef141ac7c962ecfc4098228",
+      "svgSha256": "e65a1c68d8fbdb3c863ab8a08b1518c45ed0e9f3b7b84a228293186e7633b1b5",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-05.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The long retry from Event journal 10 crosses open space between rows. The straight return from 東京 API 5 comes in just below it."
     },
     {
       "id": "5eedf00d-parallel",
-      "svgSha256": "6c10ebc393cf77c43a91360f3817ab76e602b8871b1c144c24270680e3074345",
+      "svgSha256": "705b967936de74bcd76f808c20c4041e58fcba2b27398d3d6fbae7aa0146793e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Three parallel tracks enter Event journal 9 from gateway 5. Only the middle one is labeled and retry sits in a gap on that line."
     },
     {
       "id": "5eedf00d-tree",
-      "svgSha256": "4eb5a0eb537b262fa146c223b3937258f4b317d16c8dd00bf0ac17648b9a0f42",
+      "svgSha256": "3dd67728972ba6231776d7678cd664a00e14b9383681f6c170b173e35345172c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The wide bottom diamond takes extra horizontal space. Gateway 4 remains centered above its children and the smaller right branch stays together."
     },
     {
       "id": "5eedf00d-two-stage",
-      "svgSha256": "162d75a9bbc5a827d65d88eea7b9a0087398160c796136bab1e26696a074b7df",
+      "svgSha256": "900369f283016c1a58eb26fa4ec36273f4bf5e059bf47fc35db72732365d6568",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The two read through arrows to Workers 1 and 4 line up. The label at the start of Region B clears the vertical turn out of Dispatch."
     },
     {
       "id": "5eedf00d-sparse-mesh",
-      "svgSha256": "b7bc91d696a506291863e52376d037744269f2380353e2e6ff7fbfaba53a1c75",
+      "svgSha256": "25f3d60f36be7b16c80e6df9ac3136fdc186adb62ea2069b55b5625461c5df0b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The two access checks leaving Service 4 toward Stores 1 and 3 start close together. Their marks are offset enough to read the two paths separately."
     },
     {
       "id": "5eedf00d-branch-join",
-      "svgSha256": "c3386e8f5d6428b022b85b03ca541d9e3d8839bb88e20294dd55a4dfdf377969",
+      "svgSha256": "c10ad6c5af1e37d875dfce7ef7880f3f878c848cca1f2a113804f6c0037ddbc2",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The second stage runs toward the left. Its two arrows arrive on distinct sides of Merge 2 and leave room for the turn into Allowed 3."
     },
     {
       "id": "5eedf00d-scoped",
-      "svgSha256": "6d93686c2e3a599be6e94ccabbb51186de1e0c777715d4123ada00b389e3ca19",
+      "svgSha256": "95b9f9bba9d9fc271cc056fd35ef1a74ceb01cf06b9af213c782ba529a564832",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-01/exploration/sheet-06.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The two regions share the same three columns. The long ack back to West stays above the jobs arrow and clear of the worker."
     },
     {
       "id": "10293847-dag",
-      "svgSha256": "9114734bce67b2b9b97c04843cd3b0a69bb7de6c099545462ba9ec4e392d3a87",
+      "svgSha256": "7553cd15acb3a8ef69cf3c454168ea13c735ea9a1c02e9506437d56db81ba1ed",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text. Also inspected at native size."
+      "notes": "A small break in the vertical ack from regional gateway 9 leaves the retry into service 8 intact. The two tips at 東京 API 10 stay distinct even at this junction."
     },
     {
       "id": "10293847-cycle",
-      "svgSha256": "84277c06682b5d119186ec21c6c97ed226b29bdb96ac19e79b119201b600cd7b",
+      "svgSha256": "82bc7fcd239dd197c4e8a6536d8b9def2da2138ae5a01f2fa7a7be83951d6e69",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The two send paths into service 5 have distinct marks. The outer ack contrasts with the shorter ack into gateway 6 at the bottom."
     },
     {
       "id": "10293847-parallel",
-      "svgSha256": "c802846d5d34e7a8c4c02c16a5c3a7e828d2e9046b8bd52ac7f3643c4785ca39",
+      "svgSha256": "0fe4d154dfc7dc7ecfcc60be7b1a889453b7e1a062e4ce94fea1c01bfcd02fa0",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Service 10 takes arrows on four sides. The long retry from Event journal 5 sits inside its vertical run, away from the pair on the left."
     },
     {
       "id": "10293847-tree",
-      "svgSha256": "6e7862b3da5e6c16d4bf28cbfe180602c4e39c6b05c2990c9cbaf8b943a46f86",
+      "svgSha256": "9d39229825ef9a0e8ad6f7e1f8e5854b5225fe5150a0f32815196dd56031969e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Four grandchildren fit below 東京 API 1, with names wrapping inside their boxes. The two leaves on the right remain visibly grouped under gateway 2."
     },
     {
       "id": "10293847-two-stage",
-      "svgSha256": "b6b53d96ffab658b2ef306c0374af3d0b70bbe0d1abc6902c0feb455e1df40e7",
+      "svgSha256": "13073a718a7e5130ebd230f8b47a24b9b6685333b4cbeaffd46648e61b9e6889",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Region A has the short ack above send. The longer access label below the last output of Region B has room for all three lines."
     },
     {
       "id": "10293847-sparse-mesh",
-      "svgSha256": "299e1274b7c742e2e48d65bae3864b4b412a02476601f2f1c63948653bd28983",
+      "svgSha256": "6589a0286900af914d5cb3fa9303e2e72dcd5968b6c4d34e3b54dc4ba43d4cb2",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-03.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The long access check to Store 1 runs through a gap in the middle row. Its short counterpart below has its own stem into the Store 4 line."
     },
     {
       "id": "10293847-branch-join",
-      "svgSha256": "e5eb3b10c6cd480fa9ff8abfc45cef214bca69f338ad59b1598393e06f235135",
+      "svgSha256": "e0ad3063c3448d2cce77c91c8222c2f8ebba47c29644fb1cb0e370bcee30c817",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "Three decisions fold into the page. The two retries below Allowed 3 are on separate horizontal runs and the exit stays clear of the lower merge."
     },
     {
       "id": "10293847-scoped",
-      "svgSha256": "0553ee81f1c042126f3b420bfe2fcce6d0d8519ac0046b14a9eff4708b1a97f8",
+      "svgSha256": "f32dfd35e3e4f3a86b4161493f8bae6cf64d5f97bd5faf95140419cb4ec5104f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "Both send paths start at Client and reach matching API boxes. Retry is centered in the clear strip between East and West."
     },
     {
       "id": "7f4a7c15-dag",
-      "svgSha256": "e42d414121e77e4ca1ba82b9e06453dd7c48ad6c54abc30b6852263a47e571d3",
+      "svgSha256": "7cf4ff0b65a584b635bbfd7542c76bd867b326d194acc8e83ca8358fcdacd61c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "An extra line across the middle makes a crossing below API 7. The line break stays separate from the two validation labels above and below the cylinder."
     },
     {
       "id": "7f4a7c15-cycle",
-      "svgSha256": "4de638ee382299ad330a8fa6da02ead824d1900db435240862e99178178ba000",
+      "svgSha256": "884d77a332e97966448c9333dd40592210ce6642d4042371b63820202844b88c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The high retry from service 7 to Worker 4 has its own lane. The tall send on the right ends below the read through from API 1."
     },
     {
       "id": "7f4a7c15-parallel",
-      "svgSha256": "c671a41e34abad4b20a6e7e4012b37522e795f2572c8e4872ca309b5fd038ba6",
+      "svgSha256": "5c17a60b9a0e57f0ebc487ddd07f368350297ddced91ed3819425fee5901f49c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "At readable zoom the three arrows from Worker 3 have a clear middle shaft between ack and retry. The open lower right leaves room for the longer route to API 2."
     },
     {
       "id": "7f4a7c15-tree",
-      "svgSha256": "49c78f3144edd4ef3879dee7270e6dff7107507b2baf6596cf14ccad29e544ed",
+      "svgSha256": "a659275d73d31ab0544e76197a2a0be94d35c7c5da625a2a5602498f58694f07",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-04.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The outer branches finish at different depths. API 1 has two drops with separate inline acknowledgments, while the shorter branch on the right ends with an aligned queue and diamond."
     },
     {
       "id": "7f4a7c15-two-stage",
-      "svgSha256": "8c7b7a911b220f29c20351c8e0508bca6537d09b5a51add3910b76a52f2c5d75",
+      "svgSha256": "94cfeb11bdd523ea601d6448ec318d359d2396215bcb8164b30e5eed362f1236",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Even with three read through labels in the middle, the different arms to Workers 3, 4 and 5 are clear. The two retry labels occupy opposite corners."
     },
     {
       "id": "7f4a7c15-sparse-mesh",
-      "svgSha256": "0a5dffe31a095d713cdd4b53e1822904b0489df9f644e12ef72cab3043ab4342",
+      "svgSha256": "46bf801cb79931f62a6bcd749392a79a95a7eed09dab073d5ce1549633311516",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The extra store at the bottom right extends the frame. Its outside send appears in a break, leaving the two short vertical arrows at Store 4 visible."
     },
     {
       "id": "7f4a7c15-branch-join",
-      "svgSha256": "c10207d355bd95b2f475687018bc28756bf5d42faa3d5d10f5ae3e4f7d6e42c1",
+      "svgSha256": "42c8db9e6e536d4de3f714d161920f8f61b6f450a849d3385b7de9d224a125de",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The path through Process 1 has ack on both ends. The read through drop from Merge 1 stays to the right of the upper return."
     },
     {
       "id": "7f4a7c15-scoped",
-      "svgSha256": "2e3340591deba24f5ad21a32240bbfd2dd2f2c7c7ef2780145e1bfd270c5b2c1",
+      "svgSha256": "67f78c4c27c10f350f8593d08256db715939a78ae746f2c673285439f646d4d4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "Both queues have straight jobs links. Send and read through identify different branches out of Client, while ack labels the longer return over West."
     },
     {
       "id": "91e10da5-dag",
-      "svgSha256": "115663c8cb2d508ca210731c054fca54d109391ef4d3db090a6884025d46f439",
+      "svgSha256": "f73a8d0c22501f33f8626fb7f77df7db38910773b86428e94133c7e47d63825a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The outside check into API 10 is a long detour. The horizontal labels above service 1 and below Worker 3 track the two perimeter paths."
     },
     {
       "id": "91e10da5-cycle",
-      "svgSha256": "9c11d5a269434d561e6e728bd96849c903a24572ec6f24b2abd51a14783b63f0",
+      "svgSha256": "e4e55020711571fc2a2cccfcb782df5aa28c78efda5d8187f579f1b1be313983",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-05.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The send from 東京 API 5 to gateway 12 takes the long way around. Its lower turn stays clear of the straight link between gateways 11 and 12."
     },
     {
       "id": "91e10da5-parallel",
-      "svgSha256": "49dcacf4fbad18ccd0301030f13ee682f99c3d0fe16d173bb26289e48c9fdfae",
+      "svgSha256": "89ff2781c8a797b020e08168e6ba7bd245129dc70ad26231ebe61083d8af5ada",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Worker 12 occupies the middle of the drawing. The retry, ack and send routes from the right use distinct entry points even where the last one bends up from API 8."
     },
     {
       "id": "91e10da5-tree",
-      "svgSha256": "f0a783446498393233682f6598428137bf6ea63b08c3988624ee2a9afaa7aec8",
+      "svgSha256": "7d25478ab1f5a2cf93736cf4abafe5cbb3e7a79a2168d317577d5a0f58acb1b1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The tree opens to the right. Service 4 has a direct line to 東京 API 10 and the split under gateway 5 keeps the two event journals together."
     },
     {
       "id": "91e10da5-two-stage",
-      "svgSha256": "91876c0a011770cbfaacd7428285372e50a9e348d33b21d90e18de6406710512",
+      "svgSha256": "8a68f3e4b0d3a119d808f874d1027dcc64756e10596183c0ec797cad87bd61bb",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The straight paths through Workers 2 and 5 sit at matching heights within the two groups. The repeated sends have separate stems even on the last drop to Worker 6."
     },
     {
       "id": "91e10da5-sparse-mesh",
-      "svgSha256": "d78274bee1d78351f6a212c58faccbe76f59655a8bda03c89a37ce4f3d67898e",
+      "svgSha256": "54ee2f84d764ae7f6cc6ac547b2ba14a4673f886883b27b7bfd6d275f24f66c2",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The long read through arches over both middle columns. The two lower acknowledgments enter Stores 3 and 5 from underneath, clear of the shorter retry."
     },
     {
       "id": "91e10da5-branch-join",
-      "svgSha256": "4cf7861083bcde5f5fce28171e5e0e18276790d36d4f49429933a5e40f574bd0",
+      "svgSha256": "ba878b58d9c0ba3fa178ea293d2feb50db6a79db645e09655954d94271a63afa",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "Merge 2 has retry on two arrivals and its exit. The horizontal pair lines up and the last retry connects to the drop on the left."
     },
     {
       "id": "91e10da5-scoped",
-      "svgSha256": "867f5fab41354c7528309baa3fb8f5f2ff684861ebc55156c197b8627334fb27",
+      "svgSha256": "53a86a49a1ffc8fa5f3fa4720e6c49c331de23bd13b41612d19590c341a0856e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-02/exploration/sheet-06.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "Retry approaches East just above its line. Ack stays in the open space between the return paths and send sits above West."
     },
     {
       "id": "abc12345-dag",
-      "svgSha256": "b5875000afd0b68a145fa7cbf6581c7070bed5b09fbae62cb01caa7004f4c043",
+      "svgSha256": "ab39e2698c1de6367737c92992c56d0dedc63b83ba8f373b03720ab752defcc6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The right face of API 6 takes three arrows. Retry interrupts the first vertical shaft. A sideways mark identifies read through on the second shaft and a downward mark identifies the other read through on the third."
     },
     {
       "id": "abc12345-cycle",
-      "svgSha256": "8cd5486b12bbbeaa5831b1a976f759a2450ae03e71424acad3e05d58a77fdcf9",
+      "svgSha256": "68cbee504b129285c0609b84e1fb52a57a246ce39c10cfa3af58518b10272d32",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths. Also inspected at native size."
+      "notes": "A small check loop sits just above 東京 API 0. The longest return goes over it, with a visible band of white space between the loop text and the route."
     },
     {
       "id": "abc12345-parallel",
-      "svgSha256": "c00484d83caaf794cd21e81488a358fb6141abac78415916feb6ad7c2af92571",
+      "svgSha256": "c81a52bd888b015e9c692a6e9681cc92d5676c65e14105c9854cc9db2f656ffb",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "The concentrated arrivals into Event journal 10 divide into a pair on each side and three above. The matching retries from API 5 use outside labels."
     },
     {
       "id": "abc12345-tree",
-      "svgSha256": "fc497cc33f0b1517dd1732ff2aafbb7bbf499378080a4cb018313495a7d358c8",
+      "svgSha256": "9c67ea813ce54f886433f1498ba702f837ac9e14404d5d5e263d1ca04056fb0a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Regional gateway 0 fans into two unequal subtrees. Worker 3 and gateway 4 have ample space for the repeated access checks between their leaf pairs."
     },
     {
       "id": "abc12345-two-stage",
-      "svgSha256": "c766ec99a126fb8864818bbc760c58c1c875b36fdf8f27d11b1a49aeddcff412",
+      "svgSha256": "b4b99dc5d3ce753d114a8e096c63c3ac8630b58d4f0f3c19258d4dca8a463113",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Even with consecutive three-line access labels at Workers 1 and 2, the first row stays clear. The two send marks line up between the regions."
     },
     {
       "id": "abc12345-sparse-mesh",
-      "svgSha256": "ae1dc8f2b3c6343d14708ae65fcccdb79334f08b53923c8cdc22dab4c4bee79b",
+      "svgSha256": "f032c96fe198bc0f7e8adf43c5c9353e8864ee2b4d7e008dac1b98ddd1aec8ed",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-03.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The long check from Service 5 takes a lower route before turning up to Store 2. Its extra bend leaves the straight arrow into Store 4 unobstructed."
     },
     {
       "id": "abc12345-branch-join",
-      "svgSha256": "06bececf431222c672a9c20fd20fd770269c7db89e0ccb9b8f74e2963dbed985",
+      "svgSha256": "85a70759e3f99cddc3e3244964e85ea971c909d7442b41ec04f2043ab9b70658",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The sends around Merge 2 sit on two horizontal arrivals and one vertical departure. The lower check wraps away from the turn into Process 3."
     },
     {
       "id": "abc12345-scoped",
-      "svgSha256": "a9cb24727f9d55656db50f9f464143404d657ae3011b8545958a4a1a1c75d807",
+      "svgSha256": "7d1457e5c80acb7b62b61344b92d5f4b399590deeeeb50697f38b43e356503f7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The read through above West marks the longer return and the second one marks the transfer to East. The client access caption remains outside both groups."
     },
     {
       "id": "13579bdf-dag",
-      "svgSha256": "0ab0a08b379abd58280dd572d71c49a5d568587551ee7470fce28cd675fcc995",
+      "svgSha256": "b4afea766fbe81008df01eea953140673d94c0018e9163e46ed41a2e8991c62e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text. Also inspected at native size."
+      "notes": "The four crossing breaks and the two nearby access labels below Worker 4 need a closer look. At full size I could follow both tracks and distinguish the right return from the elbow by Event journal 3."
     },
     {
       "id": "13579bdf-cycle",
-      "svgSha256": "c54af47309e06b7c1b3fa1826725a5b0fb46b57d84437af38a135230899dec04",
+      "svgSha256": "c0250c0a051f5753648629025001d3b064d2415bfb58c9d87cec00b0052a960a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The three service columns expose the central ack back to service 1. The lower send takes a separate lane under Event journal 5."
     },
     {
       "id": "13579bdf-parallel",
-      "svgSha256": "3bd4c74c67c907ae06c02fa7d1f11f71cecbbeb33280d3d993a921ea4f4666d3",
+      "svgSha256": "d2ee870abcc962dcaa31727bc7ef4621548395e2cb459b652e820a6aaadbb9bd",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Event journal 10 has closely spaced arrivals on both sides. The two ack captions from API 9 use a stem and a gap respectively, keeping their owners clear."
     },
     {
       "id": "13579bdf-tree",
-      "svgSha256": "693110119729cf3b90dd03d72597a7bc65b51bba8782f4c545ecf56257f6dc87",
+      "svgSha256": "ec9fd4bba27ecfa50c0807905e3b6d1be3fbf633dcce422147f1c190e6f2ebdd",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-04.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The two access checks at Worker 1 spread to either side of the parent. The right subtree uses shorter ack labels on the drops."
     },
     {
       "id": "13579bdf-two-stage",
-      "svgSha256": "7d25f880988ad21c58fb4587888d755eaa20d2114b0f56908a9c206f3e980f46",
+      "svgSha256": "bfed75b8d2ce1fa95259656ab816c49623579aadf714454d3d5d09af70c79ac0",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Region A leaves room for the multiline access check above Worker 3. The lower retries align with the arrows into Workers 5 and 6."
     },
     {
       "id": "13579bdf-sparse-mesh",
-      "svgSha256": "ca859c1cd2fab11c141ddbda89ebcb4114678bef3e5b7a3d2163e0ff164c2d1e",
+      "svgSha256": "df2f776eb3f25757feed582b1f9a9b7623cca6f30e4c3730ec99abb17df3cbbb",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "Service 3 is central to four stores. The extra turn up to Store 4 goes around Store 3, keeping its send mark on the right."
     },
     {
       "id": "13579bdf-branch-join",
-      "svgSha256": "5b809360669287dbfb1a3241b9098dec887a549db9479b0db75581ba0043d2e5",
+      "svgSha256": "815e82e717244fafda2b9412b8c5a5deda914c378ef3e639b7d51c006b1340a9",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The final access checks sit close to Merge 3. One mark sits on the horizontal approach, the other on the vertical exit."
     },
     {
       "id": "13579bdf-scoped",
-      "svgSha256": "07a7b83d8abb6c9aa92351a7cf95cd9155950a45dfbf3cbe51537401ae730c18",
+      "svgSha256": "72220df5f9ab17db1a165e13fb76bab83d5575ce7e8c5d05f5f7b13ab00abd65",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The two access checks are well separated, one on the Client branch and one on the link between regions. The far return runs above the West queue."
     },
     {
       "id": "2468ace1-dag",
-      "svgSha256": "5d076d95456a1b6cdb0b01d1efe5e7d875b38df5c54635045093681d1c11f58a",
+      "svgSha256": "8f385febed46c36a6963480ed188f7ab24ee7ee1dc0005615895b3862ea6f5be",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "Two retry paths have vertical gaps of their own, one left of API 7 and one to the right of gateway 8. The unlabelled return from API 2 uses the perimeter."
     },
     {
       "id": "2468ace1-cycle",
-      "svgSha256": "d7cc4072c6bb18a4df941facffb117144883cb1ab66c6ddf550c80731aeaf32e",
+      "svgSha256": "55356080311700d886ebb5e1967743110d371345a3b8536d8c975ee6481a06b4",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-05.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "Retry runs up the far left and send runs up the far right. This costs extra width but leaves the short steps through Worker 3 clear."
     },
     {
       "id": "2468ace1-parallel",
-      "svgSha256": "d2296ae5722ca4e72f696b4d58c8624c5d34ec7ac231fabba89b1efe68f40b30",
+      "svgSha256": "521682e1edf4355599e54bef92ed03ca86c2a42cdfc48567670440a333c95bd9",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Seven paths arrive at Event journal 8. The read through mark below it is close to the arrowhead, but at full size it stays separate from the tip and nearby access caption."
     },
     {
       "id": "2468ace1-tree",
-      "svgSha256": "f9288dedb36744186ebcedd087194f54d452480168dc892f546a6e8ab6e62bda",
+      "svgSha256": "e44d5d6baff2014e93e2f9b57d6ccf0124a937dc8997fb35843a790eb729df04",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The two middle cylinders have branches wide enough for send and read through. The leaves stay on a common row even under the smaller right subtree."
     },
     {
       "id": "2468ace1-two-stage",
-      "svgSha256": "3994371d6150767d101b6462424f6c7574d7b79eeee7c16cf67b2a5d6689da99",
+      "svgSha256": "1bbaf27f1cd2367a61ff3ce7912e45dfd482887bf6a96ce79aa8d78b54af9163",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The matching checks out of Dispatch sit above their respective arms. The extra check toward Worker 4 has a separate mark over the lower group."
     },
     {
       "id": "2468ace1-sparse-mesh",
-      "svgSha256": "2f3add63086f4eecfbc94a78100a516c92c6f709a030900f477cc054bc27fc02",
+      "svgSha256": "8d7d9ff262d4d9666517173f3c3341d4ed9f7dc2050e25090fa9d8d853293d3a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The long connection above Service 1 enters the top of Store 5. Both access captions fit on their own shorter runs to the right."
     },
     {
       "id": "2468ace1-branch-join",
-      "svgSha256": "33d9fc8f2385196a479a05dce676a0986a23c0ec808e450e2f203e30baef1df5",
+      "svgSha256": "6c89dcbcd3b929feaa1bed118db75b59f203d0b5ee802e38857514185a417e54",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "Four identical ack labels surround the final branch. Each is centered on a different segment and the exit caption has clear space to the right."
     },
     {
       "id": "2468ace1-scoped",
-      "svgSha256": "54eddb62b109fca83ee83d8e68316d18ce15780e7aee5c22fc9783b26e147a38",
+      "svgSha256": "0439d3292dc2037bc4ad9ceb19c7244f7b96c7eb36d680339453edbb2382a0c6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-03/exploration/sheet-06.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The path over West loops from the far side of East. The read through label follows the shorter transfer through the space between the two regions."
     },
     {
       "id": "8badf00d-dag",
-      "svgSha256": "4d0e740799d2d547bc563c63c348593c4c38bf036364ce33bcef6c6a2f995d32",
+      "svgSha256": "12e32266534ce111198658c8cfcacc40bc135e6de9c3feefc030435856e439c9",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text. Also inspected at native size."
+      "notes": "The full drawing is wide. The long retry runs alone under the first row and the paired access labels below 東京 API 4 use different vertical lines."
     },
     {
       "id": "8badf00d-cycle",
-      "svgSha256": "4461b22253392fac5cc8e6d29c478d659c6296b0b025cd5579b7cd13a84d2767",
+      "svgSha256": "aecad92668076663d3dce7e2ff8ccf4197830e8b1a798887fb6ecf8083771011",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The loop around the perimeter leaves enough space for the inner access checks. Read through breaks the vertical return into API 9 near the bottom."
     },
     {
       "id": "8badf00d-parallel",
-      "svgSha256": "372f30934d7c3002f90e275f99c43816bdde3651000c9139fd6d7c164e3f5549",
+      "svgSha256": "7d5912450619c6e499abe760381e93c7ba4573301f344d49cee6c56e309b9c0b",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Ack and send use gaps on the two upper arrows from Worker 7. The third label wraps below them and stays clear of the arrow from Event journal 5."
     },
     {
       "id": "8badf00d-tree",
-      "svgSha256": "5e0aa248bd7b9d1f86efd9d7497c9dba0784eb9c79d1f36ac7250e2089fd0b58",
+      "svgSha256": "760c0b1a998e5781b23105be5cee4159acce9a6de155f5fea78bd47753171dc1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The two diamonds below Event journal 0 have matching retry turns. More width on the left accommodates both lower branches under gateway 1."
     },
     {
       "id": "8badf00d-two-stage",
-      "svgSha256": "99636849a179c117a29a53f8065f9268a7a8090fa2021f6baea029711a301383",
+      "svgSha256": "75a3994b0fb7191567866dd8a48517574758ee3a3bf6648bb47092b8403ed490",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Dispatch aligns with the center of all six workers. The lower access label sits outside the last branch and leaves Worker 5 unobstructed."
     },
     {
       "id": "8badf00d-sparse-mesh",
-      "svgSha256": "58177f28e94f1904337402c30246218266a7c4a07555ea8f780b3c7a7fe3af0d",
+      "svgSha256": "7515abb0a358337d6df8764123e1058a5066eace935a7c6c2c9acb201aaf2b19",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-03.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The two columns of services and stores use straight arrows throughout. The empty band above Store 3 and Service 3 separates that independent pair."
     },
     {
       "id": "8badf00d-branch-join",
-      "svgSha256": "5abf9d24510a21f734e159f67b40b97e48b810c0f35dd69fbec732115d27220d",
+      "svgSha256": "513c98405b8e3f08dfeca449ed46ebce1efd517b82cfbd4b7dee057652ab9e85",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "Access checks to both sides of Allowed 1 fit without colliding with the diamond. The reverse row keeps its two retries and reads aligned."
     },
     {
       "id": "8badf00d-scoped",
-      "svgSha256": "be07903d6545d780df00b88a623d9d422ca24c0b283cd44a80031c840f4b3434",
+      "svgSha256": "676ba199fac1776386df50e75316927281e7c522186d4466016fc03f61233c40",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The two read through labels share an approximate horizontal position. Their marks distinguish the outer turn over West from the middle link into East."
     },
     {
       "id": "6c8e9cf5-dag",
-      "svgSha256": "bdd0aa84b784a59ff02537bd19c41fa2ee1dc7a13f29789e39e3166c674faf32",
+      "svgSha256": "109616f2f65807d068081ce473497fcffa67d4b793a92d960df91f2d48ae34e3",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "Gateway 6 has arrows on every side. The two long returns from Event journal 4 follow separate levels along the bottom to gateways 6 and 8."
     },
     {
       "id": "6c8e9cf5-cycle",
-      "svgSha256": "e2136737789f16d0fffb2ee29fd9c090d4bae60b689ad8184370c4a7d05eb994",
+      "svgSha256": "86133cbf791a4e70d87cd61f92a39ef242ea4b4ac1c6c04f7e0da41401dad650",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The short reverse send between 東京 API 1 and service 0 sits below the access check. The larger return through Worker 7 uses a clear lower row."
     },
     {
       "id": "6c8e9cf5-parallel",
-      "svgSha256": "5969ae807c12ad3b71fcd6037f675d6afca6e5d0ce68374db549417fa892ba85",
+      "svgSha256": "686794a841df2b08fcf95bef87ccef162e51725f9d52f484a5225705ae164526",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Event journal 8 has seven arrivals. Ack and retry occupy separate vertical stems above it while the two lower retries approach on different faces."
     },
     {
       "id": "6c8e9cf5-tree",
-      "svgSha256": "5b0d96687b5ba5a391b0c51a80e5b1c20982b2ae263c73dfcc11791901d31c36",
+      "svgSha256": "f4ae1df0c7109e4c90eaf22cc8ae313e0d24608110ab6c0e508a1b1c031c3324",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-04.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Service 1 spans two pairs of grandchildren. The small elbow into gateway 10 keeps read through clear of the taller event journal title."
     },
     {
       "id": "6c8e9cf5-two-stage",
-      "svgSha256": "7f123156db8e5d3251e57d78cae524a5053a04e0014d253ddc7bb14de8f6fa0a",
+      "svgSha256": "ef1b80db9c815570b090bcfbe72bbf0386919f21afe9c44e3da88a07bd64864f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "Send to Workers 1 and 2 occupies one column. The access check on the Region B line to Worker 5 still clears the upper ack."
     },
     {
       "id": "6c8e9cf5-sparse-mesh",
-      "svgSha256": "8fa931fdd3feb0b6808cca3ada5aba980feff16c548f08d9855c01e84e679f0d",
+      "svgSha256": "096a7141c384772f20aa8ea5fad4fd67397f6c60159c5bd85e57f283b4fd92a2",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The long retry wraps under Store 5 before turning back into Store 4. The ack above it has enough space for a gap on its own short run."
     },
     {
       "id": "6c8e9cf5-branch-join",
-      "svgSha256": "91eaa83c89049ee59d7f116e13f2eba64b641a0a3ab0781c0aef2a5d42976093",
+      "svgSha256": "aba7ba3fb7881a882a01d9d9f05c42e6244edae10f3d07c7ba6f839ada966045",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The checks for access beneath Merge 2 and beside Allowed 3 stay in separate bands. At Merge 3 one ack marks the approach and another marks the exit."
     },
     {
       "id": "6c8e9cf5-scoped",
-      "svgSha256": "0d68bfed6931e253c9bd15a6ad5fdb0719f6dcf530b321ebdb58f431ffef1861",
+      "svgSha256": "b2c04def137cb441e61f452585b5005dfc44a30dd424b76483a028933302129c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The matching read through labels line up on the Client side. The third one sits on the outside return at the top of West."
     },
     {
       "id": "a341316c-dag",
-      "svgSha256": "bfbcc3e9405b5a63a095173b84ee0dfc810e3661dd30750bb0f90d60895fe47b",
+      "svgSha256": "81bf25ac6fe510f84cd6d8f89b453bed787e25dc37b333f984dcd29f40aeffad",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The grid puts service 4 between two short acknowledgments. The longer read through crosses over Worker 0 in a single top channel."
     },
     {
       "id": "a341316c-cycle",
-      "svgSha256": "fd13d91d5769cb5fc7b4f47fda2111b970060bb4524e4e3ff19872438bf2774c",
+      "svgSha256": "8d386259704f569516a11997d1dde5e9755a45ac9f3bf6871b86bf9c16aa5185",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-05.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The send paths into Worker 6 and API 1 run close together at first. Their elbows separate before the lower label and each arrowhead remains visible."
     },
     {
       "id": "a341316c-parallel",
-      "svgSha256": "07f3ba10b6944a96f8b61090fce666a82c4abe1fe9538229d05ab18e573d2b78",
+      "svgSha256": "2cac8eac6f3f8a3840da860844a58b6507948288abe311c756b7ea116ad432e0",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "Four arrows enter the left side of Event journal 11. The two identical access captions use different marks, sideways to the line from Worker 8 and downward to the line from Worker 9."
     },
     {
       "id": "a341316c-tree",
-      "svgSha256": "f21ba38771d88b365ef0e421495011515dc409c704cc7f3ea90f713a885b567a",
+      "svgSha256": "b70df2627d31eac5d38ce3f191d620f0dda6eb4f817b316876c2c9527dfe6e67",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Several long labels repeat on the left subtree, but each fork gives them a separate vertical run. The six leaves sit in one line."
     },
     {
       "id": "a341316c-two-stage",
-      "svgSha256": "4d5e0e036161eee98ee77fb65b7c50b544d6f90027dfe527b707601c927a48a7",
+      "svgSha256": "8bb819fd7170d5b88eb3376680d60624148f6ecb7281544a3bf03718b9dd5a63",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The access checks between Dispatch and the regions align. The upper retries are centered at the same height relative to their worker arrows."
     },
     {
       "id": "a341316c-sparse-mesh",
-      "svgSha256": "ca2986a8914995cc998dd87a01248b523475abef5280c39f7303aacb23c1f1a0",
+      "svgSha256": "cf3517b2e7a458f75adb493c3caf3f6e5e719aa9c6fd18d56c8492dbb1719413",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "Service 2 reaches Store 1 by the outside send over the top. The nearby straight arrow leaves the left face and runs only to Store 4."
     },
     {
       "id": "a341316c-branch-join",
-      "svgSha256": "4463640bb0a7e6582f222413c6a9150f7757b3d88c3ec1a2d67cf143b4f26ca6",
+      "svgSha256": "ad679dce8692c0e80949f1ea2a677f8cd4b3d964c57e645c9298c65fc90da639",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The two read through links enter Merge 2 on different sides. The final retry has a horizontal mark going in and a vertical one heading out."
     },
     {
       "id": "a341316c-scoped",
-      "svgSha256": "edbaf2d7c62ad910410cda91f8c9e9955ca4544b2b4f9990bccd4ce79a076fec",
+      "svgSha256": "fc261e8ef5a86661e4b65b6d97e888ec0584f445a4ed121daf9568e3ab25cc89",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-04/exploration/sheet-06.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "Three checks repeat across the two regions. The pair beside Client shares one column and the inter-region check sits in a separate band."
     },
     {
       "id": "deadbeef-dag",
-      "svgSha256": "4ebee2738c60c9832615c0ce40c31b960f8085d01199a66729e9ba0bba5fad97",
+      "svgSha256": "a7c75eb5b1f80978b4de10eedf2d8bdc8362d1e75910c60bb7d7acff4d630496",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text. Also inspected at native size."
+      "notes": "The two crossings beside Worker 8 need zoom at page fit. The vertical connection continues through both and turns into gateway 7. The mark under read through sits close to the bend."
     },
     {
       "id": "deadbeef-cycle",
-      "svgSha256": "805e37297166888a906dadcbdddfef2d8776ca9934a04f9f7317be08690546b7",
+      "svgSha256": "540ed596628e7c1fd0edfa90373e12d966bde38c3c1bef63ed464a7b3257f66e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "Event journal 3 has a small send loop along its upper edge. The two retries that pass it on the left bend apart before their labels."
     },
     {
       "id": "deadbeef-parallel",
-      "svgSha256": "66e4bb6206fd52f29fc9231e0efd7f42d2e621c214afc10838de4c5d3cce0699",
+      "svgSha256": "cdb1517b0011f302f6b2c34738904b2371803d1f3926ec4b69f04a128d914164",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "The checks leaving the large diamond flank their pair of arrows. The two arrows entering gateway 8 from underneath keep their labels on opposite sides."
     },
     {
       "id": "deadbeef-tree",
-      "svgSha256": "f4d8341fdc220a38f3b64630e1738a8d77cfbff6b59809f637110ab2f561dd02",
+      "svgSha256": "474b94a80f7a561feb181362185103624784d4cc8409adfcc169e3c961ca025c",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The two diamonds under 東京 API 1 share the same height. Extra space below Event Journal 3 keeps the last two arrows straight and separate."
     },
     {
       "id": "deadbeef-two-stage",
-      "svgSha256": "96059ac11756f8d97e23197e7a2e0db67f48a56145b48c16fe487b0969bac021",
+      "svgSha256": "2896916f51a1544af899bb3c3ddb9b6775de76d6e389aa75d3657d8300f47ac7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The higher group has a multiline check just above the arrow to Worker 2. The lower group uses that space on its incoming line instead."
     },
     {
       "id": "deadbeef-sparse-mesh",
-      "svgSha256": "18844074a6123c26fe885ad2949d455942e034181b9f9ed1dd3bfe88389e0001",
+      "svgSha256": "69f997f904efb0a4e8ea306f7bab29f38b33089307272c5bbcf81643ecdcda99",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-03.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The outer vertical send to Store 2 and the inner send toward Store 5 have their own gaps. That leaves room for the access caption on the right."
     },
     {
       "id": "deadbeef-branch-join",
-      "svgSha256": "7a2a6ab32ea1028f10d579dbed4d0572c5c469275c2af3ac570b76ae77aeebcf",
+      "svgSha256": "38fac64bb82fdb9b5c86ce71c6cb1c30eee0353d62ffd92ee6230a0640e074bd",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "Access into Merge 2 has a mark above the horizontal segment. The separate text left of its drop into Allowed 3 fits in the wider margin."
     },
     {
       "id": "deadbeef-scoped",
-      "svgSha256": "5043d337a54f618551da200a57992997293b81dccf51287aebda4ed6fc5e35e6",
+      "svgSha256": "24251c515e6cd589c552220d0e9376d9f5c3d97149298c24ba3847eefbe7f3f6",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The first read through sits above Client, the second above the West worker. The returning line crosses the two regional borders without obscuring the headings."
     },
     {
       "id": "41c64e6d-dag",
-      "svgSha256": "2459f36e27e69d0fd6e41514b46597d73c28e01c242d10070ad9b577b3362820",
+      "svgSha256": "235bbbc2e1177d5abb12725f3665795d975eeb9c540e535836611f04f5c3ef8a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "Two read through paths take long routes to service 8 and API 9. The text stays clear of the closely spaced arrows at 東京 API 7."
     },
     {
       "id": "41c64e6d-cycle",
-      "svgSha256": "7a4d27a196d60950f1d2b477f122d1d73cd90ce2d447356970ac4fc8f55cdfe2",
+      "svgSha256": "8498e81c1b79534b9b8e1064cbca2b82dcbed65972984643912d655d3e323bb7",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The ack loop on gateway 0 sits above its outgoing send. The second ack approaches 東京 API 1 on a different line from below."
     },
     {
       "id": "41c64e6d-parallel",
-      "svgSha256": "6388b5d1b4d7e74eda20be3f1fda7b73a33dc80c72b44eb2f5ae0656d9eb28d5",
+      "svgSha256": "fc0f92d46e0d2ecd527d147b7a498dc9e0355cd32a154a64a17eb32def7fc764",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded."
+      "notes": "The three drops from Worker 8 have staggered gaps. Spreading the other arrivals along the sides keeps the crowded corner at service 9 readable."
     },
     {
       "id": "41c64e6d-tree",
-      "svgSha256": "d9db0333466e1d1129d3d29cea868f86df49d615317fb0e7ad074405b6880870",
+      "svgSha256": "5c6b15315ad0a76646b2a2cd7bc4d04a7665857d4fee4f7743c9a76250fe9d32",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-04.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "Worker 0 sits between two subtrees of different depths. The lower validation mark sits outside the right arrow into Regional gateway 8."
     },
     {
       "id": "41c64e6d-two-stage",
-      "svgSha256": "1b82279b46e1509efc5f17ae56fbcfac468d69f5e3406dbad8cf695c919e819e",
+      "svgSha256": "aacd7c5b1a143df514453abcfb7d127e34448455aa3963de6b102be045d1d50f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The retries for Workers 2 and 3 align with different arrows on Region A. The three-line access check has more space below Region B."
     },
     {
       "id": "41c64e6d-sparse-mesh",
-      "svgSha256": "e894c8c8ebdaaeafa85864909b33964c22dd757e8c7653dc322a94ac6df8c8dc",
+      "svgSha256": "060178cb78ec6808b2b0a82b9bd6a5318790802c673701b94fdae0ed647c7dff",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "The two send paths to Store 4 run close together. At full size one label points to the upper line and the other interrupts the lower one."
     },
     {
       "id": "41c64e6d-branch-join",
-      "svgSha256": "c180c1ace52c483d53a38e44e71435dd47a8da20fa8134e24c7a6897d1986187",
+      "svgSha256": "f988b5c04e688e260fff338c704583ee23037d836e1edfd231d636b177722388",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The text is busiest at Merge 1. The two incoming access labels sit on horizontal runs and the third mark points to the vertical drop into Allowed 2."
     },
     {
       "id": "41c64e6d-scoped",
-      "svgSha256": "c389fe91ef58be2a453140927a081054864494803524997d9956480ae9baa77c",
+      "svgSha256": "21af17b52abed62cd385bb49ce0a59a7077df7b561f70b02421e4006db98f04a",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "The longer Jobs path in West places jobs below the line, leaving space for retry above it. The access check between the regions stays clear."
     },
     {
       "id": "9e3779b9-dag",
-      "svgSha256": "68c778f75607e5ea18b57aaf0ff167fe660a36dc3530faaeb6a80a5ebb186b29",
+      "svgSha256": "b94fb3a455d8ef02ebb573266c0f3c668927044d62f3bd38de3e05a63ac63b12",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
-      "notes": "The folded main progression remains traceable; bypasses use distinct attachments and outside rails. Dense details are judged at readable zoom rather than as tiny thumbnail text."
+      "notes": "The paired returns into gateway 8 use the left margin, while the return to 東京 API 5 stays to the right. The central retry has its own elbow."
     },
     {
       "id": "9e3779b9-cycle",
-      "svgSha256": "a7dcdbfb245818055e674c91eb2c916bbbdbbafd2b24ace91a915444496e6330",
+      "svgSha256": "3a6866679153325830df633fa332a608c68f3c78cf59c41def0ce2a19bb5fcf1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-05.png",
-      "notes": "The directed progression and return connections remain distinguishable, including bridge gaps at crossings; loop captions identify their own paths."
+      "notes": "The outer cycle is large. Two access checks on the left use inline gaps and leave service 0 separate from the send into 東京 API 1."
     },
     {
       "id": "9e3779b9-parallel",
-      "svgSha256": "a761e403f505447bbc95d78c2a061bf21b2c3d0ce44ec56beed2051c44d9a92f",
+      "svgSha256": "5ceca35ef2e367af3b6aaaa64ff66b68c6934c93121c8ce1a036d4248a52f46e",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
-      "notes": "Multiple sends remain separate through their endpoint legs and captions identify individual tracks, using local leaders when the channel is crowded. Also inspected at native size."
+      "notes": "API 11 receives four short lines on its right. The two elbow labels sit farther up their routes so ack and read through have room next to Worker 6."
     },
     {
       "id": "9e3779b9-tree",
-      "svgSha256": "716fdf72f3f2474f296456ca7f722e0d459fec14ec88b41aa996ce5a67af91cc",
+      "svgSha256": "6c1a2938541afdedc51852d633879e31c2b5a2dc753e575cb066a99bc1a0d89f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
-      "notes": "Parent/child levels and sibling subtrees are ordered, with separate branch channels and wrapped titles fitted inside their shapes."
+      "notes": "The larger diamond below API 2 ends the right subtree early. The gap in the send branch under Event journal 3 makes the descent to 東京 API 8 clear."
     },
     {
       "id": "9e3779b9-two-stage",
-      "svgSha256": "5a0465ea8d3a1af6c9d964725aee3381d80dab1c998718bcc86ae84417b59b24",
+      "svgSha256": "18e57c91858f40107c548dc1eacfc236b9c7ec9a2865be99a34c1d25f259399f",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
-      "notes": "Both region rows lead to aligned worker groups, with local captions beside ordered branch tracks."
+      "notes": "The two retries around Region A lie on one axis. The longer access caption belongs to the lower branch and sits above the mark leading to Worker 3."
     },
     {
       "id": "9e3779b9-sparse-mesh",
-      "svgSha256": "56a971d5e2d3ae2a882f1c7f36420d83f39c7372907180edd9ba4093ba239333",
+      "svgSha256": "7fe7d817793106952ad96d61ce67324f62be0e7a5a4e005b5cf230b8cc6d20f5",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
-      "notes": "Services and stores use a balanced radial arrangement with separate shafts; captions remain local to the access tracks."
+      "notes": "Store 3 has two arrivals on its right edge. Separate gaps for retry and read through keep the two vertical paths distinguishable."
     },
     {
       "id": "9e3779b9-branch-join",
-      "svgSha256": "bfc99dd51c0c27273621b888b91972b9b2400191516d7902badd94cfd2279039",
+      "svgSha256": "55eca271ae2d0cbc05a0d0a7a3c2d7ac6f885c8abe06dc507c6be92ba9b5b867",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
-      "notes": "Each decision, alternate branch and merge reads as one region; the repeated regions fold together and all transition captions remain present."
+      "notes": "The pair of access labels beside Merge 1 sit on different sides of the elbow. The final two sends into Merge 3 have space between them."
     },
     {
       "id": "9e3779b9-scoped",
-      "svgSha256": "e4793c037e715a619ac4787acbc15c63019f27bf1fa9bed3a804cd757a182780",
+      "svgSha256": "40dd0c840adcb84d2bbc6dedb715a3be03e69ce1ffc4f76425c84d9398c9aed1",
       "beauty": 5,
       "clarity": 5,
       "evidence": "artifacts/layout-quality/final/round-05/exploration/sheet-06.png",
-      "notes": "The peer regions remain compact and distinct; the inner send and outer feedback use separate channels and the client connects to both APIs."
+      "notes": "Both read through labels are high in the frame. The first points to the incoming line from Client and the other to the outward bend above the queue."
     }
   ],
   "rounds": [
@@ -1789,7 +1789,7 @@
         "0xc0ffee77",
         "0x5eedf00d"
       ],
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "distinctExampleImages": 124
     },
     {
@@ -1799,7 +1799,7 @@
         "0x7f4a7c15",
         "0x91e10da5"
       ],
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "distinctExampleImages": 124
     },
     {
@@ -1809,7 +1809,7 @@
         "0x13579bdf",
         "0x2468ace1"
       ],
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "distinctExampleImages": 124
     },
     {
@@ -1819,7 +1819,7 @@
         "0x6c8e9cf5",
         "0xa341316c"
       ],
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "distinctExampleImages": 124
     },
     {
@@ -1829,43 +1829,43 @@
         "0x41c64e6d",
         "0x9e3779b9"
       ],
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "distinctExampleImages": 124
     }
   ],
-  "completedAt": "2026-11-14T07:04:04.867Z",
+  "completedAt": "2027-01-01T01:31:30.456Z",
   "distinctImages": 220,
   "consecutiveVisualPasses": 5,
   "confirmationPasses": [
     {
       "pass": 1,
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "images": 220,
-      "elapsedMs": 62771
+      "elapsedMs": 45560
     },
     {
       "pass": 2,
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "images": 220,
-      "elapsedMs": 63534
+      "elapsedMs": 47577
     },
     {
       "pass": 3,
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "images": 220,
-      "elapsedMs": 62746
+      "elapsedMs": 42716
     },
     {
       "pass": 4,
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "images": 220,
-      "elapsedMs": 63468
+      "elapsedMs": 42684
     },
     {
       "pass": 5,
-      "engineFingerprint": "815f3d1752268d8a849540a7cef0a510eab8fc8d61a6bc25eb01bbd97022dac4",
+      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
       "images": 220,
-      "elapsedMs": 63296
+      "elapsedMs": 44273
     }
   ]
 }

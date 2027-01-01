@@ -1,0 +1,26 @@
+strata [application, jobs, storage, hardware]
+m00: "Invoices API" [stratum: application, shape: queue]
+m01: "Orders API" [stratum: application, shape: rect]
+m02: "Admin panel" [stratum: application, shape: state]
+m10: "Event queue" [stratum: jobs, shape: diamond]
+m11: "Reports runner" [stratum: jobs, shape: diamond]
+m20: "Invoice table" [stratum: storage, shape: state]
+m30: "Host A" [stratum: hardware, shape: state]
+m31: "Host B" [stratum: hardware, shape: rect]
+m32: "Fallback" [stratum: hardware, shape: ellipse]
+m33: "Spare capacity" [stratum: hardware, shape: queue]
+m00 <-> m01: "third attempt"
+m01 -> m02: "list orders"
+m00 <-> m10: "runs on"
+m11 -> m01: "sync"
+m01 -> m11: "lookup"
+m02 -> m10: "lookup"
+m10 -> m11: "send result"
+m10 <-> m20: "start"
+m10 -> m32: "list orders"
+m20 -> m11: "restore"
+m20 -> m31: "send order number and look up state of queued requests"
+m30 -> m31: "publish event"
+m31 -> m32: "sync"
+m32 -> m33: "list orders"
+m00 -> m33: "ID"

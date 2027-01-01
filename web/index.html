@@ -13,10 +13,20 @@
 <style>nav{flex-wrap:wrap}nav label{display:flex;align-items:center;gap:8px}nav input{max-width:120px}select{max-width:100%;padding:8px;border:1px solid #d4d4d8;border-radius:8px;background:var(--sd-bg,#ffffff);color:inherit}section{min-width:0}a{color:var(--sd-status,#1a4be0)}#download{padding:8px 0}textarea:focus-visible,button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sd-status,#1a4be0);outline-offset:3px}.demo-links{display:flex;gap:18px;flex-wrap:wrap;align-items:center}@media(max-width:760px){body{margin:16px}textarea{height:400px}#canvas{min-height:420px}nav{gap:10px}h1{margin-bottom:12px}}</style>
 <link rel="stylesheet" href="./diagram-viewport.css">
 <script type="module" src="./embed-size.js"></script>
-<h1>Smarter Diagrams</h1><div class="demo-links"><button id="theme-toggle" aria-label="Toggle dark theme" aria-pressed="false">Theme</button><select id="theme-preset" aria-label="Color theme"><option value="auto">Theme: Auto (Site)</option></select><label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding:6px 10px;border:1px solid var(--sd-border,#d4d4d8);border-radius:8px;background:var(--sd-bg,#ffffff)">Import Base16<input id="theme-file" type="file" accept=".yaml,.yml,.json" hidden></label><a href="https://robot-head.github.io/smarter-diagrams/">Documentation</a><a href="./advanced.html">Strata and Spatial Git</a></div>
-<p>Drag nodes and labels. Double-click labels to reset. Shift-click connections to cut them during simulation. Escape cancels a drag.</p>
-<nav aria-label="Diagram actions"><span class="toolbar-group"><button id="render">Render</button><button id="undo">Undo</button><button id="redo">Redo</button></span><span class="toolbar-group"><button id="simulate" aria-pressed="false">Run simulation</button><select id="trace" aria-label="Protocol trace"></select><button id="next">Next step</button></span><span class="toolbar-group"><label>Ingress <input id="load" type="range" min="0" max="300" value="80"></label><a id="download" download="diagram.svg">Download SVG</a><button id="record-webm" type="button">Record WebM</button></span></nav>
-<main><section><details id="source-panel" class="source-panel"><summary>Diagram source</summary><label class="sr-only" for="source">Diagram source</label><p id="editor-help" class="editor-help">Tab / Shift+Tab: indent. Escape then Tab: leave editor.</p><textarea aria-describedby="editor-help" id="source" spellcheck="false">client: Client @sim(rate: 80, service_rate: 200)
+<header class="editor-heading">
+  <h1>Smarter Diagrams</h1>
+  <button id="toggle-tools" type="button" aria-expanded="false" aria-controls="editor-options simulation-tools recording-tools">Tools</button>
+</header>
+<div id="editor-options">
+  <div class="demo-links"><button id="theme-toggle" aria-label="Toggle dark theme" aria-pressed="false">Theme</button><select id="theme-preset" aria-label="Color theme"><option value="auto">Theme: Auto (Site)</option></select><label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding:6px 10px;border:1px solid var(--sd-border,#d4d4d8);border-radius:8px;background:var(--sd-bg,#ffffff)">Import Base16<input id="theme-file" type="file" accept=".yaml,.yml,.json" hidden></label><a href="https://robot-head.github.io/smarter-diagrams/">Documentation</a><a href="./advanced.html">Strata and Spatial Git</a></div>
+  <p>Hover or tap a label to trace its line. Drag nodes or labels. Double-click a label to reset it. Shift-click a line to cut it in simulation. Escape cancels a drag or trace.</p>
+</div>
+<nav aria-label="Diagram actions">
+  <span class="toolbar-group"><button id="render">Render</button><button id="undo">Undo</button><button id="redo">Redo</button><a id="download" download="diagram.svg">Download SVG</a></span>
+  <span id="simulation-tools" class="toolbar-group"><button id="simulate" aria-pressed="false">Run simulation</button><select id="trace" aria-label="Protocol trace"></select><button id="next">Next step</button></span>
+  <span id="recording-tools" class="toolbar-group"><label>Ingress <input id="load" type="range" min="0" max="300" value="80"></label><button id="record-webm" type="button">Record WebM</button></span>
+</nav>
+<main><section class="source-column"><details id="source-panel" class="source-panel"><summary>Diagram source</summary><label class="sr-only" for="source">Diagram source</label><p id="editor-help" class="editor-help">Tab / Shift+Tab: indent. Escape then Tab: leave editor.</p><textarea aria-describedby="editor-help" id="source" spellcheck="false">client: Client @sim(rate: 80, service_rate: 200)
 gateway: API gateway @sim(service_rate: 100, queue_cap: 200)
 worker: Worker @sim(service_rate: 50, queue_cap: 100, retry: exp_backoff(0.5, 0.2))
 db: Database @sim(service_rate: 80)
@@ -25,7 +35,22 @@ gateway -> worker: jobs
 worker -> db: writes
 align row [client,gateway,worker,db]
 flow request { client -> gateway -> worker -> db }
-</textarea></details><p id="status" role="status">Loading Rust/Wasm…</p><pre id="metrics"></pre></section><section class="canvas-panel"><div id="canvas-controls"></div><section id="canvas" aria-label="Diagram canvas"></section><p id="simulation-legend" hidden>Queue labels and bars show occupancy. Orange outlines identify queues at or near capacity; dashed red connections are cut.</p></section></main>
+</textarea></details><p id="status" role="status">Loading Rust/Wasm…</p><pre id="metrics"></pre></section><section class="canvas-panel"><div id="canvas-controls"></div><section id="canvas" aria-label="Diagram canvas"></section><p id="simulation-legend" hidden>Queue labels and bars show occupancy. Orange outlines identify queues at or near capacity; dashed red connections are cut.</p>
+<details id="layout-energy">
+  <summary>Layout energy <data id="energy-total"></data></summary>
+  <p>Lower scores favor shorter, clearer paths and less movement. Compare layouts of the same diagram with the same settings and starting positions.</p>
+  <dl>
+    <dt>Connector length</dt><dd><data data-term="wire"></data></dd>
+    <dt>Bends</dt><dd><data data-term="bends"></data></dd>
+    <dt>Detours</dt><dd><data data-term="detours"></data></dd>
+    <dt>Crossings</dt><dd><data data-term="crossings"></data></dd>
+    <dt>Label placement</dt><dd><data data-term="captions"></data></dd>
+    <dt>Fit and readability</dt><dd><data data-term="frame"></data></dd>
+    <dt>Movement</dt><dd><data data-term="movement"></data></dd>
+  </dl>
+  <p class="energy-error" hidden></p>
+</details>
+</section></main>
 <script type="module">
 import {DiagramSnapping} from './diagram-snapping.js';
 import {patchSvg} from './svg-patch.js';
@@ -37,6 +62,10 @@ import {sourceEditor} from './source-editor.js';
 import {standaloneSvg} from './svg-download.js';
 const source=document.querySelector('#source'),canvas=document.querySelector('#canvas'),status=document.querySelector('#status');
 sourceEditor(source);
+const tools = document.querySelector('#toggle-tools');
+tools.addEventListener('click', () => {
+  tools.setAttribute('aria-expanded', String(tools.getAttribute('aria-expanded') !== 'true'));
+});
 const view=new DiagramViewport(canvas,document.querySelector('#canvas-controls'),'Diagram canvas');
 document.querySelector('#source-panel').open=!matchMedia('(max-width:767px)').matches;
 const moveButton=document.createElement('button');moveButton.textContent='Move nodes';moveButton.setAttribute('aria-pressed','false');document.querySelector('#canvas-controls').append(moveButton);
@@ -45,41 +74,201 @@ moveButton.onclick=()=>{dragController?.cancel();touchMove=!touchMove;toggleStat
 const snapping=new DiagramSnapping(canvas,document.querySelector('#canvas-controls'));
 let doc,worker,objectUrl,timer,dragController,focus,latestState,lastFrame=0,touchMove=false,generation=0,ingressOverride=false,activeTheme='auto',customBase16=null;let traceStep=-1;const cuts=new Set();
 const currentThemeSpec=()=>activeTheme==='custom'&&customBase16?customBase16:activeTheme;
-const renderDocSvg=()=>focus?doc.focus_svg(focus,1):doc.svg_themed(currentThemeSpec());
+const trace=document.querySelector('#trace');
+const energyPanel = document.querySelector('#layout-energy');
+const energyFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const exponentFormat = new Intl.NumberFormat(undefined, { notation: 'scientific', maximumFractionDigits: 2 });
+function showEnergy(output, value) {
+  output.value = value;
+  const format = value >= 1e7 || (value > 0 && value < 0.05) ? exponentFormat : energyFormat;
+  output.textContent = format.format(value);
+}
+function refreshEnergy() {
+  if (!energyPanel.open || !doc) return;
+  const total = energyPanel.querySelector('#energy-total');
+  const values = energyPanel.querySelector('dl');
+  const error = energyPanel.querySelector('.energy-error');
+  try {
+    const report = JSON.parse(doc.energy_json());
+    showEnergy(total, report.total);
+    for (const output of values.querySelectorAll('data')) {
+      const value = report.components[output.dataset.term];
+      showEnergy(output, value);
+      const share = report.total ? value / report.total : 0;
+      output.parentElement.style.setProperty('--share', share);
+    }
+    error.hidden = true;
+    values.hidden = false;
+  } catch (e) {
+    // A measurement failure must never prevent a render or commit.
+    total.textContent = '';
+    total.removeAttribute('value');
+    values.hidden = true;
+    error.textContent = String(e);
+    error.hidden = false;
+  }
+}
+energyPanel.addEventListener('toggle', refreshEnergy);
+function renderDocSvg(){
+  if(focus)return doc.focus_svg(focus,1);
+  if(traceStep>=0)return doc.flow_frame_svg(trace.value,traceStep);
+  return doc.svg();
+}
+function selectTheme(){
+  dragController?.cancel();
+  activeTheme=themeSelect.value;
+  if(doc){
+    doc.set_theme(currentThemeSpec());
+    show(renderDocSvg());
+  }
+}
+trace.onchange=()=>{traceStep=-1;if(doc){show(renderDocSvg());status.textContent=diagramStatus();}};
 function applyState(){
   const svg=canvas.querySelector('svg');if(!svg)return;
   canvas.style.background=activeTheme==='auto'?'':'var(--sd-bg)';
   if(activeTheme!=='auto'&&svg.style.background)canvas.style.background=svg.style.background;
-  for(const id of cuts)for(const ink of svg.querySelectorAll('[data-edge]'))if(ink.dataset.edge===id){if(ink.dataset.arrowhead)ink.style.fill='var(--sd-cut,#b33336)';else{ink.style.stroke='var(--sd-cut,#b33336)';ink.style.strokeDasharray='4 4';}}
+  for(const id of cuts)for(const ink of svg.querySelectorAll('[data-edge]'))if(ink.dataset.edge===id){ink.style.setProperty('--sd-highlight','var(--sd-cut,#b33336)');if(ink.dataset.arrowhead)ink.style.fill='var(--sd-cut,#b33336)';else{ink.style.stroke='var(--sd-cut,#b33336)';ink.style.strokeDasharray='4 4';}}
   paintQueueState(svg,latestState);
 }
 function show(svg,bounds){const left=canvas.scrollLeft,top=canvas.scrollTop;const target=patchSvg(canvas,svg);view.attach(target,bounds);if(!view.fitted)canvas.scrollTo(left,top);applyState();snapping.draw();}
-function syncSimulation(){latestState=undefined;lastFrame=0;document.querySelector('#metrics').textContent='';generation++;const live=new Set([...canvas.querySelectorAll('[data-edge]')].map(el=>el.dataset.edge));for(const id of cuts)if(!live.has(id))cuts.delete(id);if(worker){worker.postMessage({type:'open',source:doc.source(),cuts:[...cuts],generation});if(ingressOverride&&canvas.querySelector('[data-node="client"]'))worker.postMessage({type:'rate',node:'client',rate:Number(document.querySelector('#load').value)});}}
-function paint(){latestState=undefined;traceStep=-1;const select=document.querySelector('#trace');select.replaceChildren();for(const flow of JSON.parse(doc.flows_json())){const option=document.createElement('option');option.value=flow.id;option.textContent=flow.label;select.append(option);}show(renderDocSvg());source.value=doc.source();status.textContent=`${Number(doc.revision())} · source revision`;syncSimulation();}
+function syncSimulation(){
+  latestState=undefined;
+  lastFrame=0;
+  document.querySelector('#metrics').textContent='';
+  generation++;
+  const live=new Set([...canvas.querySelectorAll('[data-edge]')].map(el=>el.dataset.edge));
+  for(const id of cuts)if(!live.has(id))cuts.delete(id);
+  const slider=document.querySelector('#load');
+  slider.disabled=!canvas.querySelector('[data-node="client"]:not([data-shape="container"])');
+  slider.title=slider.disabled?'Add a client node to adjust ingress.':'Arrival rate at client';
+  if(!worker)return;
+  worker.postMessage({type:'open', source:doc.source(), cuts:[...cuts], generation});
+  if(ingressOverride&&!slider.disabled){
+    worker.postMessage({type:'rate', node:'client', rate:Number(slider.value), generation});
+  }
+}
+function diagramStatus(){
+  if(traceStep>=0){
+    const flow=JSON.parse(doc.flows_json()).find(f=>f.id===trace.value);
+    if(flow)return `${flow.label}: step ${traceStep+1}/${flow.edges.length}`;
+  }
+  return `${Number(doc.revision())} · source revision`;
+}
+function paint(){
+  latestState=undefined;
+  traceStep=-1;
+  focus=undefined;
+  trace.replaceChildren();
+  for(const flow of JSON.parse(doc.flows_json())){
+    const option=document.createElement('option');
+    option.value=flow.id;
+    option.textContent=flow.label;
+    trace.append(option);
+  }
+  trace.disabled=!trace.options.length;
+  document.querySelector('#next').disabled=trace.disabled;
+  show(renderDocSvg());
+  source.value=doc.source();
+  refreshEnergy();
+  status.textContent=diagramStatus();
+  syncSimulation();
+}
 document.querySelector('#download').addEventListener('click',()=>{const markup=standaloneSvg(canvas.querySelector('svg'));if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=URL.createObjectURL(new Blob([markup],{type:'image/svg+xml'}));document.querySelector('#download').href=objectUrl;});
 
-function render(){dragController?.cancel();clearTimeout(timer);try{if(doc)doc.replace_source(doc.revision(),source.value);else doc=new WasmDocument(source.value);paint();}catch(e){status.textContent=String(e);}}
+function render(){dragController?.cancel();clearTimeout(timer);try{if(doc)doc.replace_source(doc.revision(),source.value);else{doc=new WasmDocument(source.value);doc.set_theme(currentThemeSpec());}paint();}catch(e){status.textContent=String(e);}}
+function currentDocument(){
+  if(!doc||source.value!==doc.source())render();
+  return doc&&source.value===doc.source();
+}
 await init();
 const themeSelect=document.querySelector('#theme-preset');
 for(const entry of JSON.parse(available_themes_json())){const opt=document.createElement('option');opt.value=entry.id;opt.textContent=entry.label;themeSelect.append(opt);}
-themeSelect.onchange=()=>{activeTheme=themeSelect.value;if(doc)show(renderDocSvg());};
-document.querySelector('#theme-file').onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const spec=await file.text();const parsed=JSON.parse(parse_base16_theme_json(spec));customBase16=spec;let opt=themeSelect.querySelector('option[value="custom"]');if(!opt){opt=document.createElement('option');opt.value='custom';themeSelect.append(opt);}opt.textContent=parsed.label;themeSelect.value='custom';activeTheme='custom';if(doc)show(renderDocSvg());status.textContent=`Loaded Base16 theme: ${parsed.label}`;}catch(err){status.textContent=String(err);}};
+themeSelect.onchange=selectTheme;
+document.querySelector('#theme-file').onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const spec=await file.text();const parsed=JSON.parse(parse_base16_theme_json(spec));customBase16=spec;let opt=themeSelect.querySelector('option[value="custom"]');if(!opt){opt=document.createElement('option');opt.value='custom';themeSelect.append(opt);}opt.textContent=parsed.label;themeSelect.value='custom';selectTheme();status.textContent=`Loaded Base16 theme: ${parsed.label}`;}catch(err){status.textContent=String(err);}};
 const example=new URLSearchParams(location.search).get('example');
 if(example){try{if(!/^[a-z0-9_-]+$/.test(example))throw new Error('Invalid example name');const response=await fetch(new URL(`../examples/${example}.diagram`,location.href));if(!response.ok)throw new Error('Example unavailable');source.value=await response.text();}catch(error){status.textContent=String(error);}}
 render();
 document.querySelector('#render').onclick=render;
-document.querySelector('#next').onclick=()=>{try{const id=document.querySelector('#trace').value;const flow=JSON.parse(doc.flows_json()).find(f=>f.id===id);if(!flow?.edges.length)return;traceStep=(traceStep+1)%flow.edges.length;show(doc.flow_frame_svg(id,traceStep));status.textContent=`${flow.label}: step ${traceStep+1}/${flow.edges.length}`;}catch(e){status.textContent=String(e);}};
+document.querySelector('#next').onclick=()=>{
+  if(!currentDocument())return;
+  const flow=JSON.parse(doc.flows_json()).find(f=>f.id===trace.value);
+  if(!flow?.edges.length)return;
+  focus=undefined;
+  traceStep=(traceStep+1)%flow.edges.length;
+  show(renderDocSvg());
+  status.textContent=diagramStatus();
+};
 source.addEventListener('input',()=>{dragController?.cancel();clearTimeout(timer);timer=setTimeout(render,200);});
 document.querySelector('#undo').onclick=()=>{dragController?.cancel();clearTimeout(timer);if(doc.undo())paint();};document.querySelector('#redo').onclick=()=>{dragController?.cancel();clearTimeout(timer);if(doc.redo())paint();};
-canvas.addEventListener('click',e=>{const edge=e.target.closest('[data-edge]');if(!worker||!e.shiftKey||!edge)return;const id=edge.dataset.edge;if(cuts.has(id))cuts.delete(id);else cuts.add(id);worker.postMessage({type:'sever',edge:id,severed:cuts.has(id)});show(focus?doc.focus_svg(focus,1):doc.svg());status.textContent=cuts.has(id)?`Cut: ${id}`:`Restored: ${id}`;});
-canvas.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;const group=e.target.closest('[data-node],[data-owner-node]');const node=group?.dataset.node||group?.dataset.ownerNode;if(!dragController.active&&node&&node!==focus){focus=node;show(doc.focus_svg(node,1));}});
+canvas.addEventListener('click',e=>{const edge=e.target.closest('[data-edge]');if(!worker||!e.shiftKey||!edge)return;const id=edge.dataset.edge;if(cuts.has(id))cuts.delete(id);else cuts.add(id);worker.postMessage({type:'sever',edge:id,severed:cuts.has(id),generation});show(renderDocSvg());status.textContent=cuts.has(id)?`Cut: ${id}`:`Restored: ${id}`;});
+// Releasing pointer capture can send pointerover without any motion.
+// Keep the committed frame intact until the user moves the mouse.
+canvas.addEventListener('pointermove',e=>{
+  if(e.pointerType!=='mouse'||dragController.active)return;
+  const group=e.target.closest('[data-node],[data-owner-node]');
+  const node=group?.dataset.node||group?.dataset.ownerNode;
+  if(node!==focus && (node||e.target.closest('[data-edge],[data-callout-for],[data-draggable-label="true"]'))){
+    focus=node;
+    show(renderDocSvg());
+  }
+}, {capture:true});
 canvas.addEventListener('pointerleave',()=>{if(!dragController.active&&focus){focus=undefined;show(renderDocSvg());}});
 dragController=new NodeDragController({canvas,view,status,getDocument:()=>doc,touchEnabled:()=>touchMove,
-  beforeStart:()=>{if(source.value!==doc.source())render();if(source.value!==doc.source())return false;focus=undefined;show(renderDocSvg());},
-  snapping,show,onCommit:()=>{show(renderDocSvg());source.value=doc.source();status.textContent=`${Number(doc.revision())} · source revision`;}});
-document.querySelector('#simulate').onclick=()=>{if(worker){worker.postMessage({type:'stop'});worker.terminate();worker=undefined;latestState=undefined;cuts.clear();show(doc.svg());document.querySelector('#simulation-legend').hidden=true;document.querySelector('#metrics').textContent='';toggleState(document.querySelector('#simulate'),false,'Run simulation');return;}worker=new Worker('./simulation-worker.js',{type:'module'});const currentWorker=worker;worker.onmessage=({data})=>{if(worker!==currentWorker||data.generation!==generation)return;if(data.type==='error'){status.textContent=data.message;return;}latestState=data.state;if(performance.now()-lastFrame<100)return;lastFrame=performance.now();document.querySelector('#metrics').textContent=Object.entries(data.state.nodes).map(([id,q])=>`${id}: queue ${q.queued.toFixed(1)}, saturation ${(q.saturation*100).toFixed(0)}%, drops ${q.dropped.toFixed(1)}`).join('\n');applyState();};syncSimulation();document.querySelector('#simulation-legend').hidden=false;toggleState(document.querySelector('#simulate'),true,'Stop simulation');};
+  beforeStart:()=>{if(!currentDocument())return false;traceStep=-1;focus=undefined;show(renderDocSvg());},
+  snapping,show,onCommit:()=>{show(renderDocSvg());source.value=doc.source();refreshEnergy();status.textContent=`${Number(doc.revision())} · source revision`;}});
+const simulate = document.querySelector('#simulate');
+const legend = document.querySelector('#simulation-legend');
+const metrics = document.querySelector('#metrics');
+const load = document.querySelector('#load');
 
-document.querySelector('#load').oninput=e=>{ingressOverride=true;if(worker)worker.postMessage({type:'rate',node:'client',rate:Number(e.target.value)});};
+function stopSimulation(error) {
+  worker?.terminate();
+  worker = undefined;
+  latestState = undefined;
+  cuts.clear();
+  metrics.textContent = '';
+  legend.hidden = true;
+  toggleState(simulate, false, 'Run simulation');
+  show(renderDocSvg());
+  if(error) status.textContent = String(error);
+  else if(source.value === doc.source()) status.textContent = diagramStatus();
+}
+
+simulate.onclick = () => {
+  if(worker) return stopSimulation();
+  if(!currentDocument()) return;
+  try {
+    const current = new Worker('./simulation-worker.js',{type:'module'});
+    worker = current;
+    current.onerror = event => {
+      if(worker !== current) return;
+      event.preventDefault();
+      stopSimulation(event.message || 'Could not load the simulation runtime.');
+    };
+    current.onmessage = ({data}) => {
+      if(worker !== current || data.generation !== generation) return;
+      if(data.type === 'error') return stopSimulation(data.message);
+      latestState = data.state;
+      if(performance.now() - lastFrame < 100) return;
+      lastFrame = performance.now();
+      metrics.textContent = Object.entries(data.state.nodes).map(([id,q]) =>
+        `${id}: queue ${q.queued.toFixed(1)}, saturation ${(q.saturation*100).toFixed(0)}%, drops ${q.dropped.toFixed(1)}`
+      ).join('\n');
+      applyState();
+    };
+    syncSimulation();
+    legend.hidden = false;
+    toggleState(simulate, true, 'Stop simulation');
+    status.textContent = diagramStatus();
+  } catch(error) {
+    stopSimulation(error);
+  }
+};
+
+load.oninput = () => {
+  ingressOverride = true;
+  if(worker) worker.postMessage({type:'rate', node:'client', rate:Number(load.value), generation});
+};
 let webmRec=null,webmTimer=null,webmChunks=[];
 document.querySelector('#record-webm').onclick=()=>{
   if(webmRec&&webmRec.state!=='inactive'){webmRec.stop();return;}

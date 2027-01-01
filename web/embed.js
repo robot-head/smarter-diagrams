@@ -148,6 +148,7 @@ export class SmarterDiagramElement extends HTMLElement {
       const doc = new bindings.WasmDocument(source);
       try {
         if (focus) {
+          if (theme) doc.set_theme(theme);
           svg = doc.focus_svg(focus, hops);
         } else if (step) {
           svg = doc.step_svg(step, theme || 'auto');

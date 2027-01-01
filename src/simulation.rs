@@ -1,7 +1,56 @@
 //! Fixed-step fluid queueing with bounded queues, delayed retries and counterfactual edge cuts.
 use crate::{Error, model::*};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+
+const FRAME: f64 = 1. / 60.;
+
+/// Use the earliest retry first. The tuple representation keeps saved
+/// simulation states compatible with the original sorted queue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Retry(f64, NodeId, f64);
+
+impl Ord for Retry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .0
+            .total_cmp(&self.0)
+            .then_with(|| other.1.cmp(&self.1))
+            .then_with(|| other.2.total_cmp(&self.2))
+    }
+}
+impl PartialOrd for Retry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for Retry {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for Retry {}
+
+/// A service rate applies only over the interval that produced it. Move
+/// that interval one frame forward to give every edge equal latency.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Output {
+    start: f64,
+    end: f64,
+    rates: Vec<(NodeId, f64)>,
+}
+
+fn arguments<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    s.trim()
+        .strip_prefix(name)?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')
+}
+fn scalar(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimTraits {
     pub rate: f64,
@@ -42,9 +91,11 @@ pub struct Simulation {
     pub traits: BTreeMap<NodeId, SimTraits>,
     pub severed: BTreeSet<EdgeId>,
     edges: Vec<(EdgeId, NodeId, NodeId)>,
-    retries: VecDeque<(f64, NodeId, f64)>,
+    retries: BinaryHeap<Retry>,
     #[serde(default)]
     retry_pulses: Vec<(NodeId, f64, f64)>,
+    #[serde(default)]
+    in_flight: VecDeque<Output>,
 }
 impl Simulation {
     pub fn from_scene(scene: &SceneGraph) -> Result<Self, Error> {
@@ -65,61 +116,48 @@ impl Simulation {
                     ("service_rate", &mut t.service_rate),
                 ] {
                     if let Some(v) = a.attrs.get(key) {
-                        *target = number(&v.text)
+                        *target = scalar(&v.text)
                             .ok_or_else(|| Error::Layout(format!("invalid @sim {key}")))?;
                     }
                 }
                 if let Some(v) = a.attrs.get("service") {
-                    if let Some(args) = v
-                        .text
-                        .strip_prefix("lognormal(")
-                        .and_then(|s| s.strip_suffix(')'))
-                    {
-                        let p: Vec<_> = args.split(',').filter_map(number).collect();
-                        if p.len() != 2 {
-                            return Err(Error::Layout("lognormal requires mu and sigma".into()));
+                    if a.attrs.contains_key("service_rate") {
+                        return Err(Error::Layout(
+                            "specify either service or service_rate".into(),
+                        ));
+                    }
+                    if let Some(args) = arguments(&v.text, "lognormal") {
+                        let (mu, sigma) = args
+                            .split_once(',')
+                            .and_then(|(a, b)| scalar(a).zip(scalar(b).filter(|&s| s >= 0.)))
+                            .ok_or_else(|| {
+                                Error::Layout("lognormal requires mu and nonnegative sigma".into())
+                            })?;
+                        // Unit mean work divided by E[service time].
+                        t.service_rate = crate::math::exp(-mu - sigma * sigma / 2.);
+                        if t.service_rate == 0. {
+                            return Err(Error::Layout("lognormal mean out of range".into()));
                         }
-                        t.service_rate = 1. / (p[0] + p[1] * p[1] / 2.).exp();
                     } else {
-                        t.service_rate = number(&v.text)
+                        t.service_rate = scalar(&v.text)
                             .ok_or_else(|| Error::Layout("invalid service distribution".into()))?;
                     }
                 }
-                if let Some(v) = a.attrs.get("retry")
-                    && let Some(args) = v
-                        .text
-                        .strip_prefix("exp_backoff(")
-                        .and_then(|s| s.strip_suffix(')'))
-                {
-                    let p: Vec<_> = args.split(',').filter_map(number).collect();
-                    if p.is_empty() {
-                        return Err(Error::Layout("exp_backoff requires a delay".into()));
+                if let Some(v) = a.attrs.get("retry") {
+                    let invalid =
+                        || Error::Layout("expected exp_backoff(delay[, fraction])".into());
+                    let args = arguments(&v.text, "exp_backoff").ok_or_else(invalid)?;
+                    let (delay, fraction) = args.split_once(',').unwrap_or((args, "1"));
+                    if a.attrs.contains_key("retry_backoff")
+                        || a.attrs.contains_key("retry_fraction")
+                    {
+                        return Err(Error::Layout("conflicting retry settings".into()));
                     }
-                    t.retry_backoff = p[0];
-                    t.retry_fraction = p.get(1).copied().unwrap_or(1.);
+                    t.retry_backoff = scalar(delay).ok_or_else(invalid)?;
+                    t.retry_fraction = scalar(fraction).ok_or_else(invalid)?;
                 }
             }
-            if [
-                t.rate,
-                t.workers,
-                t.service_rate,
-                t.queue_cap,
-                t.timeout,
-                t.retry_fraction,
-                t.retry_backoff,
-            ]
-            .iter()
-            .any(|x| !x.is_finite() || *x < 0.)
-                || t.queue_cap == 0.
-                || t.timeout == 0.
-                || t.retry_backoff == 0.
-                || t.retry_fraction > 1.
-            {
-                return Err(Error::Layout(format!(
-                    "invalid simulation parameters for {}",
-                    n.id
-                )));
-            }
+            t.validate(&n.id)?;
             traits.insert(n.id.clone(), t);
         }
         let nodes = traits
@@ -138,8 +176,9 @@ impl Simulation {
             traits,
             severed: BTreeSet::new(),
             edges,
-            retries: VecDeque::new(),
+            retries: BinaryHeap::new(),
             retry_pulses: Vec::new(),
+            in_flight: VecDeque::new(),
         })
     }
     pub fn set_rate(&mut self, node: &str, rate: f64) -> Result<(), Error> {
@@ -166,7 +205,7 @@ impl Simulation {
         Ok(())
     }
     pub fn tick(&mut self) -> Result<(), Error> {
-        self.advance(1. / 60.)
+        self.advance(FRAME)
     }
     pub fn advance(&mut self, seconds: f64) -> Result<(), Error> {
         if !seconds.is_finite() || !(0. ..=3600.).contains(&seconds) {
@@ -178,13 +217,37 @@ impl Simulation {
         if steps == 0 {
             return Ok(());
         }
+        if self.nodes.len() != self.traits.len() || !self.time.is_finite() || self.time < 0. {
+            return Err(Error::Edit("invalid simulation state".into()));
+        }
+        // Traits can also change through the public live controls.
+        for (id, t) in &self.traits {
+            t.validate(id)?;
+            if !self.nodes.contains_key(id) {
+                return Err(Error::Edit("missing simulation node".into()));
+            }
+        }
+        let mut outgoing = BTreeMap::<NodeId, Vec<NodeId>>::new();
+        for (edge, from, to) in &self.edges {
+            if !self.nodes.contains_key(from) || !self.nodes.contains_key(to) {
+                return Err(Error::Edit("invalid simulation edge endpoints".into()));
+            }
+            let destinations = outgoing.entry(from.clone()).or_default();
+            if !self.severed.contains(edge) {
+                destinations.push(to.clone());
+            }
+        }
         let dt = seconds / steps as f64;
         for _ in 0..steps {
-            self.step(dt);
+            self.step(dt, &outgoing)?;
         }
         Ok(())
     }
-    fn step(&mut self, dt: f64) {
+    fn step(&mut self, dt: f64, outgoing: &BTreeMap<NodeId, Vec<NodeId>>) -> Result<(), Error> {
+        let until = self.time + dt;
+        if until <= self.time {
+            return Err(Error::Edit("time step below simulation precision".into()));
+        }
         let mut arrival: BTreeMap<_, f64> = self
             .traits
             .iter()
@@ -193,13 +256,13 @@ impl Simulation {
         let mut retry = BTreeMap::<String, f64>::new();
         while self
             .retries
-            .front()
-            .is_some_and(|(time, _, _)| *time <= self.time + 1e-9)
+            .peek()
+            .is_some_and(|r| r.0 <= self.time + 1e-12)
         {
-            let (_, id, amount) = self.retries.pop_front().unwrap();
-            // Release each retry batch over one simulation frame. A tiny final
-            // substep must not turn a finite batch into an unbounded rate.
-            self.retry_pulses.push((id, amount, 1. / 60.));
+            let Retry(_, id, amount) = self.retries.pop().unwrap();
+            // A tiny final substep must not turn a finite retry batch
+            // into an unbounded rate.
+            self.retry_pulses.push((id, amount, FRAME));
         }
         for (id, amount, remaining) in &mut self.retry_pulses {
             let rate = *amount / remaining.max(dt);
@@ -210,62 +273,198 @@ impl Simulation {
         }
         self.retry_pulses
             .retain(|(_, amount, remaining)| *amount > 0. && *remaining > 0.);
-        // Simultaneous fluid rates use prior-step service output, avoiding declaration-order bias.
-        for (_, from, to) in self
-            .edges
-            .iter()
-            .filter(|(id, _, _)| !self.severed.contains(id))
-        {
-            let count = self
-                .edges
-                .iter()
-                .filter(|(id, a, _)| a == from && !self.severed.contains(id))
-                .count()
-                .max(1) as f64;
-            *arrival.get_mut(to).unwrap() += self.nodes[from].throughput / count;
+        // Integrate the overlap of [now, until) with previously produced
+        // intervals. The old instantaneous rate * new dt shortcut duplicated
+        // or lost work whenever consecutive advance() calls differed.
+        while let Some(output) = self.in_flight.front_mut() {
+            if output.start >= until {
+                break;
+            }
+            let fraction = ((until.min(output.end) - output.start) / dt).clamp(0., 1.);
+            for (id, rate) in &output.rates {
+                if let Some(targets) = outgoing.get(id).filter(|v| !v.is_empty()) {
+                    let share = rate * fraction / targets.len() as f64;
+                    for to in targets {
+                        *arrival.get_mut(to).unwrap() += share;
+                    }
+                }
+            }
+            if output.end > until {
+                output.start = until;
+                break;
+            }
+            self.in_flight.pop_front();
         }
-        let mut pending = Vec::new();
+        let mut rates = Vec::with_capacity(outgoing.len());
         for (id, state) in &mut self.nodes {
             let t = &self.traits[id];
             let rate = arrival[id];
             let capacity = t.workers * t.service_rate;
-            let throughput = capacity.min(rate + state.queued / dt);
-            let next = (state.queued + (rate - throughput) * dt).max(0.);
+            let offered = rate * dt;
+            let available = state.queued + offered;
+            let served = (capacity * dt).min(available);
+            let throughput = served / dt;
+            let next = (available - served).max(0.);
             let dropped = (next - t.queue_cap).max(0.);
+            if !available.is_finite()
+                || !throughput.is_finite()
+                || !(state.processed + served).is_finite()
+                || !(state.dropped + dropped).is_finite()
+            {
+                return Err(Error::Edit(format!("non-finite queue state for {id}")));
+            }
+            if throughput > 0. && outgoing.contains_key(id) {
+                rates.push((id.clone(), throughput));
+            }
             state.queued = next.min(t.queue_cap);
             state.arrival_rate = rate;
             state.throughput = throughput;
-            state.processed += throughput * dt;
+            state.processed += served;
             state.dropped += dropped;
             state.saturation = state.queued / t.queue_cap;
             state.retry_rate = retry.get(id).copied().unwrap_or(0.);
-            let wait = state.queued / capacity.max(1e-9);
+            // A dropped arrival cannot time out in the buffer too. A
+            // live reduction of the queue limit can also evict old work.
+            let admitted = (offered - dropped).max(0.);
+            let wait = if capacity == 0. {
+                f64::INFINITY
+            } else {
+                state.queued / capacity
+            };
             let probability = if wait > t.timeout {
-                1. - (-wait / t.timeout).exp()
+                1. - crate::math::exp(-wait / t.timeout)
             } else {
                 0.
             };
-            let amount = (rate * probability * dt + dropped) * t.retry_fraction;
+            let amount = (admitted * probability + dropped) * t.retry_fraction;
             if amount > 0. {
-                pending.push((self.time + t.retry_backoff, id.clone(), amount));
+                self.retries
+                    .push(Retry(self.time + t.retry_backoff, id.clone(), amount));
             }
         }
-        self.retries.extend(pending);
-        self.retries
-            .make_contiguous()
-            .sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        self.time += dt;
+        if !rates.is_empty() {
+            self.in_flight.push_back(Output {
+                start: self.time + FRAME,
+                end: until + FRAME,
+                rates,
+            });
+        }
+        self.time = until;
+        Ok(())
+    }
+}
+
+impl SimTraits {
+    fn validate(&self, id: &str) -> Result<(), Error> {
+        if [
+            self.rate,
+            self.workers,
+            self.service_rate,
+            self.queue_cap,
+            self.timeout,
+            self.retry_fraction,
+            self.retry_backoff,
+            self.workers * self.service_rate,
+        ]
+        .into_iter()
+        .any(|x| !x.is_finite() || x < 0.)
+            || self.queue_cap == 0.
+            || self.timeout == 0.
+            || self.retry_backoff == 0.
+            || self.retry_fraction > 1.
+        {
+            return Err(Error::Layout(format!(
+                "invalid simulation parameters for {id}"
+            )));
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+    fn sim(source: &str) -> Result<Simulation, Error> {
+        Simulation::from_scene(&crate::compile(source)?.scene)
+    }
+
+    #[test]
+    fn deliveries_have_fixed_latency_across_unequal_steps_and_restore() {
+        let mut s = sim("a @sim(rate: 60)\na -> b\na -> c\nb -> d\nc -> d\n").unwrap();
+        s.advance(0.001).unwrap();
+        s.set_rate("a", 0.).unwrap();
+        s.advance(FRAME - 0.001).unwrap();
+        assert!(s.nodes["b"].processed < 1e-10);
+        s.advance(0.0003).unwrap();
+        assert!((s.nodes["b"].processed - 0.009).abs() < 1e-10);
+        let snapshot = serde_json::to_string(&s).unwrap();
+        let mut s: Simulation = serde_json::from_str(&snapshot).unwrap();
+        for dt in [0.0001, 0.008, 0.017, 0.02] {
+            s.advance(dt).unwrap();
+        }
+        for (id, expected) in [("a", 0.06), ("b", 0.03), ("c", 0.03), ("d", 0.06)] {
+            assert!((s.nodes[id].processed - expected).abs() < 1e-10, "{id}");
+        }
+        assert!(s.in_flight.is_empty());
+    }
+
+    #[test]
+    fn a_cut_redistributes_the_incoming_flow_and_never_replays_it() {
+        let mut s = sim("a @sim(rate: 60)\na -> b\na -> c\n").unwrap();
+        s.tick().unwrap();
+        s.sever("a->b", true).unwrap();
+        s.tick().unwrap();
+        assert_eq!(s.nodes["b"].processed, 0.);
+        assert!((s.nodes["c"].processed - 1.).abs() < 1e-10);
+        s.sever("a->b", false).unwrap();
+        s.set_rate("a", 0.).unwrap();
+        s.advance(1.).unwrap();
+        assert!((s.nodes["b"].processed - 0.5).abs() < 1e-10);
+        assert!((s.nodes["c"].processed - 1.5).abs() < 1e-10);
+    }
+
+    #[test]
+    fn dropped_arrivals_are_not_retried_as_timed_out_arrivals_too() {
+        let mut s =
+            sim("a @sim(rate: 120, service_rate: 0, queue_cap: 1, retry: exp_backoff(1, 0.5))")
+                .unwrap();
+        s.advance(0.5).unwrap();
+        let q = &s.nodes["a"];
+        assert!((q.dropped - 59.).abs() < 1e-9);
+        assert!((s.retries.iter().map(|r| r.2).sum::<f64>() - 30.).abs() < 1e-9);
+        s.traits.get_mut("a").unwrap().retry_fraction = 0.;
+        s.set_rate("a", 0.).unwrap();
+        s.advance(2.).unwrap();
+        assert!((s.nodes["a"].dropped - 89.).abs() < 1e-9);
+        assert!(s.retries.is_empty());
+    }
+
+    #[test]
+    fn simulation_traits_and_distributions_are_validated_without_skipping_tokens() {
+        let s = sim("a @sim(service: lognormal(-1, 0.5))").unwrap();
+        assert!((s.traits["a"].service_rate - 0.875_f64.exp()).abs() < 1e-9);
+        for bad in [
+            "service: lognormal(x, 0, 1)",
+            "service: lognormal(0, -1)",
+            "retry: bogus(2)",
+            "retry: exp_backoff(x, 1)",
+            "retry: exp_backoff(1, 0.3, 0.7)",
+            "workers: 1e300, service_rate: 1e200",
+            "workers: 2g",
+        ] {
+            assert!(sim(&format!("a @sim({bad})")).is_err(), "accepted {bad}");
+        }
+        let mut s = sim("a").unwrap();
+        s.traits.get_mut("a").unwrap().queue_cap = 0.;
+        assert!(s.tick().is_err());
+        assert_eq!(s.time, 0.);
+    }
+
     #[test]
     fn retry_pulses_preserve_mass_across_tiny_variable_steps() {
         let d = crate::compile("a @sim(service_rate: 1000000)\n").unwrap();
         let mut sim = Simulation::from_scene(&d.scene).unwrap();
-        sim.retries.push_back((0., "a".into(), 1.));
+        sim.retries.push(Retry(0., "a".into(), 1.));
         sim.advance(0.000001).unwrap();
         assert!((sim.nodes["a"].retry_rate - 60.).abs() < 1e-6);
         sim.advance(0.004).unwrap();

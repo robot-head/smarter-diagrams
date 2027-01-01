@@ -1,0 +1,10 @@
+ui: Frontend { ui: User portal; token: Session store; ui -> token: access code }
+svc: Processing { users: Members; pay: Payment provider; api: Order service; api -> pay: charge; api -> users: identify }
+data: Persistence { items: Transactions [shape: database]; logs: Events [shape: database]; users: Profiles [shape: database]; items -> logs: archive }
+svc.users -> data.logs: log
+ui.token -> svc.api: dispatch
+data.users -> svc.api: status
+svc.pay -> ui.ui: receipt
+svc.users -> data.users: read
+svc.pay -> data.items: issue
+ui.ui -> svc.users: sign on

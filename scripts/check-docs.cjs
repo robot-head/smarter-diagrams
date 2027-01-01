@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
-const binary = path.join(root, 'target/debug/smarter-diagrams');
+const {binary} = require('./layout-binaries.cjs').build();
 const files = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.name.startsWith('.') || e.name === 'public' ? [] : e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
 let diagrams = 0, snippets = 0, configurations = 0, diagnostics = 0;
 function checkDiagram(source, label, expectError = false) {
@@ -10,10 +10,6 @@ function checkDiagram(source, label, expectError = false) {
   if(expectError){if(result.status===0 || !result.stderr.includes('infeasible layout'))throw Error(`${label}: expected a layout diagnostic, got ${result.stderr || result.stdout}`);diagnostics++;return;}
   if (result.status !== 0) throw Error(`${label}: ${result.stderr || result.error}`);
   diagrams++;
-}
-if (!fs.existsSync(binary)) {
-  const build = spawnSync('cargo', ['build', '--locked', '--all-features'], { cwd: root, stdio: 'inherit' });
-  if (build.status !== 0) throw Error('Failed to build smarter-diagrams for docs check');
 }
 const output = path.join(root, 'target/docs-snippets');
 const binDir = path.join(output, 'src/bin');

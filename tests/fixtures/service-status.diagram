@@ -1,0 +1,9 @@
+ui: Web { token: Access token; ui: Checkout form; ui -> token: POST }
+svc: Processing { api: Order service; users: User directory; pay: Payment provider; api -> users: identify; api -> pay: submit }
+data: Data { items: Receipts [shape: database]; logs: Events [shape: database]; users: User database [shape: database]; items -> logs: archive }
+svc.pay -> data.items: save
+ui.token -> svc.api: token
+svc.users -> data.logs: log
+data.users -> svc.api: status
+svc.users -> data.users: look up
+svc.pay -> ui.ui: result

@@ -3,6 +3,32 @@ use crate::{layout::*, model::Side};
 
 pub(crate) const CYLINDER_RY: f64 = 8.;
 
+// With a circular end the entire straight side collapses to a point.
+// Subtract the radius before translating to keep the bounds ordered
+// even when the center has a fractional coordinate.
+fn closest_on_face(value: f64, center: f64, size: f64, radius: f64) -> f64 {
+    let half = (size * 0.5 - radius).max(0.);
+    value.clamp(center - half, center + half)
+}
+
+pub(crate) fn circular(shape: &str) -> bool {
+    matches!(shape, "initial" | "final" | "history" | "deep_history")
+}
+
+/// Shared by the painter, route attachments and highlight outlines.
+pub(crate) fn corner_radius(shape: &str, r: Rect) -> f64 {
+    let limit = r.w.min(r.h) / 2.;
+    let radius: f64 = match shape {
+        "actor" => 18.,
+        s if circular(s) => limit,
+        "container" => 12.,
+        "sql_table" => 2.,
+        "class" | "uml_class" => 4.,
+        _ => 8.,
+    };
+    radius.min(limit)
+}
+
 pub(crate) fn title_gutter(shape: &str) -> f64 {
     match shape {
         "queue" => 32.,
@@ -29,20 +55,12 @@ pub(crate) fn ray_attachment(shape: &str, r: Rect, toward: Point) -> Point {
                 return false;
             }
             let ry = CYLINDER_RY.min(r.h / 2.);
-            let cy = p.y.clamp(r.top() + ry, r.bottom() - ry);
+            let cy = closest_on_face(p.y, r.y, r.h, ry);
             return ((p.x - r.x) / (r.w / 2.)).powi(2) + ((p.y - cy) / ry).powi(2) <= 1.;
         }
-        let radius: f64 = match shape {
-            "actor" => 18.,
-            "initial" | "final" | "history" | "deep_history" => 18.,
-            "container" => 12.,
-            "sql_table" => 2.,
-            "class" | "uml_class" => 4.,
-            _ => 8.,
-        };
-        let radius = radius.min(r.w / 2.).min(r.h / 2.);
-        let x = p.x.clamp(r.left() + radius, r.right() - radius);
-        let y = p.y.clamp(r.top() + radius, r.bottom() - radius);
+        let radius = corner_radius(shape, r);
+        let x = closest_on_face(p.x, r.x, r.w, radius);
+        let y = closest_on_face(p.y, r.y, r.h, radius);
         (p.x - x).hypot(p.y - y) <= radius
     };
     let (mut low, mut high) = (0., r.w.hypot(r.h));
@@ -77,15 +95,7 @@ pub(crate) fn outline(shape: &str, r: Rect) -> String {
             r.bottom() - ry
         );
     }
-    let radius: f64 = match shape {
-        "actor" => 18.,
-        "initial" | "final" | "history" | "deep_history" => 18.,
-        "container" => 12.,
-        "sql_table" => 2.,
-        "class" | "uml_class" => 4.,
-        _ => 8.,
-    };
-    let radius = radius.min(r.w / 2.).min(r.h / 2.);
+    let radius = corner_radius(shape, r);
     format!(
         "M {} {} H {} A {radius} {radius} 0 0 1 {} {} V {} A {radius} {radius} 0 0 1 {} {} H {} A {radius} {radius} 0 0 1 {} {} V {} A {radius} {radius} 0 0 1 {} {} Z",
         r.left() + radius,
@@ -170,7 +180,7 @@ pub(crate) fn attachment(shape: &str, r: Rect, side: Side, offset: f64) -> Point
     } else if shape == "database" {
         let ry = CYLINDER_RY.min(r.h / 2.);
         if horizontal {
-            let dy = (p.y - p.y.clamp(r.top() + ry, r.bottom() - ry)) / ry;
+            let dy = (p.y - closest_on_face(p.y, r.y, r.h, ry)) / ry;
             let dx = r.w / 2. * (1. - dy * dy).max(0.).sqrt();
             p.x = r.x + if side == Side::E { dx } else { -dx };
         } else {
@@ -183,21 +193,13 @@ pub(crate) fn attachment(shape: &str, r: Rect, side: Side, offset: f64) -> Point
             };
         }
     } else {
-        let radius: f64 = match shape {
-            "actor" => 18.,
-            "initial" | "final" | "history" | "deep_history" => 18.,
-            "container" => 12.,
-            "sql_table" => 2.,
-            "class" | "uml_class" => 4.,
-            _ => 8.,
-        };
-        let radius = radius.min(r.w / 2.).min(r.h / 2.);
+        let radius = corner_radius(shape, r);
         if horizontal {
-            let dy = p.y - p.y.clamp(r.top() + radius, r.bottom() - radius);
+            let dy = p.y - closest_on_face(p.y, r.y, r.h, radius);
             let inset = radius - (radius * radius - dy * dy).max(0.).sqrt();
             p.x += if side == Side::E { -inset } else { inset };
         } else {
-            let dx = p.x - p.x.clamp(r.left() + radius, r.right() - radius);
+            let dx = p.x - closest_on_face(p.x, r.x, r.w, radius);
             let inset = radius - (radius * radius - dx * dx).max(0.).sqrt();
             p.y += if side == Side::N { inset } else { -inset };
         }

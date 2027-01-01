@@ -1,0 +1,22 @@
+strata [services, dispatch]
+hub: "Catalog" [stratum: dispatch, shape: ellipse]
+s0: "Server 1" [stratum: services, shape: ellipse]
+s1: "Consumer 2" [stratum: services, shape: queue]
+s2: "Client API 3" [stratum: services, shape: database]
+s3: "Consumer 4" [stratum: services, shape: cache]
+s4: "Delivery service 5" [stratum: services, shape: queue]
+s5: "Delivery service 6" [stratum: services, shape: cache]
+s6: "Agent 7" [stratum: services, shape: state]
+s7: "Worker 8" [stratum: services, shape: ellipse]
+s8: "Consumer 9" [stratum: services, shape: cache]
+s9: "Server 10" [stratum: services, shape: database]
+hub.N -> s0: "write"
+hub.N <-> s1: "requested changes"
+s2 -> hub.N: "close"
+s3 -> hub.N: "publish changes"
+s4 <-> hub.N: "status report"
+hub.N -> s5: "retry if the request times out"
+hub.N -> s6: "create invoice"
+s7 -> hub.N: "send"
+hub.N -> s8: "reindex"
+s9 -> hub.N: "run"

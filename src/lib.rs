@@ -11,6 +11,7 @@
 //! assert!(svg.contains("<svg"));
 //! # Ok::<(), smarter_diagrams::Error>(())
 //! ```
+mod collections;
 pub mod document;
 mod drag;
 pub mod drift;
@@ -23,9 +24,11 @@ pub mod labels;
 pub mod layout;
 pub mod lint;
 pub mod lsp;
+mod math;
 pub mod mcp;
 pub mod model;
 mod ownership;
+mod presentation;
 pub mod render;
 pub mod routing;
 mod shapes;
@@ -43,7 +46,7 @@ mod zones;
 
 pub use document::Document;
 pub use drag::DragSession;
-pub use layout::{Layout, LayoutOptions};
+pub use layout::{Layout, LayoutEnergy, LayoutOptions};
 pub use model::{Diagnostic, SceneGraph};
 pub use syntax::Parse;
 
@@ -103,6 +106,20 @@ pub struct Diagram {
     pub layout: Layout,
 }
 impl Diagram {
+    /// Measure the work of the finished drawing with the options used to compile it.
+    /// Compare totals only for the same scene, options and edit history.
+    ///
+    /// ```
+    /// use smarter_diagrams::{compile, LayoutOptions};
+    /// let diagram = compile("client -> gateway: HTTPS")?;
+    /// let energy = diagram.energy(&LayoutOptions::default())?;
+    /// assert!(energy.total() >= energy.wire && energy.wire > 0.);
+    /// # Ok::<(), smarter_diagrams::Error>(())
+    /// ```
+    pub fn energy(&self, options: &LayoutOptions) -> Result<LayoutEnergy, Error> {
+        layout::energy(&self.scene, &self.layout, options)
+    }
+
     /// Render the existing scene and geometry as escaped, accessible SVG.
     pub fn to_svg(&self) -> String {
         render::svg(&self.scene, &self.layout)

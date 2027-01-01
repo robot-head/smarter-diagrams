@@ -1,7 +1,9 @@
+mod common;
+use common::crossings;
 use smarter_diagrams::{
     Diagram, Document, compile, edit,
     layout::{self, LayoutOptions, Point, Rect},
-    render, routing,
+    render,
 };
 const RECORDS: &str = include_str!("fixtures/quality/09-many-record-slots.diagram");
 const DUPLEX: &str = include_str!("fixtures/quality/10-many-named-ports.diagram");
@@ -74,26 +76,6 @@ fn port_captions_preserve_unquoted_words_and_numbers() {
                 .any(|l| l.feature == format!("broker#{id}") && l.text == text)
         );
     }
-}
-fn crossings(d: &Diagram) -> usize {
-    let routes: Vec<_> = d.layout.routes.values().collect();
-    let mut count = 0;
-    for (i, a) in routes.iter().enumerate() {
-        for b in &routes[i + 1..] {
-            for p in a.points.windows(2) {
-                for q in b.points.windows(2) {
-                    count += usize::from(routing::proper_crossing(p[0], p[1], q[0], q[1]));
-                    assert!(
-                        routing::collinear_overlap(p[0], p[1], q[0], q[1]) < 1e-6,
-                        "coincident {} / {}",
-                        a.edge,
-                        b.edge
-                    );
-                }
-            }
-        }
-    }
-    count
 }
 #[test]
 fn caption_search_never_returns_a_partial_assignment() {
@@ -254,11 +236,18 @@ fn trust_scope_is_contiguous_across_owners_and_excludes_non_members() {
             })
             .count()
     };
-    assert_eq!(
-        count_crossings(d.layout.nodes["client"].center()) % 2,
-        0,
-        "external client must lie outside zone contour"
-    );
+    for id in ["client", "west.worker", "east.worker"] {
+        let r = d.layout.nodes[id];
+        assert_eq!(
+            count_crossings(r.center()) % 2,
+            0,
+            "{id} is outside the zone"
+        );
+        assert!(
+            poly.iter().all(|&p| !r.contains(p)),
+            "zone boundary touches {id}"
+        );
+    }
     for member in ["west.api", "east.api", "central.ledger", "central.keys"] {
         assert_eq!(
             count_crossings(d.layout.nodes[member].center()) % 2,

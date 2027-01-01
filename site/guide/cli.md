@@ -1,7 +1,7 @@
 # CLI and export
 
 ```sh
-smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME] [--format FORMAT]
+smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME | --step NAME] [--variant NAME] [--format FORMAT]
 smarter-diagrams edit --operations JSON
 smarter-diagrams mcp
 ```
@@ -14,20 +14,25 @@ Omit `INPUT` or use `-` to read stdin. Output defaults to stdout. Unknown flags,
 | --- | --- | --- |
 | `svg` (default) | Escaped, accessible SVG with source entity attributes | Core |
 | `json` | Pretty-printed layout geometry | Core |
+| `energy` | Total layout energy and its weighted components as JSON | Core |
 | `check` | Node/edge counts and geometry success | Core |
 | `lint` | Structured aesthetic findings | Core |
 | `png` | Raster image at CLI scale 1 | `export` |
 | `pdf` | Vector PDF | `export` |
+| `gif`, `apng` | Animated frames | `export` |
 
 ```sh
 smarter-diagrams examples/architecture.diagram -o architecture.svg
 smarter-diagrams examples/architecture.diagram --view request_only --format check
 smarter-diagrams examples/architecture.diagram --format json -o layout.json
+smarter-diagrams examples/architecture.diagram --format energy
 smarter-diagrams examples/architecture.diagram --format lint
 smarter-diagrams examples/architecture.diagram --format pdf -o architecture.pdf
 ```
 
-`--view` projects the canonical graph before laying out the selected entities. It is separate from a named `@layout` variant, which is selected through the Rust `LayoutOptions` API.
+`--view` projects the canonical graph before laying out the selected entities. Use `--variant` to select a named `@layout`. Use either `--view` or `--step` to measure a particular drawing.
+
+The [layout energy](/language/layout#layout-energy) report has a `total` and a `components` object. Each component already includes its weight. To see the effect of searching for alternatives, run the same command with `--no-explore-candidates` and compare both reports. Inspect the SVGs alongside the numbers.
 
 ## Source edits from a process
 

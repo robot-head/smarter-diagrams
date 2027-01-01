@@ -69,6 +69,23 @@ Containers own their children. Zones, alignments, distributions and flows refere
 
 `view name { include gateway -> auth -> * }` projects a canonical model. `@layout(name)` selects an alternate layout through `LayoutOptions::variant`. See [the complete example](examples/architecture.diagram) and [architecture notes](docs/architecture.md).
 
+The [layout audit](docs/audit.md) explains the tradeoffs in the drawings and how to reproduce the 1,000 generated examples. Run `npm run test:layout-samples` for a smaller gallery with sources, SVGs and Chromium contact sheets.
+
+## Why the engine chooses a layout
+
+The engine compares the work of drawing and reading the entire diagram. It tries to shorten connectors and remove bends while keeping captions easy to trace, avoiding crossings and preserving familiar positions after edits. Pins and clearance rules remain hard constraints. The [energy breakdown](docs/architecture.md#layout-energy) explains the bounded search and its limits.
+
+For a [seven-node example](tests/fixtures/5d96c045-dag.diagram), compare the same source with and without candidate exploration. The default search finds a placement with eight straight connections.
+
+```sh
+smarter-diagrams tests/fixtures/5d96c045-dag.diagram --format energy --no-explore-candidates
+smarter-diagrams tests/fixtures/5d96c045-dag.diagram --format energy
+```
+
+Open **Layout energy** below the Playground canvas to see which terms contribute most to the current score. In Rust, call `diagram.energy(&options)?` with the options used to compile it. In the browser, `JSON.parse(doc.energy_json())` reads a `WasmDocument` without changing its undo history.
+
+For a side-by-side comparison, run `npm run audit:energy` and open `artifacts/layout-energy/index.html`. The [full review](docs/audit.md#reproduce-the-review) covers 1,624 pairs, including cases where keeping the branches in order costs extra bends.
+
 ## CLI and editors
 
 ```sh
@@ -80,7 +97,7 @@ smarter-diagrams examples/architecture.diagram --view request_only --format chec
 smarter-diagrams mcp
 ```
 
-Input defaults to stdin. Formats are `svg`, `json`, `check`, `lint`, and, with the optional `export` feature, `png` and `pdf`. `edit --operations JSON` accepts the typed edit algebra and emits the resulting source. The MCP stdio server exposes open, render, revision-checked edit and lint tools with explicit JSON schemas.
+Input defaults to stdin. Formats include `svg`, `json`, `energy`, `check` and `lint`. The optional `export` feature adds `png`, `pdf`, `gif` and `apng`. `edit --operations JSON` accepts the typed edit algebra and emits the resulting source. The MCP stdio server exposes open, render, revision-checked edit and lint tools with explicit JSON schemas.
 
 The [VS Code adapter](extensions/vscode) provides a live visual preview, diagnostics and atomic structured edits. Configure `smarterDiagrams.binary` after installing the CLI. The [Neovim adapter](extensions/neovim) opens a loopback browser preview and refreshes it as the buffer changes:
 
