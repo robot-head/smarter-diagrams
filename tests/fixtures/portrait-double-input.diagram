@@ -1,0 +1,28 @@
+hub: "Dispatch" [shape: cache]
+dest0: "Assign 1" [shape: diamond]
+dest1: "Verify 2" [shape: cache]
+dest2: "Check 3" [shape: decision]
+dest3: "Review 4" [shape: database]
+dest4: "Review 5" [shape: rect]
+dest5: "Approve 6" [shape: decision]
+dest6: "Payment 7" [shape: decision]
+dest7: "Assign 8" [shape: rect]
+dest8: "Confirm 9" [shape: database]
+dest9: "Payment 10" [shape: actor]
+dest10: "Approve 11" [shape: decision]
+dest11: "Confirm 12" [shape: cache]
+dest0 -> hub: "create order"
+dest1 -> hub: "move to queue"
+dest2 -> hub: "create order"
+dest2 -> hub: "pay deposit"
+dest3 -> hub: "reserve inventory"
+dest4 -> hub: "final check"
+dest5 -> hub: "await approval"
+dest6 -> hub: "create order"
+dest6 -> hub: "await approval"
+dest7 -> hub: "update metadata"
+dest8 -> hub: "move to queue"
+dest9 -> hub: "verify account"
+dest10 -> hub: "account.status.pending"
+dest10 -> hub: "verify account"
+dest11 -> hub: "synchronize details"

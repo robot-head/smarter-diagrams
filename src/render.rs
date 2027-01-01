@@ -1,30 +1,40 @@
 //! Accessible, deterministic vector output. User strings are always XML escaped.
-use crate::collections::{CollectTree, StableSort};
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::math::{acos, cos, sin};
 use crate::{layout::*, model::*};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write,
-};
+use std::fmt::Write;
 pub fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 /// Deterministic per-drawing IDs keep masks, hatches and accessible titles local.
 pub(crate) fn namespace_svg(svg: String) -> String {
     let hash = svg.bytes().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
     });
-    let prefix = format!("sd-{hash:016x}");
-    let ids: BTreeMap<_, _> = svg
+    let prefix = format!("sd-{hash:016x}-");
+    let mut ids: Vec<_> = svg
         .split(" id=\"")
         .skip(1)
         .filter_map(|s| s.split('"').next())
-        .map(|id| (id.to_owned(), format!("{prefix}-{id}")))
-        .collect_tree();
+        .collect();
+    ids.stable_sort_by(Ord::cmp);
+    let emit_id = |out: &mut String, id: &str| {
+        if ids.binary_search(&id).is_ok() {
+            out.push_str(&prefix);
+        }
+        out.push_str(id);
+    };
     // The emitter quotes attributes and escapes user strings. Rewrite only
     // reference attributes, preserving captions, descriptions and aria-labels.
     let mut output = String::with_capacity(svg.len());
@@ -49,18 +59,20 @@ pub(crate) fn namespace_svg(svg: String) -> String {
             let name = tag[..equal].split_whitespace().next_back().unwrap_or("");
             let value = &tag[begin..finish];
             output.push_str(&tag[at..begin]);
-            let value = match name {
-                "id" => ids.get(value).cloned().unwrap_or_else(|| value.to_owned()),
-                "aria-labelledby" => value
-                    .split_whitespace()
-                    .map(|id| ids.get(id).map(String::as_str).unwrap_or(id))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                "href" | "xlink:href" => value
-                    .strip_prefix('#')
-                    .and_then(|id| ids.get(id))
-                    .map(|id| format!("#{id}"))
-                    .unwrap_or_else(|| value.to_owned()),
+            match name {
+                "id" => emit_id(&mut output, value),
+                "aria-labelledby" => {
+                    for (i, id) in value.split_whitespace().enumerate() {
+                        if i != 0 {
+                            output.push(' ');
+                        }
+                        emit_id(&mut output, id);
+                    }
+                }
+                "href" | "xlink:href" if value.starts_with('#') => {
+                    output.push('#');
+                    emit_id(&mut output, &value[1..]);
+                }
                 "mask" | "clip-path" | "filter" | "fill" | "stroke" | "style" | "marker-start"
                 | "marker-mid" | "marker-end" => {
                     // Look up references in this attribute. Iterating over
@@ -71,17 +83,14 @@ pub(crate) fn namespace_svg(svg: String) -> String {
                     {
                         output.push_str(head);
                         output.push_str("url(#");
-                        output.push_str(ids.get(id).map(String::as_str).unwrap_or(id));
+                        emit_id(&mut output, id);
                         output.push(')');
                         tail = rest;
                     }
                     output.push_str(tail);
-                    at = finish;
-                    continue;
                 }
-                _ => value.to_owned(),
-            };
-            output.push_str(&value);
+                _ => output.push_str(value),
+            }
             at = finish;
         }
         output.push_str(&tag[at..]);
@@ -91,48 +100,46 @@ pub(crate) fn namespace_svg(svg: String) -> String {
     output
 }
 pub(crate) fn flow_caption(scene: &SceneGraph, edge: &Edge) -> Option<String> {
-    let steps = scene
-        .flows
-        .iter()
-        .flat_map(|f| f.edges.iter().enumerate())
-        .filter(|(_, id)| **id == edge.id)
-        .map(|(i, _)| (i + 1).to_string())
-        .collect::<Vec<_>>();
-    if steps.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "{}{}",
-            steps.join("/"),
-            if edge.caption().is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", edge.caption())
+    let mut steps = String::new();
+    for flow in &scene.flows {
+        for (i, id) in flow.edges.iter().enumerate() {
+            if id == &edge.id {
+                if !steps.is_empty() {
+                    steps.push('/');
+                }
+                let _ = write!(steps, "{}", i + 1);
             }
-        ))
+        }
     }
+    if steps.is_empty() {
+        return None;
+    }
+    if !edge.caption().is_empty() {
+        steps.push_str(" · ");
+        steps.push_str(edge.caption());
+    }
+    Some(steps)
 }
 fn text_content(text: &str, x: f64, height: f64) -> String {
-    let lines: Vec<_> = text.split('\n').collect();
-    if lines.len() == 1 {
+    let breaks = text.bytes().filter(|&b| b == b'\n').count();
+    if breaks == 0 {
         return escape(text);
     }
-    lines
-        .iter()
-        .enumerate()
-        .map(|(i, line)| {
-            format!(
-                "<tspan x=\"{x}\" dy=\"{}\">{}</tspan>",
-                if i == 0 {
-                    -(lines.len() as f64 - 1.) * height / 2.
-                } else {
-                    height
-                },
-                escape(line)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::new();
+    let mut dy = -(breaks as f64) * height / 2.;
+    for line in text.split('\n') {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        // Match the painted text anchor even after subpixel adjustment.
+        let _ = write!(
+            out,
+            "<tspan x=\"{x:.2}\" dy=\"{dy}\">{}</tspan>",
+            escape(line)
+        );
+        dy = height;
+    }
+    out
 }
 /// Fillets are bounded by half of each adjacent segment; arrow bases stay exact.
 fn rounded_path(points: &[Point]) -> String {
@@ -163,115 +170,93 @@ fn rounded_path(points: &[Point]) -> String {
 }
 /// A text alternative for vector exports and the documentation's graph tables.
 pub fn description(scene: &SceneGraph) -> String {
-    let endpoint = |ep: &Endpoint| {
-        format!(
-            "{}{}",
-            ep.node,
-            ep.port
-                .as_ref()
-                .map(|p| format!("#{p}"))
-                .unwrap_or_else(|| ep
-                    .constraint
-                    .side()
-                    .map(|side| format!(".{side:?}"))
-                    .unwrap_or_default())
-        )
-    };
-    let inline = |text: &str| {
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let nodes = scene
-        .nodes
-        .iter()
-        .map(|n| {
-            format!(
-                "- {} ({}, {}{}{})",
-                n.id,
-                inline(&n.label),
-                n.shape,
-                n.parent
-                    .as_ref()
-                    .map(|p| format!(", inside {p}"))
-                    .unwrap_or_default(),
-                if n.ports.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        ", ports {}",
-                        n.ports
-                            .values()
-                            .map(|p| format!("{}: {}", p.id, inline(&p.label)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                }
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let edges = if scene.edges.is_empty() {
-        "- none".to_string()
-    } else {
-        scene
-            .edges
-            .iter()
-            .map(|e| {
-                format!(
-                    "- {} {} {}{}",
-                    endpoint(&e.source),
-                    match e.kind {
-                        EdgeKind::Undirected => "connects to",
-                        EdgeKind::Bidirectional => "exchanges with",
-                        _ => "points to",
-                    },
-                    endpoint(&e.target),
-                    if e.label.is_empty() {
-                        String::new()
-                    } else if e.label.starts_with("via ") {
-                        format!(" {}", inline(&e.label))
-                    } else {
-                        format!(" via {}", inline(&e.label))
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let zones = scene
-        .zones
-        .iter()
-        .map(|z| format!("- {} contains {}", inline(&z.label), z.members.join(", ")))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let flows = scene
-        .flows
-        .iter()
-        .map(|f| format!("- {}: {}", inline(&f.label), f.steps.join(" → ")))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut sections = vec![format!(
+    fn endpoint(out: &mut String, ep: &Endpoint) {
+        out.push_str(&ep.node);
+        if let Some(port) = &ep.port {
+            out.push('#');
+            out.push_str(port);
+        } else if let Some(side) = ep.constraint.side() {
+            let _ = write!(out, ".{side:?}");
+        }
+    }
+
+    // Keep authored line breaks from creating extra list items.
+    fn inline(out: &mut String, text: &str) {
+        let start = out.len();
+        for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if out.len() > start {
+                out.push(' ');
+            }
+            out.push_str(line);
+        }
+    }
+
+    let mut out = format!(
         "{} nodes and {} connections.",
         scene.nodes.len(),
         scene.edges.len()
-    )];
-    if !nodes.is_empty() {
-        sections.push(format!("Nodes:\n{nodes}"));
+    );
+    if !scene.nodes.is_empty() {
+        out.push_str("\n\nNodes:");
     }
-    sections.push(format!("Connections:\n{edges}"));
-    if !zones.is_empty() {
-        sections.push(format!("Zones:\n{zones}"));
+    for n in &scene.nodes {
+        let _ = write!(out, "\n- {} (", n.id);
+        inline(&mut out, &n.label);
+        let _ = write!(out, ", {}", n.shape);
+        if let Some(parent) = &n.parent {
+            let _ = write!(out, ", inside {parent}");
+        }
+        for (i, port) in n.ports.values().enumerate() {
+            out.push_str(if i == 0 { ", ports " } else { ", " });
+            let _ = write!(out, "{}: ", port.id);
+            inline(&mut out, &port.label);
+        }
+        out.push(')');
     }
-    if !flows.is_empty() {
-        sections.push(format!("Flows:\n{flows}"));
+
+    out.push_str("\n\nConnections:");
+    if scene.edges.is_empty() {
+        out.push_str("\n- none");
+    }
+    for e in &scene.edges {
+        out.push_str("\n- ");
+        endpoint(&mut out, &e.source);
+        out.push_str(match e.kind {
+            EdgeKind::Undirected => " connects to ",
+            EdgeKind::Bidirectional => " exchanges with ",
+            _ => " points to ",
+        });
+        endpoint(&mut out, &e.target);
+        if !e.label.is_empty() {
+            out.push_str(if e.label.starts_with("via ") {
+                " "
+            } else {
+                " via "
+            });
+            inline(&mut out, &e.label);
+        }
+    }
+
+    if !scene.zones.is_empty() {
+        out.push_str("\n\nZones:");
+        for z in &scene.zones {
+            out.push_str("\n- ");
+            inline(&mut out, &z.label);
+            let _ = write!(out, " contains {}", z.members.join(", "));
+        }
+    }
+    if !scene.flows.is_empty() {
+        out.push_str("\n\nFlows:");
+        for f in &scene.flows {
+            out.push_str("\n- ");
+            inline(&mut out, &f.label);
+            let _ = write!(out, ": {}", f.steps.join(" → "));
+        }
     }
     if !scene.story.is_empty() {
-        sections.push(format!("Story:\n- {}", scene.story.join(" → ")));
+        let _ = write!(out, "\n\nStory:\n- {}", scene.story.join(" → "));
     }
-    sections.join("\n\n")
+    out
 }
 /// Smooth oriented enclosing ellipse contours for a zone. `Layout::zones` also
 /// stores the sampled enclosing ellipse polygon for layout consumers.
@@ -364,7 +349,7 @@ fn zone_title_at(
     let t_top = crate::math::atan2(-e.ry * cos(e.theta), -e.rx * sin(e.theta));
     let x_top = e.cx + e.rx * cos(e.theta) * cos(t_top) - e.ry * sin(e.theta) * sin(t_top);
     let x_bot = 2. * e.cx - x_top;
-    let members: std::collections::BTreeSet<&str> = scene
+    let members: OrderedSet<&str> = scene
         .nodes
         .iter()
         .filter(|n| {
@@ -373,7 +358,7 @@ fn zone_title_at(
                     .any(|id| zone.members.iter().any(|m| m == id))
         })
         .map(|n| n.id.as_str())
-        .collect_tree();
+        .collect();
 
     let clear = |r: Rect| {
         !occupied.iter().any(|old| r.inflate(4.).intersects(*old))
@@ -521,14 +506,14 @@ fn ink_crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     Some(a.offset(t * dx, t * dy))
 }
 
-fn crossing_gaps(l: &Layout, visible: impl Fn(&str) -> bool) -> BTreeMap<String, EdgeMask> {
+fn crossing_gaps(l: &Layout, visible: impl Fn(&str) -> bool) -> OrderedMap<String, EdgeMask> {
     let routes: Vec<_> = l
         .routes
         .iter()
         .filter(|(id, _)| visible(id))
         .map(|(id, r)| (id, crate::routing::coalesced(&r.points)))
         .collect();
-    let mut gaps: BTreeMap<String, EdgeMask> = BTreeMap::new();
+    let mut gaps: OrderedMap<String, EdgeMask> = OrderedMap::new();
     for (i, (aid, a)) in routes.iter().enumerate() {
         for (bid, b) in &routes[i + 1..] {
             for p in a.windows(2) {
@@ -597,11 +582,17 @@ fn edge_color(edge: &Edge, flow: bool) -> &'static str {
     }
 }
 
+// The mask erases four pixels beyond the label on every side. Keep its
+// ink envelope and the amount of hidden shaft in the score in sync.
+pub(crate) fn caption_bounds(label: &crate::labels::LabelPlacement) -> Rect {
+    label.bounds.inflate(4.)
+}
+
 fn edge_masks(
     scene: &SceneGraph,
     l: &Layout,
     visible: impl Fn(&str) -> bool,
-) -> BTreeMap<String, EdgeMask> {
+) -> OrderedMap<String, EdgeMask> {
     let mut masks = crossing_gaps(l, &visible);
     for label in &l.labels {
         if label.knockout
@@ -613,30 +604,29 @@ fn edge_masks(
                 .entry(label.feature.clone())
                 .or_default()
                 .knockouts
-                .push(label.bounds);
+                .push(caption_bounds(label));
         }
     }
     masks
 }
 
-fn gap_mask(id: &str, masks: &BTreeMap<String, EdgeMask>) -> String {
+fn gap_mask(id: &str, masks: &OrderedMap<String, EdgeMask>) -> String {
     masks
         .keys()
         .position(|key| key == id)
         .map(|i| format!(" mask=\"url(#gap-{i})\""))
         .unwrap_or_default()
 }
-fn bounds_with(
+fn ink_with(
     scene: &SceneGraph,
     l: &Layout,
     ellipses: &[Option<crate::zones::ZoneEllipse>],
     titles: &[(&Zone, Rect)],
 ) -> Rect {
-    let ink = l
-        .nodes
+    l.nodes
         .values()
         .copied()
-        .chain(l.labels.iter().map(|a| a.bounds.inflate(4.)))
+        .chain(l.labels.iter().map(caption_bounds))
         .chain(
             l.ports
                 .values()
@@ -667,14 +657,21 @@ fn bounds_with(
                 }),
         )
         .reduce(Rect::union)
-        .unwrap_or(Rect::new(0., 0., 160., 80.));
+        .unwrap_or(Rect::new(0., 0., 160., 80.))
+}
+
+// Both the SVG emitter and the final layout score use this viewBox.
+fn export_frame(ink: Rect) -> Rect {
     Rect::new(ink.x, ink.y, ink.w + 96., ink.h + 64.)
+}
+pub(crate) fn ink_bounds(scene: &SceneGraph, l: &Layout) -> Rect {
+    let ellipses = all_zone_ellipses(scene, l);
+    let titles = zone_titles_from_ellipses(scene, l, &ellipses);
+    ink_with(scene, l, &ellipses, &titles)
 }
 /// Bounds of every painted feature, including external record and zone titles.
 pub fn bounds(scene: &SceneGraph, l: &Layout) -> Rect {
-    let ellipses = all_zone_ellipses(scene, l);
-    let titles = zone_titles_from_ellipses(scene, l, &ellipses);
-    bounds_with(scene, l, &ellipses, &titles)
+    export_frame(ink_bounds(scene, l))
 }
 
 pub fn svg(scene: &SceneGraph, l: &Layout) -> String {
@@ -781,7 +778,8 @@ pub(crate) fn svg_themed_with_bounds(
     };
     let ellipses = all_zone_ellipses(scene, l);
     let titles = zone_titles_from_ellipses(scene, l, &ellipses);
-    let bounds = explicit_bounds.unwrap_or_else(|| bounds_with(scene, l, &ellipses, &titles));
+    let bounds =
+        explicit_bounds.unwrap_or_else(|| export_frame(ink_with(scene, l, &ellipses, &titles)));
     let masks = edge_masks(scene, l, edge_visible);
     let theme_attrs = theme
         .map(|t| {
@@ -841,10 +839,10 @@ pub(crate) fn svg_themed_with_bounds(
             let _ = write!(
                 s,
                 "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"5\" fill=\"black\"/>",
-                r.left() - 4.,
-                r.top() - 4.,
-                r.w + 8.,
-                r.h + 8.
+                r.left(),
+                r.top(),
+                r.w,
+                r.h
             );
         }
         s.push_str("</mask></defs>");
@@ -907,11 +905,11 @@ pub(crate) fn svg_themed_with_bounds(
             );
         }
     }
-    let in_flow: BTreeSet<&str> = scene
+    let in_flow: OrderedSet<&str> = scene
         .flows
         .iter()
         .flat_map(|f| f.edges.iter().map(String::as_str))
-        .collect_tree();
+        .collect();
     for e in &scene.edges {
         let r = &l.routes[&e.id];
         let (extra_class, dash) = if !e.attrs.contains_key("phantom") {
@@ -1333,13 +1331,22 @@ pub(crate) fn svg_themed_with_bounds(
         } else if matches!(n.shape.as_str(), "initial" | "final") {
             // Initial and final pseudostate markers render only geometry and accessible labels.
         } else {
+            // Inline sizes keep adjacent SVGs in the same document independent.
+            let title_style = if l.typography.enlarged {
+                r#" style="font-size:17px""#
+            } else {
+                ""
+            };
             let title_text = crate::labels::node_title(n);
             let _ = write!(
                 s,
-                "<text class=\"node-title\" text-anchor=\"middle\" dominant-baseline=\"central\" x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+                "<text class=\"node-title\"{title_style} text-anchor=\"middle\" dominant-baseline=\"central\" x=\"{:.2}\" y=\"{:.2}\">{}</text>",
                 r.x + crate::shapes::title_gutter(&n.shape) / 2.,
                 r.y + if n.shape == "database" {
+                    // Center larger type between the cap and the curved
+                    // base, allowing for the rise at the outside corners.
                     crate::shapes::CYLINDER_RY.min(r.h / 2.)
+                        * if l.typography.enlarged { 0.625 } else { 1. }
                         - if n.annotations.iter().any(|a| a.name == "sim") {
                             12.
                         } else {
@@ -1384,12 +1391,11 @@ pub(crate) fn svg_themed_with_bounds(
     for label in &l.labels {
         let points = crate::labels::leader_path(label);
         if points.len() > 1 {
-            let d = points
-                .iter()
-                .enumerate()
-                .map(|(i, p)| format!("{} {} {}", if i == 0 { "M" } else { "L" }, p.x, p.y))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let mut d = String::new();
+            for (i, p) in points.iter().enumerate() {
+                d.push_str(if i == 0 { "M " } else { " L " });
+                let _ = write!(d, "{} {}", p.x, p.y);
+            }
             let _ = write!(
                 s,
                 "<path data-callout=\"true\" data-callout-for=\"{}\" d=\"{d}\" stroke=\"var(--sd-muted,#73869b)\" stroke-width=\"1.2\" stroke-dasharray=\"3 2.5\" stroke-linejoin=\"round\" fill=\"none\"/>",
@@ -1397,7 +1403,7 @@ pub(crate) fn svg_themed_with_bounds(
             );
         }
     }
-    let mut emitted_flows = BTreeSet::new();
+    let mut emitted_flows = OrderedSet::new();
     for flow in &scene.flows {
         for (step, id) in flow.edges.iter().enumerate() {
             if !emitted_flows.insert(id.as_str()) {
@@ -1493,7 +1499,7 @@ pub(crate) fn svg_themed_with_bounds(
         {
             let color = edge_color(edge, flow);
             let a = label.anchor;
-            let b = crate::labels::toward_caption(label);
+            let b = crate::labels::toward_caption(label, l.typography.extra_clearance(bounds));
             let _ = write!(
                 s,
                 r#"<path class="label-stem" d="M {:.2} {:.2} L {:.2} {:.2}" stroke="{color}" stroke-width="1.4" stroke-linecap="round"/><circle class="label-anchor" cx="{:.2}" cy="{:.2}" r="2.7" fill="{color}"/>"#,
@@ -1549,6 +1555,8 @@ pub(crate) fn svg_themed_with_bounds(
             "<text class=\"{class}\" style=\"{}\" x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             if flow {
                 "fill:var(--sd-flow-text,#ffffff)"
+            } else if l.typography.enlarged {
+                "font-size:16px"
             } else {
                 ""
             },
@@ -1840,6 +1848,50 @@ pub fn flow_frame_svg_with_theme(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accessible_description_preserves_the_reading_order_and_authored_text() {
+        let source = r#"a: "Confirm\n\n request"
+b: "Store"
+c: "Logger"
+a.E -> b.W: "via Order\n service"
+b <-> c: update
+zone z "Records" around [a,b] {}
+flow edge "Order flow" { a.E -> b.W }
+@story [a -> b -> c]"#;
+        let scene = crate::model::lower(&crate::syntax::parse(source));
+        assert!(scene.diagnostics.is_empty());
+        assert_eq!(
+            description(&scene),
+            "3 nodes and 2 connections.
+
+Nodes:
+- a (Confirm request, rect)
+- b (Store, rect)
+- c (Logger, rect)
+
+Connections:
+- a.E points to b.W via Order service
+- b exchanges with c via update
+
+Zones:
+- Records contains a, b
+
+Flows:
+- Order flow: a → b
+
+Story:
+- a → b → c"
+        );
+    }
+
+    #[test]
+    fn each_wrapped_line_uses_the_painted_anchor() {
+        let x = 111.92237920739029;
+        let text = text_content("export\ninvoice", x, 18.);
+        assert_eq!(text.matches("x=\"111.92\"").count(), 2);
+        assert_eq!(text, text_content("export\ninvoice", x + 2e-8, 18.));
+    }
 
     #[test]
     fn a_shared_zone_groups_its_remote_member_and_carries_its_title_inside() {

@@ -158,13 +158,24 @@ pub fn png(svg: &str, scale: f32) -> Result<Vec<u8>, Error> {
         .encode_png()
         .map_err(|e| Error::Layout(e.to_string()))
 }
+/// Keep text selectable when the system fonts can be embedded. If a font
+/// cannot be subset, preserve the shaped glyphs as vector outlines instead.
 pub fn pdf(svg: &str) -> Result<Vec<u8>, Error> {
     let tree = tree(svg)?;
-    svg2pdf::to_pdf(
-        &tree,
-        svg2pdf::ConversionOptions::default(),
-        svg2pdf::PageOptions::default(),
-    )
+    let convert = |embed_text| {
+        svg2pdf::to_pdf(
+            &tree,
+            svg2pdf::ConversionOptions {
+                embed_text,
+                ..Default::default()
+            },
+            svg2pdf::PageOptions::default(),
+        )
+    };
+    match convert(true) {
+        Err(svg2pdf::ConversionError::SubsetError(_)) => convert(false),
+        result => result,
+    }
     .map_err(|e| Error::Layout(e.to_string()))
 }
 

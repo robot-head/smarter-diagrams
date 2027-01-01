@@ -1,0 +1,15 @@
+hub: "Dispatch" [shape: cache]
+dest0: "Billing 1" [shape: decision]
+dest1: "Check 2" [shape: cache]
+dest2: "Worker 3" [shape: database]
+dest3: "Verify 4" [shape: actor]
+dest4: "Worker 5" [shape: diamond]
+dest5: "Exchange 6" [shape: diamond]
+hub -> dest0: "synchronize details"
+hub -> dest1: "verify account"
+hub -> dest1: "notify user"
+hub -> dest2: "synchronize details"
+hub -> dest3: "verify account"
+hub -> dest4: "approve request"
+hub -> dest4: "synchronize details"
+hub -> dest5: "reserve inventory"

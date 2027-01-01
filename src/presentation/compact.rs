@@ -9,6 +9,7 @@ use crate::layout::Bundle;
 pub(crate) enum SearchRound {
     Walk,
     Shuffle,
+    Banks,
     Refine,
     Restart,
 }
@@ -391,6 +392,10 @@ impl Graph<'_> {
         let mut shapes: Vec<_> = (2..=n.div_ceil(2)).collect();
         shapes.stable_sort_by(|&a, &b| extent(a).total_cmp(&extent(b)));
         shapes.truncate(3.min(budget));
+        if round == SearchRound::Banks {
+            // Leave one column for each side of a busy junction.
+            shapes.fill(3);
+        }
         let mut used = 0;
         // Schedule descents from the selected plan. States already
         // spent on other plans reduce the actual budget, but pruning can
@@ -826,6 +831,7 @@ mod tests {
                 for round in [
                     SearchRound::Walk,
                     SearchRound::Shuffle,
+                    SearchRound::Banks,
                     SearchRound::Refine,
                     SearchRound::Restart,
                 ] {

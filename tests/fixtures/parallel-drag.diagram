@@ -1,0 +1,13 @@
+hub: "Dispatch" [shape: diamond]
+dest0: "Accounts 1" [shape: diamond]
+dest1: "Team 2" [shape: queue]
+dest2: "Payment 3" [shape: database]
+dest3: "Check 4" [shape: queue]
+dest4: "Review 5" [shape: queue]
+hub -> dest0: "approve request"
+hub -> dest1: "notify user"
+hub -> dest1: "verify account"
+hub -> dest2: "report status"
+hub -> dest3: "synchronize details"
+hub -> dest4: "notify user"
+hub -> dest4: "pay deposit"

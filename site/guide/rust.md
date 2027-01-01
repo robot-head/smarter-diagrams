@@ -33,6 +33,8 @@ let next = compile_with("a -> b -> c\n", &options, Some(&first.layout))?;
 println!("Solved nodes: {}", next.layout.solved_nodes);
 ```
 
+For a tall display, change `target_aspect_ratio` to `360.0 / 640.0` before compiling. The engine can use the space between two rows to [straighten a folded chain](/evidence/portrait-comparison.png). The ratio guides the search and leaves the output dimensions free.
+
 Useful options include `grid`, obstacle `margin`, outward `stub`, `lane_spacing`, `container_padding`, `variant`, `polish_steps` and `shape_budget`. Distances must be positive; `stub` must be at least `margin`. The options participate in geometry cache keys.
 
 `stability` reports translation-adjusted drift, relative-order flips and proximity distortion. `reused_routes` and `solved_nodes` describe work performed. These counters are useful when checking that a local edit stayed local.

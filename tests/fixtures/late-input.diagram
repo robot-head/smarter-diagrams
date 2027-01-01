@@ -1,0 +1,25 @@
+p0: Accounts [shape: queue]
+p1: Service [shape: cache]
+p2: Review [shape: diamond]
+p3: Account 1
+p4: Account 2 [shape: queue]
+p5: Account 3 [shape: database]
+p6: Account 4 [shape: database]
+p7: Order 1 [shape: queue]
+p8: Order 2
+p9: Order 3
+p10: Order 4 [shape: diamond]
+p11: Order 5 [shape: cache]
+p12: Request [shape: queue]
+p0 -> p2: send notification
+p2 -> p1: validate request
+p3 -> p0: verify user access
+p4 -> p0: prepare index
+p5 -> p0: validate request
+p6 -> p0: request items
+p1 -> p7: prepare message
+p1 -> p8: send notification
+p1 -> p9: prepare index
+p1 -> p10: confirm order
+p1 -> p11: verify order
+p12 -> p1: send notification

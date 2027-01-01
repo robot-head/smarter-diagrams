@@ -2,9 +2,9 @@
 
 `smarter-diagrams` uses the **MIT** license (`Cargo.toml`).
 
-All **123** locked third-party crates across `--all-features` use permissive open-source licenses (`0` GPL, LGPL, AGPL, or MPL crates). Verified with `cargo metadata --format-version 1 --locked --all-features` and `scripts/license-check.cjs`.
+All **124** locked third-party crates across `--all-features` use permissive open-source licenses (`0` GPL, LGPL, AGPL, or MPL crates). Verified with `cargo metadata --format-version 1 --locked --all-features` and `scripts/license-check.cjs`.
 
-- The core has 20 direct and transitive runtime dependencies. Enabling `wasm` or `wasm-runtime` brings this to 26. Neither bundle includes a rasterizer, font discovery or PDF export.
+- The core has 20 direct and transitive runtime dependencies. The `wasm32-unknown-unknown` builds with `wasm` or `wasm-runtime` use 27, including `vecset` for ordered maps and sets. Neither bundle includes a rasterizer, font discovery or PDF export.
 - The `export` feature uses 102 third-party crates including `resvg` (`0.45.1`, `Apache-2.0 OR MIT`), `usvg` (`0.45.1`, `Apache-2.0 OR MIT`), `svg2pdf` (`0.13.0`, `MIT OR Apache-2.0`), `tiny-skia` (`0.11.4`, `BSD-3-Clause`), and `fontdb` (`0.23.0`, `MIT`).
 - The GIF and APNG encoders in `src/export.rs` use the Rust standard library and share the project’s MIT license.
 
@@ -102,8 +102,8 @@ All **123** locked third-party crates across `--all-features` use permissive ope
 | `svgtypes` | `0.15.3` | `Apache-2.0 OR MIT` | `export` |
 | `syn` | `3.0.10` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
 | `text-size` | `1.1.1` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
-| `thiserror` | `2.0.29` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
-| `thiserror-impl` | `2.0.29` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
+| `thiserror` | `2.0.30` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
+| `thiserror-impl` | `2.0.30` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
 | `tiny-skia` | `0.11.4` | `BSD-3-Clause` | `export` |
 | `tiny-skia-path` | `0.11.4` | `BSD-3-Clause` | `export` |
 | `tinyvec` | `1.13.3` | `Zlib OR Apache-2.0 OR MIT` | `export` |
@@ -119,6 +119,7 @@ All **123** locked third-party crates across `--all-features` use permissive ope
 | `unicode-script` | `0.5.9` | `MIT OR Apache-2.0` | `export` |
 | `unicode-vo` | `0.1.0` | `MIT/Apache-2.0` | `export` |
 | `usvg` | `0.45.1` | `Apache-2.0 OR MIT` | `export` |
+| `vecset` | `0.0.4` | `MIT OR Apache-2.0` | `wasm` |
 | `version_check` | `0.9.5` | `MIT/Apache-2.0` | `dev / bench` |
 | `wasm-bindgen` | `0.2.130` | `MIT OR Apache-2.0` | `wasm` |
 | `wasm-bindgen-macro` | `0.2.130` | `MIT OR Apache-2.0` | `wasm` |

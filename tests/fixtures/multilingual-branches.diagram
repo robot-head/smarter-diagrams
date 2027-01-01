@@ -1,0 +1,39 @@
+hub: "註冊" [shape: actor]
+src: "Source" [shape: actor]
+in0: "User 1" [shape: diamond]
+in1: "User 2" [shape: queue]
+in2: "User 3" [shape: diamond]
+in3: "User 4" [shape: diamond]
+in4: "User 5" [shape: rect]
+in5: "User 6" [shape: rect]
+in6: "User 7" [shape: rect]
+stage0: "Confirm" [shape: cache]
+stage1: "Assign" [shape: cache]
+stage2: "Review" [shape: diamond]
+dest0: "Portée 1" [shape: decision]
+dest1: "Ответ 2" [shape: database]
+dest2: "Ответ 3" [shape: decision]
+dest3: "Übertragen 4" [shape: rect]
+dest4: "Übertragen 5" [shape: database]
+dest5: "Portée 6" [shape: cache]
+dest6: "Dépôt 7" [shape: decision]
+dest7: "Portée 8" [shape: actor]
+in0 -> src: "opération reçue"
+in1 -> src: "crear factura"
+in2 -> src: "証明書を発行"
+in3 -> src: "crear factura"
+in4 -> src: "تعقب الطلب"
+in5 -> src: "одобрить счёт"
+in6 -> src: "получить статус"
+src -> stage0: "証明書を発行"
+stage0 -> stage1: "получить статус"
+stage1 -> stage2: "enviar solicitud"
+stage2 -> hub: "✅ done"
+hub -> dest0: "valider le dépôt"
+hub -> dest1: "Bericht senden"
+hub -> dest2: "valider le dépôt"
+hub -> dest3: "получить статус"
+hub -> dest4: "valider le dépôt"
+hub -> dest5: "valider le dépôt"
+hub -> dest6: "証明書を発行"
+hub -> dest7: "opération reçue"

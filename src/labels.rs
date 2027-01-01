@@ -1,5 +1,5 @@
 //! Spatially indexed label candidates, bounded exact conflict selection and safe SDF polish.
-use crate::collections::StableSort;
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::math::{cos, sin};
 use crate::spatial::{Indexed, RectIndex};
 use crate::{
@@ -9,7 +9,6 @@ use crate::{
     solver::{self, Dual},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LabelPlacement {
     pub feature: String,
@@ -30,9 +29,13 @@ struct Candidate {
     cost: f64,
 }
 
+pub(crate) const INLINE_CLEARANCE: f64 = 3.;
+// Dot radius (2.7), half the adjacent stroke and a pixel between.
+pub(crate) const MARK_CLEARANCE: f64 = 5.;
+
 fn clearance(label: &LabelPlacement) -> Rect {
     label.bounds.inflate(if label.knockout && !label.callout {
-        3.
+        INLINE_CLEARANCE
     } else {
         2.
     })
@@ -112,14 +115,16 @@ fn node_title_rect(node: &Node, r: Rect) -> Rect {
         text_height(&title).min(r.h),
     )
 }
-pub(crate) fn toward_caption(label: &LabelPlacement) -> Point {
+pub(crate) fn toward_caption(label: &LabelPlacement, extra_clearance: bool) -> Point {
     // The visible words are inset in the clearance box. Stop short of
     // their ink, including when the attachment moves during a drag.
     let mut r = label.bounds;
     if label.callout {
         r = r.inflate(2.);
+    } else if label.horizontal && extra_clearance {
+        r.h += 4.;
     } else if !label.horizontal {
-        r.w -= 2. * (CAPTION_PADDING - 3.);
+        r.w -= 2. * (CAPTION_PADDING - if extra_clearance { 5. } else { 3. });
     }
     let dx = label.anchor.x - r.x;
     let dy = label.anchor.y - r.y;
@@ -138,7 +143,7 @@ pub fn leader_path(label: &LabelPlacement) -> Vec<Point> {
     if !label.callout {
         return Vec::new();
     }
-    let (a, b) = (label.anchor, toward_caption(label));
+    let (a, b) = (label.anchor, toward_caption(label, false));
     if !label.orthogonal_leader {
         return vec![a, b];
     }
@@ -383,6 +388,46 @@ pub(crate) fn placements_clear(scene: &SceneGraph, layout: &Layout) -> bool {
     true
 }
 
+// Use the midpoint of the whole visible edge. The two explicit port
+// stubs are part of the same straight run. Keep a little more space
+// to the next line than the six pixels to the caption's own shaft.
+pub(crate) fn place_beside(l: &mut Layout, edge: &Edge, side: f64, column: Option<f64>) -> bool {
+    let Some(p) = l.labels.iter_mut().find(|p| p.feature == edge.id) else {
+        return true;
+    };
+    let points = crate::routing::coalesced(&l.routes[&edge.id].points);
+    let [a, b] = points.as_slice() else {
+        return false;
+    };
+    p.anchor = Point::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+    p.horizontal = (a.y - b.y).abs() < 1e-6;
+    p.slide = 0.5;
+    if let Some(x) = column {
+        if !p.horizontal || (b.x - a.x).abs() < 1e-6 {
+            return false;
+        }
+        p.slide = (x - a.x) / (b.x - a.x);
+        if !(0.0..=1.0).contains(&p.slide) {
+            return false;
+        }
+        p.anchor.x = x;
+    }
+    p.bounds.x = p.anchor.x;
+    p.bounds.y = p.anchor.y;
+    if p.horizontal {
+        p.bounds.y += side * (p.bounds.h * 0.5 + 6.);
+    } else {
+        p.bounds.x += side * (p.bounds.w * 0.5 + 6.);
+    }
+    p.callout = false;
+    p.orthogonal_leader = false;
+    p.knockout = false;
+    let keep = p.bounds.inflate(8.);
+    l.routes
+        .values()
+        .all(|r| r.edge == edge.id || !r.points.windows(2).any(|s| keep.blocks(s[0], s[1])))
+}
+
 /// Store the true arc fraction, including when a pointer frame retained
 /// the previous caption or a final lane adjustment moved its segment.
 fn attach(label: &mut LabelPlacement, points: &[Point]) {
@@ -411,10 +456,7 @@ fn attach(label: &mut LabelPlacement, points: &[Point]) {
         label.slide = (offset / total).clamp(0., 1.);
     }
 }
-pub(crate) fn attach_edges(
-    labels: &mut [LabelPlacement],
-    routes: &std::collections::BTreeMap<String, Route>,
-) {
+pub(crate) fn attach_edges(labels: &mut [LabelPlacement], routes: &OrderedMap<String, Route>) {
     for label in labels {
         if let Some(route) = routes.get(&label.feature) {
             attach(label, &route.points);
@@ -541,7 +583,7 @@ fn prune_feature_candidates(valid: Vec<Candidate>) -> Vec<Candidate> {
     }
 
     // 2. Up to 12 callout candidates across distinct directions.
-    let mut seen_sectors = BTreeSet::new();
+    let mut seen_sectors = OrderedSet::new();
     for c in valid.iter().filter(|c| c.label.callout) {
         let dx = c.label.bounds.center().x - c.label.anchor.x;
         let dy = c.label.bounds.center().y - c.label.anchor.y;
@@ -680,7 +722,7 @@ pub(crate) fn captions_match(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) 
             })
     };
     for e in &scene.edges {
-        let text = connection_text(scene, e);
+        let text = l.typography.connection_text(scene, e);
         if text.is_empty() {
             continue;
         }
@@ -724,7 +766,7 @@ fn place_inner(
         .unwrap_or(0.);
     let mut features = Vec::new();
     for e in &scene.edges {
-        let text = connection_text(scene, e);
+        let text = l.typography.connection_text(scene, e);
         if text.is_empty() {
             continue;
         }
@@ -1504,7 +1546,7 @@ fn place_inner(
             owner[id] = i;
         }
     }
-    let mut neighbors = vec![BTreeSet::new(); features.len()];
+    let mut neighbors = vec![OrderedSet::new(); features.len()];
     for (i, c) in all.iter().enumerate() {
         for hit in index.hits(footprint(&c.label)) {
             if owner[i] != owner[hit.id] && conflict(&c.label, &all[hit.id].label) {
@@ -1744,6 +1786,21 @@ fn horizontal_overhang_penalty(bounds: Rect, core_left: f64, core_right: f64) ->
 pub(crate) fn roomy_run(length: f64, along: f64, nearest_end: f64) -> bool {
     length >= along * 1.65 && nearest_end >= along / 2. + 28.
 }
+
+/// A bend or a tip can leave little of a shaft visible beside a caption.
+/// Ignore artificial subdivisions at port stubs when measuring the run.
+pub(crate) fn roomy_gap(route: &Route, label: &LabelPlacement) -> bool {
+    let r = label.bounds;
+    let along = if label.horizontal { r.w } else { r.h };
+    crate::routing::coalesced(&route.points)
+        .windows(2)
+        .any(|p| {
+            let (u, v) = (label.anchor.distance(p[0]), label.anchor.distance(p[1]));
+            let len = p[0].distance(p[1]);
+            u + v <= len + 1e-5 && roomy_run(len, along, u.min(v))
+        })
+}
+
 fn generate(
     f: &Feature,
     o: &LayoutOptions,
@@ -1770,6 +1827,18 @@ fn generate(
             let len = lengths[i];
             let horizontal = (a.y - b.y).abs() < 1e-6;
             let along = if horizontal { w } else { h };
+            // A column narrower than the caption has room in the margin.
+            // Preserve the whole phrase alongside a short arrow instead
+            // of charging the full price of extending a horizontal row.
+            let overhang = if !horizontal
+                && seg_count == 1
+                && core_right - core_left < w
+                && !roomy_run(len, h, len * 0.5)
+            {
+                0.5
+            } else {
+                1.
+            };
             // A long vertical run can carry its own caption. Preserve
             // horizontal return labels and keep text off short turns.
             let vertical =
@@ -1976,7 +2045,8 @@ fn generate(
                             + o.weights.centeredness * centered
                             + if side > 0. { 1. } else { 0. }
                             + if f.position.is_none() {
-                                horizontal_overhang_penalty(bounds, core_left, core_right)
+                                overhang
+                                    * horizontal_overhang_penalty(bounds, core_left, core_right)
                                     + unsupported * extra * 5.
                             } else {
                                 0.
@@ -2410,26 +2480,37 @@ fn separates(label: &LabelPlacement, a: Point, b: Point) -> bool {
         && start.max(end) > lo + 6.
 }
 
+/// An intervening connector can touch the mark itself or separate the
+/// words from their line outside the center of a long caption.
+pub(crate) fn blocks_mark(r: &Route, label: &LabelPlacement) -> bool {
+    if label.knockout || r.edge == label.feature {
+        return false;
+    }
+    if label.callout {
+        return intervenes(r, &label.feature, &leader_path(label));
+    }
+    // Include the side of the dot facing away from the words.
+    let mark = Rect::new(label.anchor.x, label.anchor.y, 0., 0.).inflate(MARK_CLEARANCE);
+    intervenes(r, &label.feature, &[label.anchor, label.bounds.center()])
+        || r.points
+            .windows(2)
+            .any(|p| mark.blocks(p[0], p[1]) || separates(label, p[0], p[1]))
+}
+
 /// A label can clear every line and still appear to belong to the wrong
 /// connector. Trace the visual association back to its attachment point.
 pub(crate) fn interrupted(l: &Layout, label: &LabelPlacement) -> bool {
     if label.knockout || !l.routes.contains_key(&label.feature) {
         return false;
     }
-    let path = [label.anchor, label.bounds.center()];
-    let leader;
-    let path: &[Point] = if label.callout {
-        leader = leader_path(label);
-        &leader
+    if label.callout {
+        let leader = leader_path(label);
+        l.routes
+            .values()
+            .any(|r| intervenes(r, &label.feature, &leader))
     } else {
-        &path
-    };
-    l.routes.values().any(|r| {
-        intervenes(r, &label.feature, path)
-            || (!label.callout
-                && r.edge != label.feature
-                && r.points.windows(2).any(|p| separates(label, p[0], p[1])))
-    })
+        l.routes.values().any(|r| blocks_mark(r, label))
+    }
 }
 
 // A caption between parallel lines should sit visibly closer to its
@@ -2961,7 +3042,7 @@ fn retry_component(
                 });
             }
         }
-        let mut owner = std::collections::BTreeMap::new();
+        let mut owner = OrderedMap::new();
         for &fi in component {
             for &id in &by_feature[fi] {
                 owner.insert(id, fi);
@@ -3335,6 +3416,14 @@ pub fn text_width(text: &str) -> f64 {
                     'I' => 6.,
                     '.' | ',' | ':' | ';' | '!' | '\'' | ' ' => 4.5,
                     '=' | '+' | '^' | '~' | '<' | '>' => 11.5,
+                    // At 15–16px most Cyrillic letters have a similar
+                    // advance to Latin ones. A full-width fallback leaves
+                    // a visible gap between side captions and their stems.
+                    'Ж' | 'Щ' | 'Ш' | 'Ю' => 17.5,
+                    'Ы' | 'М' | 'Ф' | 'Ъ' | 'щ' | 'ш' | 'ж' => 14.5,
+                    'А'..='Я' | 'Ё' | 'ф' | 'ю' | 'ы' => 12.5,
+                    'м' | 'д' | 'ъ' | 'ц' => 11.,
+                    'а'..='я' | 'ё' => 9.5,
                     c if c.is_ascii() => 10.,
                     _ => 16.,
                 })
@@ -3925,6 +4014,12 @@ mod tests {
             // A perpendicular crossing alone does not change ownership.
             layout.routes.get_mut("other").unwrap().points = vec![point(7., -40.), point(7., 12.)];
             assert!(!interrupted(&layout, &label));
+            // A parallel shaft behind the dot must clear its ink.
+            for (gap, blocked) in [(3.5, true), (8., false)] {
+                layout.routes.get_mut("other").unwrap().points =
+                    vec![point(-40., -gap), point(40., -gap)];
+                assert_eq!(interrupted(&layout, &label), blocked);
+            }
         }
     }
 
@@ -3933,32 +4028,55 @@ mod tests {
         let source = "hub: Browser; gw; auth; checkout; ledger [shape: cache]; api [shape: cache]; worker\n\
             gw -> hub; auth -> hub: retry; checkout -> hub: update metadata\n\
             ledger -> hub: write; api -> hub; hub -> worker: events";
-        let d = crate::compile(source).unwrap();
-        let l = &d.layout;
-        let middle = l
-            .labels
-            .iter()
-            .find(|p| p.feature == "checkout->hub")
-            .unwrap();
-        assert!(
-            l.labels.iter().all(|p| !p.callout && !interrupted(l, p)),
-            "{:?}",
-            l.labels
-        );
-        assert!(middle.bounds.y > l.nodes["checkout"].bottom());
-        assert!(middle.bounds.y < l.nodes["hub"].top());
-        // An otherwise empty position beyond the neighboring shaft gives
-        // the wrong association, with or without an explicit leader.
-        let mut misplaced = middle.clone();
-        let elbow = crate::routing::coalesced(&l.routes["auth->hub"].points);
-        let anchor = Point::new(middle.anchor.x, (elbow[2].y + l.nodes["hub"].top()) * 0.5);
-        misplaced.anchor = anchor;
-        misplaced.bounds.x = elbow[2].x - misplaced.bounds.w * 0.5 - 4.;
-        misplaced.bounds.y = anchor.y;
-        misplaced.knockout = false;
-        for leader in [false, true] {
-            misplaced.callout = leader;
-            assert!(interrupted(l, &misplaced));
+        let wide = LayoutOptions {
+            target_aspect_ratio: 2.,
+            ..Default::default()
+        };
+        // A wider page puts the inputs in a row instead of a column.
+        // Exercise the same join and the same bad attachment on both axes.
+        for (options, horizontal) in [(LayoutOptions::default(), true), (wide, false)] {
+            let d = crate::compile_with(source, &options, None).unwrap();
+            let l = &d.layout;
+            let middle = l
+                .labels
+                .iter()
+                .find(|p| p.feature == "checkout->hub")
+                .unwrap();
+            assert_eq!(middle.horizontal, horizontal);
+            assert!(
+                l.labels.iter().all(|p| !p.callout && !interrupted(l, p)),
+                "{:?}",
+                l.labels
+            );
+            let (checkout, hub) = (l.nodes["checkout"], l.nodes["hub"]);
+            let r = middle.bounds;
+            if horizontal {
+                assert!(r.left() > checkout.right() && r.right() < hub.left());
+            } else {
+                assert!(r.top() > checkout.bottom() && r.bottom() < hub.top());
+            }
+
+            // Move the label just past the neighboring shaft nearest the hub.
+            // Its mark or leader would have to cross that shaft.
+            let mut misplaced = middle.clone();
+            let neighbor = crate::routing::coalesced(&l.routes["auth->hub"].points);
+            let [.., a, b] = neighbor.as_slice() else {
+                panic!("missing auth route");
+            };
+            if horizontal {
+                misplaced.anchor.x = (a.x + b.x) * 0.5;
+                misplaced.bounds.x = misplaced.anchor.x;
+                misplaced.bounds.y = b.y - r.h * 0.5 - 4.;
+            } else {
+                misplaced.anchor.y = (a.y + b.y) * 0.5;
+                misplaced.bounds.x = b.x - r.w * 0.5 - 4.;
+                misplaced.bounds.y = misplaced.anchor.y;
+            }
+            misplaced.knockout = false;
+            for leader in [false, true] {
+                misplaced.callout = leader;
+                assert!(interrupted(l, &misplaced));
+            }
         }
     }
 

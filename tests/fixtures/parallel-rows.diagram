@@ -1,0 +1,24 @@
+hub: "Dispatch" [shape: database]
+dest0: "Team 1" [shape: rect]
+dest1: "Payment 2" [shape: queue]
+dest2: "Exchange 3" [shape: queue]
+dest3: "Review 4" [shape: decision]
+dest4: "Payment 5" [shape: actor]
+dest5: "Exchange 6" [shape: rect]
+dest6: "Billing 7" [shape: rect]
+dest7: "Verify 8" [shape: queue]
+dest8: "Assign 9" [shape: database]
+dest9: "Store 10" [shape: database]
+dest0 -> hub: "synchronize details"
+dest1 -> hub: "notify user"
+dest1 -> hub: "await approval"
+dest2 -> hub: "notify user"
+dest3 -> hub: "final check"
+dest4 -> hub: "create order"
+dest4 -> hub: "pay deposit"
+dest5 -> hub: "update metadata"
+dest6 -> hub: "synchronize details"
+dest7 -> hub: "pay deposit"
+dest7 -> hub: "verify account"
+dest8 -> hub: "move to queue"
+dest9 -> hub: "report status"

@@ -6,7 +6,7 @@ const corpus=require('./layout-exploration-cases.cjs')();
 for(const id of ['c0ffee77-parallel','abc12345-dag','14-long-labels','local-bypass'])corpus.cases.push({id,source:fs.readFileSync(require('node:path').join(__dirname,'../tests/fixtures/quality',id+'.diagram'),'utf8')});
 const handoffs = ['parallel-orders', 'regional-handoff', 'service-feedback', 'service-status', 'service-lookup', 'service-log', 'service-return'];
 corpus.cases.push({id: 'nmts-fragment', source: fs.readFileSync(require('node:path').join(__dirname, '../examples/nmts-fragment.diagram'), 'utf8')});
-for (const id of ['5c134da6-tree', '8badf00d-dag', '8ab4ffe5-mixer', ...handoffs]) {
+for (const id of ['5c134da6-tree', '8badf00d-dag', '8ab4ffe5-mixer', 'multilingual-branches', ...handoffs]) {
   const source = fs.readFileSync(require('node:path').join(__dirname, '../tests/fixtures', id + '.diagram'), 'utf8');
   corpus.cases.push({id, source});
 }

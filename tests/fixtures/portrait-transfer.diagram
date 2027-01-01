@@ -1,0 +1,19 @@
+p0: Intake
+p2: Validate
+p9: Request [shape: database]
+p5: Region 3
+p7: Report 2 [shape: diamond]
+p1: Billing
+p3: Region 1
+p8: Report 3
+p6: Report 1
+p4: Region 2
+p0 -> p2: verify order
+p2 -> p1: validate request
+p3 -> p0: verify order
+p4 -> p0: verify user access
+p5 -> p0: prepare message
+p1 -> p6: prepare message
+p1 -> p7: request items
+p1 -> p8: confirm order
+p9 -> p1: request items

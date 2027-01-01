@@ -20,6 +20,7 @@ pub mod edit;
 pub mod export;
 pub mod formal;
 pub mod highlight;
+mod json;
 pub mod labels;
 pub mod layout;
 pub mod lint;
@@ -44,6 +45,7 @@ pub mod views;
 mod wasm;
 mod zones;
 
+pub use collections::{OrderedMap, OrderedSet};
 pub use document::Document;
 pub use drag::DragSession;
 pub use layout::{Layout, LayoutEnergy, LayoutOptions};

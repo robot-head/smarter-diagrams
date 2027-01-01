@@ -1,5 +1,5 @@
 //! Deterministic staged layout, compound geometry, port assignment and mental-map metrics.
-use crate::collections::{CollectTree, StableSort};
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::{
     Error,
     model::*,
@@ -8,14 +8,20 @@ use crate::{
     topology::{FlowAxis, TopologyPlan},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 mod corridors;
 mod energy;
+mod fans;
+mod parallel;
+mod typography;
 use corridors::Corridors;
 use energy::leader_cost;
 pub use energy::{LayoutEnergy, energy};
-pub(crate) use energy::{fixed_energy, path_energy, total_energy};
+pub(crate) use energy::{fixed_energy, path_energy, routing_cost};
+pub use typography::{CaptionWrap, Typography};
 pub const GRID: f64 = 16.;
+// Compare page fit on a frame thirty lines of normal caption text high.
+const PAGE_HEIGHT: f64 = 30. * 15.;
+const PAGE_ASPECT: f64 = 1.6;
 pub(crate) fn is_class_shape(shape: &str) -> bool {
     matches!(shape, "class" | "uml_class")
 }
@@ -99,7 +105,7 @@ pub(crate) fn container_header_rect(node: &Node, r: Rect) -> Option<Rect> {
 pub(crate) fn container_header_rect_with_ports(
     node: &Node,
     r: Rect,
-    ports: &BTreeMap<String, PortPlacement>,
+    ports: &OrderedMap<String, PortPlacement>,
 ) -> Option<Rect> {
     let base = container_header_rect(node, r)?;
     if base.w <= 0. {
@@ -299,6 +305,27 @@ pub struct LayoutOptions {
     #[serde(default = "default_explore_candidates")]
     pub explore_candidates: bool,
 }
+impl LayoutOptions {
+    fn page_extent(&self, frame: Rect) -> f64 {
+        frame.h.max(frame.w / self.target_aspect_ratio)
+    }
+
+    fn page_scale(&self, frame: Rect) -> f64 {
+        (PAGE_HEIGHT / self.page_extent(frame)).min(1.)
+    }
+
+    /// Shortest run between two turns that reads as a deliberate step.
+    pub(crate) fn minimum_jog(&self) -> f64 {
+        (self.stub * 0.75).min(self.lane_spacing * 1.5)
+    }
+}
+
+// Only buy extra bends when the original fits at a third of its
+// natural scale or less and the long dimension shrinks substantially.
+fn large_fit_gain(before: f64, after: f64) -> bool {
+    before >= 3. * PAGE_HEIGHT && after <= 0.7 * before
+}
+
 impl Default for LayoutOptions {
     fn default() -> Self {
         Self {
@@ -314,7 +341,7 @@ impl Default for LayoutOptions {
             polish_steps: 20,
             shape_budget: 4096,
             max_layer_width: 0,
-            target_aspect_ratio: 1.6,
+            target_aspect_ratio: PAGE_ASPECT,
             explore_candidates: true,
         }
     }
@@ -371,11 +398,13 @@ pub struct StabilityMetrics {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Layout {
-    pub nodes: BTreeMap<NodeId, Rect>,
-    pub ports: BTreeMap<String, PortPlacement>,
-    pub routes: BTreeMap<EdgeId, Route>,
+    pub nodes: OrderedMap<NodeId, Rect>,
+    pub ports: OrderedMap<String, PortPlacement>,
+    pub routes: OrderedMap<EdgeId, Route>,
     pub labels: Vec<crate::labels::LabelPlacement>,
-    pub zones: BTreeMap<String, Vec<Point>>,
+    #[serde(default, skip_serializing_if = "Typography::is_default")]
+    pub typography: Typography,
+    pub zones: OrderedMap<String, Vec<Point>>,
     pub stability: StabilityMetrics,
     pub diagnostics: Vec<String>,
     pub reused_routes: usize,
@@ -384,7 +413,7 @@ pub struct Layout {
     #[serde(skip)]
     pub cache_key: String,
     #[serde(skip)]
-    pub entity_keys: BTreeMap<String, String>,
+    pub entity_keys: OrderedMap<String, String>,
     #[serde(skip)]
     pub cache_config: String,
 }
@@ -1009,7 +1038,7 @@ fn build_plan_rects(
             for y in &mut row_y {
                 *y -= mid_y;
             }
-            let mut cell_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+            let mut cell_counts: OrderedMap<(usize, usize), usize> = OrderedMap::new();
             for i in 0..n {
                 let ci = cols.binary_search(&plan.ranks[i]).unwrap();
                 let ri = rows.binary_search(&plan.order[i]).unwrap();
@@ -1095,7 +1124,7 @@ fn build_plan_rects(
                 && !has_labeled_parallel
                 && !has_dense_corridor;
             if is_default_lr {
-                let mut rows = BTreeMap::new();
+                let mut rows = OrderedMap::new();
                 for i in 0..n {
                     let row = rows.entry(plan.ranks[i]).or_insert(0);
                     rects[i].x = plan.ranks[i] as f64 * 240. * spacing;
@@ -1177,7 +1206,7 @@ fn build_plan_rects(
             let mut spans = vec![Vec::new(); n];
             let mut parallel = vec![false; folds.len()];
             let mut caption = vec![false; folds.len()];
-            let mut pairs = BTreeSet::new();
+            let mut pairs = OrderedSet::new();
             if !single_fold {
                 for link in &corridors.links {
                     let (a, b) = (link.a, link.b);
@@ -1492,7 +1521,7 @@ struct Stage1bEnv<'a> {
     h_locked: &'a [bool],
     previous: Option<&'a Layout>,
     stub_sides: &'a [[bool; 4]],
-    ancestry: &'a [BTreeSet<String>],
+    ancestry: &'a [OrderedSet<String>],
     postorder: &'a [usize],
 }
 
@@ -1973,7 +2002,7 @@ fn solve_stage1b(
             }
             false
         };
-        let mut x_locked_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut x_locked_pairs: OrderedSet<(usize, usize)> = OrderedSet::new();
         for rel in &env.scene.relations {
             if rel.distribute && rel.axis == Axis::Row && rel.gap_grid.is_some() {
                 let ids: Vec<usize> = rel
@@ -2047,7 +2076,7 @@ fn solve_stage1b(
     // Node indices are dense and every node has four faces. Direct indexing
     // also keeps the N, E, S, W iteration order when two faces share a hub.
     let mut face_peers: Vec<Vec<usize>> = Vec::new();
-    let mut aligned_bundles: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut aligned_bundles: OrderedSet<(usize, usize)> = OrderedSet::new();
     if env.previous.is_none() {
         // Resolve shared named ports once. Bundle multiplicities include both
         // directions, while one-to-one alignment uses directed degrees.
@@ -2816,7 +2845,7 @@ fn score_candidate_preview(
         })
         .count();
 
-    total_energy(scene, o, layout) + 1600. * port_axis_mismatches as f64 + axis_tiebreak
+    routing_cost(scene, o, layout) + 1600. * port_axis_mismatches as f64 + axis_tiebreak
 }
 
 pub fn layout(
@@ -2842,14 +2871,7 @@ pub fn layout(
             return Ok(layout);
         }
     }
-    layout_pass(
-        scene,
-        options,
-        previous,
-        1.,
-        Packing::Normal,
-        Sizing::Minimum,
-    )
+    typography::layout_with_fit(scene, options, previous)
 }
 
 /// Project only the edges internal to a stratum. Its terminal dimensions
@@ -2872,6 +2894,10 @@ pub(crate) fn layout_plane(
 enum Sizing<'a> {
     Roomy,
     Minimum,
+    Automatic,
+    // Preserve a coherent branch direction while comparing new line
+    // breaks. A disqualified finalist should not displace a usable one.
+    Reflow { direction_limit: f64 },
     Plane(&'a [Point]),
 }
 struct CandidateInput<'a> {
@@ -2960,7 +2986,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
     let mut rects = if let Some(p) = plan {
         build_plan_rects(scene, input.corridors, base_sizes, p, o, spacing)
     } else {
-        let mut rows = BTreeMap::new();
+        let mut rows = OrderedMap::new();
         let mut out_rects = Vec::with_capacity(n);
         for (i, node) in scene.nodes.iter().enumerate() {
             let row = rows.entry(cg_ranks[i]).or_insert(0);
@@ -3154,11 +3180,11 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
         && pins.iter().any(|p| p.0.is_some() || p.1.is_some())
         && scene.nodes.iter().any(|nd| nd.container)
     {
-        let rel_nodes: BTreeSet<&str> = scene
+        let rel_nodes: OrderedSet<&str> = scene
             .relations
             .iter()
             .flat_map(|r| r.members.iter().map(String::as_str))
-            .collect_tree();
+            .collect();
         let members = scene
             .nodes
             .iter()
@@ -3402,6 +3428,11 @@ fn project_candidate(
                 };
                 solve_stage1b(&env2, &mut rects, &min_spans, free_gap)?;
             }
+        } else if branches && scene.edges.len() >= n {
+            // Fitting a second lane can reorder adjacent leaves
+            // without changing sides. Follow the projected rows so
+            // the nested turns stay disjoint.
+            requests = requests2;
         }
     }
 
@@ -3417,12 +3448,7 @@ fn project_candidate(
     for (i, node) in scene.nodes.iter().enumerate() {
         out.nodes.insert(node.id.clone(), rects[i]);
     }
-    let is_star_fan = n > 2
-        && scene.edges.len() + 1 == n
-        && scene.nodes.iter().any(|nd| {
-            scene.edges.iter().all(|e| e.source.node == nd.id)
-                || scene.edges.iter().all(|e| e.target.node == nd.id)
-        });
+    let is_star_fan = n > 2 && scene.edges.len() + 1 == n && fans::hub(scene).is_some();
     let bundle = concept_sides.is_some() && (is_star_fan || branches);
     // Independent facing-port snaps can pull the center pair of an
     // even fan off its row. Allocate the whole bundle together.
@@ -3479,6 +3505,18 @@ pub(crate) fn intrinsic_sizes(scene: &SceneGraph, o: &LayoutOptions) -> Result<V
         .map(|n| effective_annotations(scene, &n.id, &n.annotations, o.variant.as_deref()))
         .collect();
     compute_base_sizes(scene, &parse_pin_locks(&annotations, o)?, o)
+}
+
+fn drawing_defects(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> [usize; 6] {
+    let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, l);
+    let [interrupted, leaders, detached] = crate::labels::caption_defects(l);
+    let minimum = o.minimum_jog() - 1e-6;
+    let jogs = l
+        .routes
+        .values()
+        .map(|r| crate::labels::interior_micro_jog_count(&r.points, minimum))
+        .sum();
+    [crossings, overlaps, interrupted, leaders, detached, jogs]
 }
 
 fn layout_pass(
@@ -3547,6 +3585,17 @@ fn layout_pass(
         packing,
     };
     let fresh = previous.is_none() && !locks.has_pos_pin;
+    if locks.has_pos_pin
+        && previous.is_none()
+        && o.explore_candidates
+        && o.shape_budget > 0
+        && matches!(sizing, Sizing::Minimum)
+        && let Some(mut fan) = fans::pinned(scene, &annotations, o)
+    {
+        fan.cache_key = cache_key;
+        fan.cache_config = cache_config;
+        return Ok(fan);
+    }
     let can_arrange = fresh && o.explore_candidates && o.shape_budget != 0;
     let graph = if can_arrange {
         crate::presentation::eligible(scene, &base_sizes, o, spacing, false)
@@ -3687,7 +3736,7 @@ fn layout_pass(
             return f64::INFINITY;
         };
         layout.labels = labels;
-        let cost = total_energy(scene, o, layout);
+        let cost = routing_cost(scene, o, layout);
         // Opening a crowded lane can remove both the obstruction and
         // the leader it forced. Credit both when deciding whether the
         // trial is close enough to warrant reflow.
@@ -3695,7 +3744,7 @@ fn layout_pass(
         let mut leaders = 0.;
         for p in &layout.labels {
             if crate::labels::interrupted(layout, p) {
-                recoverable += 8. * o.weights.pill;
+                recoverable += energy::interruption_cost(o);
                 leaders += leader_cost(o, p);
             }
         }
@@ -3707,7 +3756,7 @@ fn layout_pass(
         }
         if fresh && recoverable > 0. && cost - recoverable < incumbent {
             fit_short_captions(scene, o, layout, true);
-            total_energy(scene, o, layout)
+            routing_cost(scene, o, layout)
         } else {
             cost
         }
@@ -3715,7 +3764,7 @@ fn layout_pass(
     let align = |drawing: &mut Layout, cost| {
         if let Some(mut trial) = crate::routing::separate_facing_turns(scene, o, drawing)
             && validate_geometry(scene, &trial, o).is_ok()
-            && score(&mut trial, cost, 0) < total_energy(scene, o, drawing) - 1e-6
+            && score(&mut trial, cost, 0) < routing_cost(scene, o, drawing) - 1e-6
             && trial.labels.iter().filter(|lb| lb.callout).count()
                 <= drawing.labels.iter().filter(|lb| lb.callout).count()
             && crate::labels::placements_clear(scene, &trial)
@@ -3723,17 +3772,7 @@ fn layout_pass(
             *drawing = trial;
         }
     };
-    let defects = |l: &Layout| {
-        let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, l);
-        let [interrupted, leaders, detached] = crate::labels::caption_defects(l);
-        let minimum = (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6;
-        let jogs = l
-            .routes
-            .values()
-            .map(|r| crate::labels::interior_micro_jog_count(&r.points, minimum))
-            .sum();
-        [crossings, overlaps, interrupted, leaders, detached, jogs]
-    };
+    let defects = |l: &Layout| drawing_defects(scene, o, l);
     let finish = |drawing: &mut Layout, cost: f64| {
         crate::routing::improve_attachments(scene, o, drawing, Some(cost));
         fit_short_captions(scene, o, drawing, true);
@@ -3763,7 +3802,8 @@ fn layout_pass(
         // Even a crossing-free candidate can collapse into a strip with
         // unreadable captions when fit to the requested viewport.
         let width = frame.w / o.target_aspect_ratio;
-        let strip = width.max(frame.h) > 450. && width.max(frame.h) > 1.6 * width.min(frame.h);
+        let strip =
+            width.max(frame.h) > PAGE_HEIGHT && width.max(frame.h) > 1.6 * width.min(frame.h);
         let needs_search = crossings > 0
             || overlaps > 0
             || bends > 2 * scene.edges.len()
@@ -3841,7 +3881,7 @@ fn layout_pass(
         if best.is_finite() {
             let initial = best;
             finish(&mut out, best);
-            best = total_energy(scene, o, &out);
+            best = routing_cost(scene, o, &out);
             if let Some((cost, mut trial, fan, loops)) = alternate
                 && cost <= initial + 2. * o.weights.bend
             {
@@ -3851,9 +3891,9 @@ fn layout_pass(
                 if crate::routing::route_crossings_and_overlaps(scene, &trial).0 > 0 {
                     crate::routing::space_crossings(scene, o, &mut trial);
                     crate::routing::space_crossings(scene, o, &mut out);
-                    best = total_energy(scene, o, &out);
+                    best = routing_cost(scene, o, &out);
                 }
-                let energy = total_energy(scene, o, &trial);
+                let energy = routing_cost(scene, o, &trial);
                 if energy < best - 1e-6
                     && defects(&trial)
                         .into_iter()
@@ -3881,7 +3921,34 @@ fn layout_pass(
         // still turns at least once.
         let settled = |drawing: &Layout| turns(drawing) < scene.edges.len();
         let mut tried_repair = false;
-        for round in [SearchRound::Refine, SearchRound::Restart, SearchRound::Walk] {
+        let mut shuffled = 0;
+        for round in [
+            SearchRound::Refine,
+            SearchRound::Restart,
+            SearchRound::Shuffle,
+            SearchRound::Banks,
+            SearchRound::Walk,
+        ] {
+            // Repeated arrivals can leave every branch in one tall column.
+            // Only spend spare states on another order if the column is
+            // still taller than two pages and has room to grow sideways.
+            // Near the target aspect ratio, keep the states for reflow.
+            let reorder = matches!(round, SearchRound::Shuffle | SearchRound::Banks);
+            let min_scale = if reorder {
+                if !matches!(sizing, Sizing::Automatic) || fans::hub(scene).is_none() {
+                    continue;
+                }
+                let b = crate::render::bounds(scene, &out);
+                if b.h <= 2. * PAGE_HEIGHT || b.h <= 1.25 * b.w / o.target_aspect_ratio {
+                    continue;
+                }
+                // A third column can remove many bends at the expense
+                // of already small type. Give every proposal the same
+                // page-fit threshold, even if an early one beats it.
+                o.page_scale(b)
+            } else {
+                0.
+            };
             // Where attachment alone left an expensive drawing, try
             // the unused walk only after the ordinary refinement.
             if round == SearchRound::Walk {
@@ -3898,14 +3965,25 @@ fn layout_pass(
             // Preserve the planned cooling schedule just as in the first
             // walk. The descent still has to pay for every unpruned swap
             // from the remaining budget. Restarts use only actual savings.
-            let reserve = if round == SearchRound::Refine {
-                other_states
-            } else {
-                0
+            let reserve = match round {
+                SearchRound::Refine => other_states,
+                SearchRound::Banks => shuffled,
+                _ => 0,
             };
             let (extra, _) = g.compact(o.shape_budget.saturating_sub(prior), round, reserve);
             let examined = extra.first().map_or(0, |a| a.search_states);
-            for seed in extra {
+            if round == SearchRound::Shuffle {
+                shuffled = examined;
+            }
+            for mut seed in extra {
+                if round == SearchRound::Banks {
+                    // On a three-column plan incoming stems can occupy
+                    // both sides of a vertical pair. Open up the rows
+                    // before projecting ports and placing their captions.
+                    for r in &mut seed.rects {
+                        r.y *= 4. / 3.;
+                    }
+                }
                 let Some((mut trial, fan, loops)) = project(seed) else {
                     continue;
                 };
@@ -3930,19 +4008,33 @@ fn layout_pass(
                     crate::routing::space_crossings(scene, o, &mut trial);
                     crate::routing::reduce_crossings(scene, o, &mut trial);
                 }
-                let cost = total_energy(scene, o, &trial);
+                let cost = routing_cost(scene, o, &trial);
                 let after = defects(&trial);
                 // Extra rounds are for resolving visible problems. A
                 // narrower frame alone need not justify extra corners.
-                if round != SearchRound::Refine
+                if !reorder
+                    && round != SearchRound::Refine
                     && after == current
                     && best.is_finite()
                     && turns(&trial) >= turns(&out)
                 {
                     continue;
                 }
+                // Reflow can repair a crowded label once there are two
+                // banks. Require a large gain and simpler routes. If a
+                // caption is obstructed, leave at most one leader to
+                // repair before carrying the plan into that pass.
+                let reflow = round == SearchRound::Shuffle
+                    && cost < best * 0.75
+                    && after[..2] == [0, 0]
+                    && (after[2] == 0 || after[3] <= 1)
+                    && after[5] <= current[5]
+                    && turns(&trial) < turns(&out);
                 if cost < best - 1e-6
-                    && (!best.is_finite() || after.iter().zip(current).all(|(&a, b)| a <= b))
+                    && (!reorder || o.page_scale(crate::render::bounds(scene, &trial)) >= min_scale)
+                    && (!best.is_finite()
+                        || reflow
+                        || after.iter().zip(current).all(|(&a, b)| a <= b))
                 {
                     (out, coordinated_fan, coordinated_loops) = (trial, fan, loops);
                     current = after;
@@ -3958,14 +4050,14 @@ fn layout_pass(
     if compact.is_some() || matches!(comparison, Comparison::CoupledBranches) {
         let current = defects(&out);
         if current[5] > 0 {
-            let mut best = total_energy(scene, o, &out);
+            let mut best = routing_cost(scene, o, &out);
             // Both port faces can be full. Try either endpoint of the
             // first short dogleg, starting each move on the same drawing.
             for e in &scene.edges {
                 let p = crate::routing::coalesced(&out.routes[&e.id].points);
                 if e.source.node == e.target.node
                     || p.len() != 4
-                    || p[1].distance(p[2]) >= (o.stub * 0.75).min(o.lane_spacing * 1.5) - 1e-6
+                    || p[1].distance(p[2]) >= o.minimum_jog() - 1e-6
                 {
                     continue;
                 }
@@ -4047,11 +4139,11 @@ fn layout_pass(
     let grouped = adjust && fresh && !has_hard_geometry && scene.nodes.iter().any(|n| n.container);
     if grouped && n <= 64 {
         let mut trial = out.clone();
-        let cost = total_energy(scene, o, &out);
+        let cost = routing_cost(scene, o, &out);
         crate::routing::improve_attachments(scene, o, &mut trial, Some(cost));
         fit_short_captions(scene, o, &mut trial, false);
         if crate::labels::caption_defects(&trial) <= crate::labels::caption_defects(&out)
-            && total_energy(scene, o, &trial) < cost - 1e-6
+            && routing_cost(scene, o, &trial) < cost - 1e-6
             && crate::labels::placements_clear(scene, &trial)
             && validate_geometry(scene, &trial, o).is_ok()
         {
@@ -4093,7 +4185,7 @@ fn layout_pass(
                 if after == current || after.iter().zip(current).any(|(&a, b)| a > b) {
                     continue;
                 }
-                let cost = total_energy(scene, o, &out);
+                let cost = energy::evaluate(scene, o, &out).total();
                 // Give a clear drawing a little more room. The viewport
                 // penalty rises sharply at small text sizes and can
                 // otherwise prefer a label beside the wrong arrow.
@@ -4102,7 +4194,7 @@ fn layout_pass(
                 } else {
                     0.
                 };
-                if total_energy(scene, o, &trial) < cost + allowance {
+                if energy::evaluate(scene, o, &trial).total() < cost + allowance {
                     current = after;
                     out = trial;
                 }
@@ -4112,6 +4204,14 @@ fn layout_pass(
     if let Some(prior) = previous {
         out.stability = stability(scene, prior, &out);
     }
+    // Compare finished drawings at the type scale the export will use.
+    // A one-pixel increase can move a candidate over a fit threshold.
+    let fit_type = |l: &mut Layout| {
+        if matches!(sizing, Sizing::Automatic | Sizing::Reflow { .. }) {
+            typography::fit(scene, o, l);
+        }
+    };
+    fit_type(&mut out);
     // Keep authored geometry and the cache's clean components fixed.
     // Stacked planes reserve corridors for links that do not exist yet.
     if o.explore_candidates
@@ -4126,14 +4226,19 @@ fn layout_pass(
         && previous.is_none_or(|_| out.stability.squared_drift > 1e-6)
     {
         energy::relax(scene, o, previous, &mut out);
+        fit_type(&mut out);
     }
     // Price fully routed alternatives, including their actual caption and
     // port positions. Protect page fit when shortening a tree or a bundle.
+    // Compare type against the same starting layout for every proposal.
+    // An intermediate winner may switch between normal and enlarged type.
+    let fitted = |l: &Layout| l.reading_size() * o.page_scale(crate::render::bounds(scene, l));
+    let initial_size = fitted(&out);
     let consider = |out: &mut Layout, mut trial: Layout| {
-        let best = energy::evaluate(scene, o, out, false);
-        let cost = score(&mut trial, best.total(), 0);
+        let current = routing_cost(scene, o, out);
+        let cost = score(&mut trial, current, 0);
         // Try attachment repair within one crossing of the incumbent.
-        if cost >= best.total() + o.weights.crossing {
+        if cost >= current + o.weights.crossing {
             return;
         }
         finish(&mut trial, cost);
@@ -4142,7 +4247,7 @@ fn layout_pass(
         // before discarding an otherwise cleaner drawing.
         if let Some(mut opened) = open_vertical_caption(scene, &trial)
             && validate_geometry(scene, &opened, o).is_ok()
-            && score(&mut opened, best.total(), 0) < total_energy(scene, o, &trial) - 1e-6
+            && score(&mut opened, current, 0) < routing_cost(scene, o, &trial) - 1e-6
         {
             let [interruptions, leaders, detached] = crate::labels::caption_defects(&trial);
             let [i, l, d] = crate::labels::caption_defects(&opened);
@@ -4150,13 +4255,22 @@ fn layout_pass(
                 trial = opened;
             }
         }
+        fit_type(&mut trial);
         if o.polish_steps != 0 {
             energy::relax(scene, o, None, &mut trial);
+            fit_type(&mut trial);
         }
-        let work = energy::evaluate(scene, o, &trial, false);
+        let best = energy::evaluate(scene, o, out);
+        let work = energy::evaluate(scene, o, &trial);
+        if let Sizing::Reflow { direction_limit } = sizing
+            && work.direction > direction_limit
+        {
+            return;
+        }
         if work.total() < best.total() - 1e-6
             && (matches!(comparison, Comparison::CoupledBranches)
-                || work.frame <= best.frame + 1e-6)
+                || work.frame <= best.frame + 1e-6
+                || fitted(&trial) >= initial_size - 1e-6)
             && defects(&trial)
                 .into_iter()
                 .zip(defects(out))
@@ -4197,6 +4311,12 @@ fn layout_pass(
                 consider(&mut out, trial);
             }
         }
+        // Give a wider hierarchy the same chance as the vertical one.
+        // Only spend the last bit of row spacing after choosing the plan.
+        if fresh && matches!(comparison, Comparison::DeepTree) && o.polish_steps > 0 {
+            energy::tighten_ranks(scene, o, &mut out);
+            fit_type(&mut out);
+        }
     } else if let (Comparison::Pipeline(pipeline), Some(g)) = (&comparison, &graph) {
         for balanced in [false, true] {
             if out.shape_search_states >= o.shape_budget {
@@ -4206,6 +4326,48 @@ fn layout_pass(
                 out.shape_search_states += seed.search_states;
                 if let Some((trial, _, _)) = project(seed) {
                     consider(&mut out, trial);
+                }
+            }
+        }
+    }
+    let refine = scene.relations.is_empty() && !matches!(sizing, Sizing::Plane(_));
+    if refine && can_arrange && coordinated_fan && (graph.is_some() || fans::fixed_face(scene)) {
+        fans::straighten(scene, o, &mut out);
+    }
+    if refine && let Some(g) = &graph {
+        fans::reach_leaves(scene, g, o, &mut out);
+        // Keep one reading direction unless another arrangement buys
+        // actual space at page fit. Compare the finished lettering too.
+        if n <= 32
+            && out.shape_search_states < o.shape_budget
+            && let Some(seed) = g.grouped_arms(
+                fans::direction_cost(scene, &out, o) > 0.
+                    || (coordinated_fan && out.ports.values().any(|p| p.side == Side::N)),
+                (coordinated_fan || scene.edges.len() >= n) && {
+                    let b = crate::render::bounds(scene, &out);
+                    let w = b.w / o.target_aspect_ratio;
+                    if scene.edges.len() >= n {
+                        w > (1.6 * b.h).max(3. * PAGE_HEIGHT)
+                    } else {
+                        w > b.h.max(PAGE_HEIGHT)
+                    }
+                },
+            )
+        {
+            out.shape_search_states += seed.search_states;
+            if let Some((mut trial, true, _)) = project(seed)
+                && score(&mut trial, f64::INFINITY, 0).is_finite()
+            {
+                trial.shape_search_states = out.shape_search_states;
+                fit_short_captions(scene, o, &mut trial, true);
+                fit_type(&mut trial);
+                if o.polish_steps != 0 {
+                    energy::relax(scene, o, None, &mut trial);
+                }
+                fans::straighten(scene, o, &mut trial);
+                out.shape_search_states = trial.shape_search_states;
+                if fans::prefer(scene, o, &out, &trial) {
+                    out = trial;
                 }
             }
         }
@@ -4287,7 +4449,7 @@ pub(crate) fn fit_short_captions(
                 && after < before
                 && crate::labels::placements_clear(scene, trial)
                 && (fit(trial) <= 1.08 * fit(out)
-                    || total_energy(scene, o, trial) < total_energy(scene, o, out) - 1e-6)
+                    || routing_cost(scene, o, trial) < routing_cost(scene, o, out) - 1e-6)
         };
         // A guard on one of two opposing transitions can be crowded
         // by a third wire. Try the other outside band without moving
@@ -4322,11 +4484,66 @@ pub(crate) fn fit_short_captions(
                 *out = trial;
                 continue;
             }
+            // After a swap the shorter caption can still face the last
+            // leg of a third arrow. Slide that elbow up to its stub and
+            // try the same port assignment again.
+            if !horizontal
+                && let Some(e) = scene
+                    .edges
+                    .iter()
+                    .find(|e| crate::labels::blocks_mark(&out.routes[&e.id], label))
+                && let Some(mut shifted) = crate::routing::extend_return(scene, o, &trial, e, true)
+                && acceptable(&mut shifted)
+            {
+                *out = shifted;
+                continue;
+            }
+            // A neighboring label may fill the space on the far side.
+            // Open a strip just inside one port so the two arrows have
+            // space for both labels without splitting a nearby box.
+            if can_stretch && !horizontal && label.callout {
+                let dy = (p[1].y - p[0].y).signum() * o.margin * 0.5;
+                for cut in [p[0].y + dy, p[1].y - dy] {
+                    if let Some(mut wider) =
+                        crate::routing::stretch_band(scene, &trial, false, cut, 2. * o.stub)
+                        && acceptable(&mut wider)
+                        && routing_cost(scene, o, &wider) < routing_cost(scene, o, out)
+                    {
+                        *out = wider;
+                        continue 'caption;
+                    }
+                }
+            }
         }
-        for opposite in [false, true] {
+        // If a narrow gap clears the dot but leaves the stem obstructed,
+        // still try moving the entire caption to the opposite side.
+        use crate::routing::CaptionBand::{BehindMark, Inline, Opposite, Same};
+        for band in [Same, BehindMark, Opposite] {
             if let Some(mut trial) =
-                crate::routing::open_caption_band(scene, o, out, label, horizontal, opposite)
+                crate::routing::open_caption_band(scene, o, out, label, horizontal, band)
                 && acceptable(&mut trial)
+            {
+                *out = trial;
+                continue 'caption;
+            }
+        }
+        // A return with two short stubs has a much longer middle run.
+        // A small shift of the neighboring return can clear enough space
+        // for a centered caption without moving either endpoint.
+        if let [a, b, c, d] = p.as_slice()
+            && horizontal
+            && (b.x - c.x).abs() < 1e-6
+            && (a.x - b.x) * (d.x - c.x) > 0.
+            && b.distance(*c) >= label.bounds.h + 2. * o.stub
+        {
+            let band = Inline {
+                at: Point::new(b.x, (b.y + c.y) / 2.),
+                reverse: a.x > b.x,
+            };
+            if let Some(mut trial) =
+                crate::routing::open_caption_band(scene, o, out, label, false, band)
+                && acceptable(&mut trial)
+                && routing_cost(scene, o, &trial) < routing_cost(scene, o, out)
             {
                 *out = trial;
                 continue 'caption;
@@ -4755,7 +4972,7 @@ fn choose_attachment_pair(
     e: &Edge,
     is_reverse_return: bool,
     hint: Option<(Side, Side)>,
-    face_peers: &[[BTreeSet<usize>; 4]],
+    face_peers: &[[OrderedSet<usize>; 4]],
     o: &LayoutOptions,
     prior: Option<&Layout>,
 ) -> (Side, Side) {
@@ -5282,12 +5499,12 @@ fn choose_port_sides(
     prior: Option<&Layout>,
     concept: Option<(&crate::topology::SideHints, bool)>,
 ) -> Vec<PortRequest> {
-    let mut face_peers: Vec<[BTreeSet<usize>; 4]> =
-        vec![std::array::from_fn(|_| BTreeSet::new()); scene.nodes.len()];
-    let mut directed = BTreeSet::new();
-    let mut tracks = BTreeMap::new();
+    let mut face_peers: Vec<[OrderedSet<usize>; 4]> =
+        vec![std::array::from_fn(|_| OrderedSet::new()); scene.nodes.len()];
+    let mut directed = OrderedSet::new();
+    let mut tracks = OrderedMap::new();
     let mut out = Vec::with_capacity(scene.edges.len() * 2);
-    let mut seen = BTreeSet::new();
+    let mut seen = OrderedSet::new();
     let complete =
         concept.is_some_and(|(h, _)| h.len() == scene.edges.len() && h.iter().all(Option::is_some));
     let obstacles = std::cell::LazyCell::new(|| crate::spatial::index_nodes(scene, |i| rects[i]));
@@ -5444,12 +5661,18 @@ pub fn port_key(edge: &Edge, source: bool) -> String {
         .map(|p| format!("{}#{p}", ep.node))
         .unwrap_or_else(|| format!("{}:{}", edge.id, if source { "source" } else { "target" }))
 }
-fn port_indices(requests: &[PortRequest]) -> BTreeMap<&str, usize> {
+fn port_indices(requests: &[PortRequest]) -> OrderedMap<&str, usize> {
     requests
         .iter()
         .enumerate()
         .map(|(i, p)| (p.key.as_str(), i))
-        .collect_tree()
+        .collect()
+}
+
+/// Reserve a full pitch at the corners, including when estimating a
+/// junction's height before assigning the individual ports.
+pub(crate) fn busy_face_length(count: usize, o: &LayoutOptions) -> f64 {
+    count.saturating_sub(1) as f64 * (o.port_spacing + o.margin) + 2. * o.corner.max(o.port_spacing)
 }
 
 pub(crate) fn side_index(side: Side) -> usize {
@@ -5615,7 +5838,7 @@ fn grow_port_perimeters(
                     .collect()
             };
             if ports.len() >= 2 {
-                let mut facing_counts: BTreeMap<usize, usize> = BTreeMap::new();
+                let mut facing_counts: OrderedMap<usize, usize> = OrderedMap::new();
                 for &(_, _, q) in &peer_edges {
                     let Some(q) = q else { continue };
                     let peer_locked = if horiz {
@@ -5649,7 +5872,7 @@ fn grow_port_perimeters(
                     }
                 }
             }
-            let peers: BTreeSet<&str> = peer_edges
+            let peers: OrderedSet<&str> = peer_edges
                 .iter()
                 .map(|(e, _, _)| {
                     if e.source.node == scene.nodes[i].id {
@@ -5658,7 +5881,7 @@ fn grow_port_perimeters(
                         e.source.node.as_str()
                     }
                 })
-                .collect_tree();
+                .collect();
             // When both faces are busy, keep a central slot for an
             // aligned through connection. A lone port facing three slots
             // needs enough travel to reach the top or bottom slot too.
@@ -5742,13 +5965,8 @@ fn grow_port_perimeters(
                 .iter()
                 .filter(|p| !matches!(p.spec, PortConstraint::FixedPos { .. }))
                 .count();
-            // Reserve a full pitch at the corners of busy faces. It can
-            // also let two branches on the far face run straight.
             if !locked && unconstrained_ports > 3 {
-                length = length.max(
-                    (unconstrained_ports - 1) as f64 * (o.port_spacing + o.margin)
-                        + 2. * o.corner.max(o.port_spacing),
-                );
+                length = length.max(busy_face_length(unconstrained_ports, o));
             }
             let mut ratios = Vec::new();
             let movable = ports
@@ -6399,7 +6617,7 @@ fn assign_ports<'a>(
             let mut weights = vec![1.; total_vars];
             let mut cs = Vec::new();
             let mut l1_terms = Vec::new();
-            let mut mutual_seen: BTreeSet<(usize, usize)> = BTreeSet::new();
+            let mut mutual_seen: OrderedSet<(usize, usize)> = OrderedSet::new();
             let mut active = [false; 2];
 
             for (face_idx, &(i, side, ref ps, used_hdr_lo)) in side_orders.iter().enumerate() {
@@ -6943,6 +7161,9 @@ pub fn validate(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(),
 
 fn validate_drawing(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(), Error> {
     validate_geometry(scene, l, o)?;
+    if l.typography.enlarged && !typography::room_for_type(scene, l) {
+        return Err(Error::Layout("enlarged lettering does not fit".into()));
+    }
     if scene.zones.len() != l.zones.len()
         || scene.zones.iter().any(|z| {
             l.zones
@@ -7122,7 +7343,7 @@ pub(crate) fn validate_geometry(
         return Err(Error::Layout("stale node or edge geometry".into()));
     }
     let mut slots = Vec::with_capacity(l.ports.len());
-    let mut shared = BTreeSet::new();
+    let mut shared = OrderedSet::new();
     validate_constraints(scene, l, o)?;
     if l.labels.iter().any(|p| {
         let r = p.bounds;
@@ -7298,7 +7519,7 @@ pub(crate) fn project_geometry(
     validate_model(scene, o)?;
     let mut out = Layout::default();
     let mut rects = Vec::with_capacity(scene.nodes.len());
-    let mut keys = BTreeSet::new();
+    let mut keys = OrderedSet::new();
     for node in &scene.nodes {
         let r = *canonical
             .nodes
@@ -7313,6 +7534,7 @@ pub(crate) fn project_geometry(
         .iter()
         .all(|e| canonical.routes.contains_key(&e.id))
     {
+        out.typography = canonical.typography.clone();
         for e in &scene.edges {
             out.routes
                 .insert(e.id.clone(), canonical.routes[&e.id].clone());
@@ -7323,7 +7545,7 @@ pub(crate) fn project_geometry(
             .iter()
             .filter(|(key, _)| keys.contains(*key))
             .map(|(key, p)| (key.clone(), p.clone()))
-            .collect_tree();
+            .collect();
         out.labels = canonical
             .labels
             .iter()
@@ -7337,6 +7559,9 @@ pub(crate) fn project_geometry(
         refresh_labels(scene, &mut out);
         if !crate::labels::captions_match(scene, &out, o) {
             out.labels = crate::labels::place_with_prior(scene, o, &out, Some(canonical))?;
+        }
+        if out.typography.enlarged && !typography::room_for_type(scene, &out) {
+            out.typography.enlarged = false;
         }
         out.reused_routes = out.routes.len();
     } else {
@@ -7448,8 +7673,8 @@ fn node_key(n: &Node) -> String {
     ))
     .unwrap()
 }
-fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (BTreeMap<String, String>, String) {
-    let mut keys = BTreeMap::new();
+fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (OrderedMap<String, String>, String) {
+    let mut keys = OrderedMap::new();
     for n in &scene.nodes {
         keys.insert(format!("n:{}", n.id), node_key(n));
     }
@@ -7493,7 +7718,7 @@ fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (BTreeMap<String, String
 fn refresh_labels(scene: &SceneGraph, layout: &mut Layout) {
     for label in &mut layout.labels {
         if let Some(edge) = scene.edge(&label.feature) {
-            label.text = crate::labels::connection_text(scene, edge);
+            label.text = layout.typography.connection_text(scene, edge);
         } else if let Some(node) = scene.node(&label.feature) {
             label.text = crate::labels::node_title(node);
         } else if let Some((node, port)) = label.feature.rsplit_once('#')
@@ -7508,7 +7733,7 @@ fn local_query(
     scene: &SceneGraph,
     o: &LayoutOptions,
     prior: &Layout,
-    keys: &BTreeMap<String, String>,
+    keys: &OrderedMap<String, String>,
 ) -> Option<Layout> {
     if prior.entity_keys.is_empty() {
         return None;
@@ -7613,12 +7838,12 @@ fn reflow_component(
         }
     }
     let root = root?;
-    let members: BTreeSet<_> = scene
+    let members: OrderedSet<_> = scene
         .nodes
         .iter()
         .filter(|n| n.id == root || has_ancestor(scene, &n.id, &root))
         .map(|n| n.id.clone())
-        .collect_tree();
+        .collect();
     if scene
         .edges
         .iter()
@@ -7671,12 +7896,12 @@ fn reflow_component(
             ),
         ]
         .into_iter()
-        .collect_tree(),
+        .collect(),
         ..Default::default()
     });
     // A source layout rule overrides inline pins, so remove just the root's memory-only rule.
     graph.layout_rules.retain(|r| r.target != root);
-    let internal_edges: BTreeSet<_> = graph.edges.iter().map(|e| e.id.clone()).collect_tree();
+    let internal_edges: OrderedSet<_> = graph.edges.iter().map(|e| e.id.clone()).collect();
     let owned = |key: &str| {
         if let Some(edge) = key
             .strip_suffix(":source")
@@ -7697,19 +7922,19 @@ fn reflow_component(
             .iter()
             .filter(|(id, _)| members.contains(*id) == inside)
             .map(|(id, r)| (id.clone(), *r))
-            .collect_tree(),
+            .collect(),
         ports: prior
             .ports
             .iter()
             .filter(|(key, _)| owned(key) == inside)
             .map(|(key, p)| (key.clone(), p.clone()))
-            .collect_tree(),
+            .collect(),
         routes: prior
             .routes
             .iter()
             .filter(|(id, _)| internal_edges.contains(*id) == inside)
             .map(|(id, r)| (id.clone(), r.clone()))
-            .collect_tree(),
+            .collect(),
         labels: prior
             .labels
             .iter()
@@ -7823,7 +8048,7 @@ pub(crate) fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<()
             "objective weights must be finite and nonnegative; pin weight must be positive".into(),
         ));
     }
-    let mut ids = BTreeSet::new();
+    let mut ids = OrderedSet::new();
     for node in &scene.nodes {
         if !ids.insert(node.id.as_str()) {
             return Err(Error::Layout(format!("duplicate node ID {}", node.id)));
@@ -7845,7 +8070,7 @@ pub(crate) fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<()
             _ => true,
         }
     };
-    let mut edges = BTreeSet::new();
+    let mut edges = OrderedSet::new();
     for e in &scene.edges {
         if !edges.insert(e.id.as_str()) {
             return Err(Error::Layout(format!("duplicate edge ID {}", e.id)));
@@ -7924,7 +8149,7 @@ pub(crate) fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<()
             || r.members
                 .iter()
                 .map(String::as_str)
-                .collect_tree::<BTreeSet<_>>()
+                .collect::<OrderedSet<_>>()
                 .len()
                 != r.members.len()
             || r.gap_grid.is_some_and(|gap| !gap.is_finite() || gap < 0.)
@@ -8416,13 +8641,13 @@ mod tests {
         let r = Rect::new(200., 100., 320., 180.);
         let base = container_header_rect(grp, r).unwrap();
 
-        let empty_ports = BTreeMap::new();
+        let empty_ports = OrderedMap::new();
         assert_eq!(
             container_header_rect_with_ports(grp, r, &empty_ports),
             Some(base)
         );
 
-        let mut ports = BTreeMap::new();
+        let mut ports = OrderedMap::new();
         ports.insert(
             "ext->grp:target".into(),
             PortPlacement {
@@ -8785,7 +9010,7 @@ distribute row [kubectl, apiserver, reconciler] [gap: 8g]
         };
         let out = layout(&scene, &opts, None).expect("parallel pipeline should compile");
         validate(&scene, &out, &opts).expect("parallel pipeline layout should validate");
-        let distinct_y: BTreeSet<i64> = out.nodes.values().map(|r| r.y.round() as i64).collect();
+        let distinct_y: OrderedSet<i64> = out.nodes.values().map(|r| r.y.round() as i64).collect();
         assert!(
             distinct_y.len() > 1,
             "expected a folded multi-row layout to be chosen over the unfolded strip, got y values: {distinct_y:?}"

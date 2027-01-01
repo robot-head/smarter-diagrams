@@ -19,6 +19,75 @@ module.exports = async (browser, base) => {
     'connector crosses plane heading', 'arrowhead crosses plane heading', 'connector enters node silhouette']) {
     assert(collisions.includes(diagnostic + ': probe'), diagnostic);
   }
+  // A large drawing can use bigger lettering without changing the size
+  // of captions in a neighboring SVG. Check actual ink at both zooms.
+  const transfer = await page.evaluate(async () => {
+    const {layout_json, render_svg} = await import(new URL('./pkg/smarter_diagrams.js', location.href));
+    const source = [
+      'Browser -> Ledger', 'Gateway -> Ledger: update metadata', 'Auth -> Ledger: input',
+      'Checkout -> Ledger', 'Ledger -> API: parse', 'API -> Worker: index', 'Worker -> Cache: read',
+      'Worker -> Events: apply', 'Worker -> Billing: input', 'Worker -> Search: notify',
+    ].join('\n');
+    const layout = JSON.parse(layout_json(source));
+    const svg = render_svg(source);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:absolute;visibility:hidden;left:-10000px';
+    host.innerHTML = render_svg('a -> b: read') + svg;
+    document.body.append(host);
+    try {
+      const [plain, large] = host.querySelectorAll('svg');
+      const size = (root, cls) => parseFloat(getComputedStyle(root.querySelector(cls)).fontSize);
+      const sizes = [plain, large].map(root => [size(root,'.connection-label'), size(root,'.node-title')]);
+      const clipped = [];
+      const view = large.viewBox.baseVal;
+      for (const scale of [1, Math.min(720/view.width, 450/view.height)]) {
+        large.style.width = view.width * scale + 'px';
+        large.style.height = view.height * scale + 'px';
+        for (const caption of large.querySelectorAll('[data-label]')) {
+          const {feature, bounds: r} = layout.labels.find(l => l.feature === caption.dataset.label);
+          const b = caption.querySelector('text').getBBox();
+          if (b.x < r.x-r.w/2 || b.x+b.width > r.x+r.w/2 || b.y < r.y-r.h/2 || b.y+b.height > r.y+r.h/2) {
+            clipped.push(feature);
+          }
+        }
+      }
+      return {svg, sizes, clipped, caption: layout.labels.find(l => l.feature === 'Gateway->Ledger').text};
+    } finally { host.remove(); }
+  });
+  assert.deepEqual(transfer.sizes, [[15,16], [16,17]]);
+  assert.deepEqual(transfer.clipped, []);
+  assert.equal(transfer.caption, 'update\nmetadata');
+  assert.deepEqual(await page.evaluate(checkSvg, transfer.svg), []);
+  // Adding the sixth consumer in the editor should give the same two
+  // columns as opening the completed source. Undo and redo preserve both.
+  const fan = await page.evaluate(async () => {
+    const {WasmDocument} = await import(new URL('./pkg/smarter_diagrams.js', location.href));
+    const leaf = i => `c${i}: Consumer ${i+1}\nbus -> c${i}: event\n`;
+    const source = 'bus: Event log [shape: queue]\n' + [0,1,2,3,4].map(leaf).join('');
+    const doc = new WasmDocument(source);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:absolute;visibility:hidden;left:-10000px';
+    document.body.append(host);
+    try {
+      const before = doc.svg();
+      doc.replace_source(doc.revision(), source + leaf(5));
+      const after = doc.svg();
+      host.innerHTML = after;
+      const center = node => {
+        const rect = node.getBoundingClientRect();
+        return rect.left + rect.width / 2;
+      };
+      const hub = center(host.querySelector('[data-node="bus"]'));
+      const leaves = [...host.querySelectorAll('[data-node^="c"]')].map(center);
+      return {
+        left: leaves.filter(x => x < hub).length,
+        right: leaves.filter(x => x > hub).length,
+        undo: doc.undo() && doc.svg() === before,
+        redo: doc.redo() && doc.svg() === after,
+      };
+    } finally { host.remove(); doc.free(); }
+  });
+  assert.deepEqual(fan, {left:3, right:3, undo:true, redo:true});
   const mesh = 'a: Service A\nb: Service B\nc: Service C\nx: Store X [shape: database]\ny: Store Y [shape: database]\nz: Store Z [shape: database]\n' + ['a','b','c'].flatMap(a=>['x','y','z'].map(b=>`${a} -> ${b}: access\n`)).join('');
   await page.locator('#source').fill(mesh);await page.click('#render');
   await page.waitForFunction(()=>document.querySelectorAll('#canvas [data-node]').length===6);

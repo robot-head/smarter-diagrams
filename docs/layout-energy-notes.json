@@ -9,19 +9,19 @@
     "title": "Where does “needs review” belong?",
     "heading": "Start at Issue token",
     "text": "With search off, the caption needs a dotted leader above the cylinder. Opening more space lets the words sit on the line to Open case. The extra bends elsewhere keep all three arrivals at Workers on one side.",
-    "pairSha256": "4bb2a0586091f9f06199906ca4ae6272880e39b765f6cfa2d7e12f093f016264"
+    "pairSha256": "c645237c33e5b0faa27e5c81d4817bdd8e8d7ed560b816e6c6430f713c4a4ed3"
   },
   "917dc0de-mesh-03": {
     "title": "Twenty arrows, one crossing",
     "heading": "Trace the return into Review",
     "text": "On the right, follow “on failure” on the leftmost pair of vertical lines. The dot sits on the path from Receiver to Review. A small gap where that path crosses “put” distinguishes the crossing from a junction. All 14 edge captions remain visible.",
-    "pairSha256": "6de47da3425f00942f27a005a17a6abbb2a902fcf4f72bb355926c6b2f465972"
+    "pairSha256": "c2eaa1e9eb768579024fb5d27de9f2bf5bbb1ecf4f7651fcb8575c61d6ee5160"
   },
   "63e84d1f-ingest": {
-    "title": "When regularity costs more",
+    "title": "Two straight paths through Ledger",
     "heading": "Follow the four inputs to Ledger",
-    "text": "A compact group of branches can save corners by entering Ledger through three different faces. The default spends more bends to bring all four lines in from the left and send all four outputs from Worker to the right. The total rises even though the flow is easier to scan.",
-    "pairSha256": "cfdf7c8a7e594058ae6a3421a97ed661c83f0ae07e98565dd9308865dd580897"
+    "text": "Both drawings have eight bends. On the right, all four inputs enter Ledger from the left. Making Ledger just tall enough for the two middle rows gives Gateway and Auth straight paths. Worker repeats the pattern for Events and Billing.",
+    "pairSha256": "828bebbfa6b8a84d35c2600bb334e870f8a10979b000f5ef9f87d6812efeb2c0"
   },
   "7164abcd-fork-06": {
     "title": "When the initial order already works",
@@ -33,13 +33,13 @@
     "title": "The rim around Receiver",
     "heading": "Start with “next” from Queue",
     "text": "With search off, a 3,093 px strip hides the cycle at page width. Receiver belongs in the middle. The outer arrows now follow a continuous clockwise circuit, and all ten spokes have distinct exits.",
-    "pairSha256": "617605836360f4c8e003274af0a579818c0c9ff5028a4448cf3594726a55425d"
+    "pairSha256": "530a5d66c81e612cb2f377f8b5a62c460f012017cdfc714edd7f3c0f4bbc39a6"
   },
   "7164abcd-mesh-05": {
     "title": "Two dispatchers, eleven destinations",
     "heading": "Follow both lines into Send receipt",
     "text": "Two sources compete for the same destinations. Placing them on opposite sides lets their arrows approach each row from opposite directions. The drawing loses all 24 crossings. The outer connections still take a long trip.",
-    "pairSha256": "6c2db9c2c172466031c640f8f31781ffcd81bf13b1af2a3e704eedb92b37d960"
+    "pairSha256": "048c4699803ab28dc12d34e1e689cc4e0c05ab8d2abf5edc2ace16c2146473c1"
   },
   "917dc0de-tier-07": {
     "title": "Three ways into Check limits",
@@ -51,31 +51,31 @@
     "title": "Straight through Checkout",
     "heading": "Follow the flow from Checkout to API",
     "text": "With search on, the middle column runs from Checkout down through Ledger to API. A clear margin gives “handoff” a path over the top. The long “update metadata” captions are no longer clustered around the right-hand return.",
-    "pairSha256": "662ed61e9fd91db70abe8f9dc8664d445caa7265919a601a3013c57863e9d99c"
+    "pairSha256": "29b21dbf6a0ce7f51422201cc4447d5343f7fbfa2dac3b0c1055a408d3a9ea64"
   },
   "99c79dd8-split": {
     "title": "A common rank for six branches",
     "heading": "Watch the left and right walls",
-    "text": "With search off, three sides of each endpoint carry connections. The default uses the facing sides exclusively. The branches stay in order and get equal room. The drawing costs more bends and uses less height.",
-    "pairSha256": "9833651835afc3c155131d7b1d66f7d84cce4c16e1523bac78cd7cbcc743be77"
+    "text": "With search off, the arrows leave Browser on three sides. On the right, each branch reads from left to right. Checkout and Ledger have straight paths all the way across. The four extra turns elsewhere let the six rows fit in less height.",
+    "pairSha256": "885da9e805a70c2d698cddae0b813cf0ed509a0127387664300515bce754f502"
   },
   "3986a15a-mixer": {
     "title": "Two directions between Auth and Ledger",
     "heading": "Read the two stacked captions",
     "text": "The upper arrow takes “validate access” to Ledger. The lower arrow returns “write” to Auth. The small marks sit on the corresponding shafts. Follow the arrowheads at opposite ends to confirm the direction.",
-    "pairSha256": "5c28033bcac587c26ebf9a5950f4a20d2923d717aea8b034a759f21d9d3f3738"
+    "pairSha256": "9cf8c8f5dd4ed4b6cc993abda9873e5cfa3bc16f010c3dc8df4d5b41f556abf0"
   },
   "7164abcd-tier-07": {
     "title": "Room below Issue token",
     "heading": "Follow “needs review” into Cold archive",
-    "text": "Each drawing has 16 bends. The extra line of height on the right separates Issue token from Review and puts the caption farther from the neighboring route into Workers. The two paths above and two below enter Build index on either side of the straight middle path.",
-    "pairSha256": "8b2873cb06fd13433fec0488f84b14abea2e35ddd8e5a97f1a42f1fca1ee175f"
+    "text": "Each drawing has 16 bends. On the right, the space between Issue token and Review makes it easier to follow “allow” down to Check limits. The middle path into Build index runs straight. Two branches enter from above and two from below.",
+    "pairSha256": "a96ceb6721f64c6c0cf9d001b6739d88d09edca8d07b7495c9fdd6066710c78f"
   },
   "bd84449f-parallel": {
     "title": "Three arrows at the turn",
     "heading": "Read down from API to Worker",
     "text": "Both drawings use four rows of three. The wider API box on the right leaves enough space for “notify” and “events” to sit on the outside of the bundle. Only “accept” interrupts a line, and the drawing saves 60 px in height.",
-    "pairSha256": "a13989835d16b659a80bea00df5c5d9f9730a346c1ae223bd7d0820b1fe23d98"
+    "pairSha256": "8ab81afbbf7debe06538e79525cafccd5b8524c498526ad2c7ae66666fab6b9d"
   },
   "3f23eef7-parallel": {
     "title": "A short first and last row",

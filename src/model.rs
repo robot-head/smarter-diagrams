@@ -1,8 +1,7 @@
 //! Scoped relational scenegraph. Cross-cutting operators never change node ownership.
-use crate::collections::CollectTree;
+use crate::collections::{OrderedMap, OrderedSet};
 use crate::syntax::{self, Kind, Parse, Span, SyntaxNode, Token};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 pub type NodeId = String;
 pub type EdgeId = String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,7 +20,7 @@ pub struct Value {
     pub text: String,
     pub span: Span,
 }
-pub type Attributes = BTreeMap<String, Value>;
+pub type Attributes = OrderedMap<String, Value>;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Annotation {
     pub name: String,
@@ -116,7 +115,7 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub shape: String,
     pub container: bool,
-    pub ports: BTreeMap<String, Port>,
+    pub ports: OrderedMap<String, Port>,
     pub attrs: Attributes,
     pub annotations: Vec<Annotation>,
     pub origin: SourceOrigin,
@@ -279,7 +278,7 @@ pub struct View {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SceneGraph {
     #[serde(skip)]
-    pub node_index: BTreeMap<NodeId, usize>,
+    pub node_index: OrderedMap<NodeId, usize>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     pub zones: Vec<Zone>,
@@ -314,7 +313,7 @@ impl SceneGraph {
             .iter()
             .enumerate()
             .map(|(i, n)| (n.id.clone(), i))
-            .collect_tree();
+            .collect();
     }
 }
 
@@ -516,14 +515,14 @@ struct Lower<'a> {
     source: &'a str,
     scene: SceneGraph,
     pending: Vec<(SyntaxNode, String)>,
-    edge_counts: BTreeMap<String, usize>,
+    edge_counts: OrderedMap<String, usize>,
 }
 pub fn lower(parse: &Parse) -> SceneGraph {
     let mut l = Lower {
         source: &parse.source,
         scene: SceneGraph::default(),
         pending: Vec::new(),
-        edge_counts: BTreeMap::new(),
+        edge_counts: OrderedMap::new(),
     };
     for (span, msg) in &parse.errors {
         l.error(*span, msg.clone());
@@ -943,7 +942,7 @@ impl Lower<'_> {
                 parent,
                 shape,
                 container: false,
-                ports: BTreeMap::new(),
+                ports: OrderedMap::new(),
                 attrs: Attributes::new(),
                 annotations: Vec::new(),
                 origin: SourceOrigin {
@@ -1049,7 +1048,7 @@ impl Lower<'_> {
             parent: (!scope.is_empty()).then(|| scope.to_owned()),
             shape,
             container,
-            ports: BTreeMap::new(),
+            ports: OrderedMap::new(),
             attrs,
             origin: SourceOrigin {
                 primary_decl: span,
@@ -1356,7 +1355,7 @@ impl Lower<'_> {
             || members
                 .iter()
                 .map(String::as_str)
-                .collect_tree::<BTreeSet<_>>()
+                .collect::<OrderedSet<_>>()
                 .len()
                 != members.len()
         {
@@ -1829,8 +1828,8 @@ pub(crate) fn has_ancestor(scene: &SceneGraph, id: &str, owner: &str) -> bool {
     parent_ids(scene, id).any(|p| p == owner)
 }
 
-pub fn ancestors(scene: &SceneGraph, id: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+pub fn ancestors(scene: &SceneGraph, id: &str) -> OrderedSet<String> {
+    let mut out = OrderedSet::new();
     for p in parent_ids(scene, id) {
         if !out.insert(p.to_owned()) {
             break;

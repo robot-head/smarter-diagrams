@@ -1,15 +1,12 @@
 //! Transactional canvas gestures: preview and commit share one validated diagram.
-use crate::collections::StableSort;
+use crate::collections::{OrderedMap, OrderedSet, StableSort};
 use crate::{
     Diagram, Error, compile_with,
     edit::{self, DiagramEditOp, Drag, PinExpr, Placement},
     layout::*,
     model::*,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 /// A gesture owns its original snapshot and prepares complete, valid candidates.
 /// Source and history change only when `Document::commit_drag` accepts a candidate.
@@ -64,7 +61,7 @@ impl DragSession {
         }
     }
     fn prepare(&self, drags: &[Drag]) -> Result<Arc<Diagram>, Error> {
-        let mut requests = BTreeMap::new();
+        let mut requests = OrderedMap::new();
         for drag in drags {
             if !drag.position.x.is_finite() || !drag.position.y.is_finite() {
                 return Err(Error::Edit("drag coordinates must be finite".into()));
@@ -85,7 +82,7 @@ impl DragSession {
                 return Err(Error::Edit("duplicate drag node".into()));
             }
         }
-        let mut moved = BTreeMap::new();
+        let mut moved = OrderedMap::new();
         for node in &self.baseline.scene.nodes {
             let mut owner = Some(node.id.as_str());
             while let Some(id) = owner {
@@ -112,7 +109,7 @@ impl DragSession {
             return Ok(self.baseline.clone());
         }
         let mut ops = Vec::new();
-        let mut broken = [BTreeSet::<&str>::new(), BTreeSet::new()];
+        let mut broken = [OrderedSet::<&str>::new(), OrderedSet::new()];
         let mut breaks = Vec::new();
         let scene = &self.baseline.scene;
         let layout = &self.baseline.layout;

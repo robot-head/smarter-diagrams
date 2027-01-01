@@ -1,0 +1,28 @@
+hub: "Dispatch" [shape: actor]
+dest0: "Worker 1" [shape: rect]
+dest1: "Store 2" [shape: rect]
+dest2: "Exchange 3" [shape: database]
+dest3: "Billing 4" [shape: rect]
+dest4: "Confirm 5" [shape: rect]
+dest5: "Billing 6" [shape: database]
+dest6: "Approve 7" [shape: cache]
+dest7: "Check 8" [shape: rect]
+dest8: "Team 9" [shape: rect]
+dest9: "Verify 10" [shape: database]
+dest10: "Verify 11" [shape: rect]
+dest11: "Review 12" [shape: decision]
+hub -> dest0: "检查 记录"
+hub -> dest0: "valider le dépôt"
+hub -> dest1: "✅ done"
+hub -> dest2: "Bericht senden"
+hub -> dest3: "Bericht senden"
+hub -> dest4: "crear factura"
+hub -> dest4: "enviar solicitud"
+hub -> dest5: "証明書を発行"
+hub -> dest6: "Überprüfung"
+hub -> dest7: "crear factura"
+hub -> dest8: "Überprüfung"
+hub -> dest8: "получить статус"
+hub -> dest9: "تعقب الطلب"
+hub -> dest10: "Bericht senden"
+hub -> dest11: "Überprüfung"

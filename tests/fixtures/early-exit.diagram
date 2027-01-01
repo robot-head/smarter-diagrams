@@ -1,0 +1,38 @@
+p0: Read [shape: cache]
+p1: Index
+p2: Convert
+p3: Upload 1
+p4: Upload 2
+p5: Upload 3
+p6: Upload 4
+p7: Upload 5 [shape: database]
+p8: Upload 6 [shape: cache]
+p9: Archive 1 [shape: diamond]
+p10: Archive 2
+p11: Archive 3 [shape: database]
+p12: Archive 4 [shape: queue]
+p13: Archive 5
+p14: Issue [shape: database]
+p0 -> p3: review
+p3 -> p2: retry
+p0 -> p4: send
+p4 -> p2: on error
+p0 -> p5: retry
+p5 -> p2
+p0 -> p6
+p6 -> p2: accept
+p0 -> p7: set order status
+p7 -> p2: accept
+p0 -> p8: log
+p8 -> p2: log
+p2 -> p9: on error
+p9 -> p1: set order status
+p2 -> p10: yes
+p10 -> p1: accept
+p2 -> p11
+p11 -> p1: retry
+p2 -> p12
+p12 -> p1: accept
+p2 -> p13: send
+p13 -> p1: send
+p2 -> p14: send

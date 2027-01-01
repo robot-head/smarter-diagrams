@@ -1,0 +1,21 @@
+p7: Manager 7 [shape: cache]
+p5: Agent 5 [shape: database]
+p1: Dispatch 1 [shape: queue]
+p4: Node 4
+p2: Manager 2
+p9: Node 9 [shape: database]
+p10: Agent 10 [shape: queue]
+p8: Queue 8 [shape: database]
+p3: Queue 3 [shape: database]
+p0: Dispatch [shape: queue]
+p6: Dispatch 6 [shape: diamond]
+p0 -> p1: error
+p0 -> p2
+p1 -> p3: remove
+p2 -> p4: read
+p3 -> p5: read
+p5 -> p6: remove
+p6 -> p7: create
+p6 -> p8: get updates
+p7 -> p9: apply
+p7 -> p10: find items

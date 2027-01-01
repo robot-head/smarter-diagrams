@@ -82,9 +82,14 @@ impl RectIndex {
             let mid = items.len() / 2;
             let x = bounds.right - bounds.left >= bounds.bottom - bounds.top;
             let key = |r: &Indexed| if x { r.bounds.x } else { r.bounds.y };
-            items.select_nth_unstable_by(mid, |a, b| {
-                key(a).total_cmp(&key(b)).then(a.id.cmp(&b.id))
-            });
+            let compare =
+                |a: &Indexed, b: &Indexed| key(a).total_cmp(&key(b)).then(a.id.cmp(&b.id));
+            #[cfg(not(target_arch = "wasm32"))]
+            items.select_nth_unstable_by(mid, compare);
+            // Reuse the browser's shared sort instead of linking a separate
+            // selection algorithm. The id breaks ties at the median.
+            #[cfg(target_arch = "wasm32")]
+            crate::collections::StableSort::stable_sort_by(items, compare);
             let (a, b) = items.split_at_mut(mid);
             Self::build(nodes, a, start);
             Self::build(nodes, b, start + mid);

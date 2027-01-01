@@ -6,7 +6,7 @@ use super::*;
 // peer order after translating the planes. On vertical sides use the
 // outward normal as the zero angle to distinguish incoming fans.
 pub(super) fn order_fan_ports(planes: &mut [Stratum], cross: &[(&Edge, usize, usize)]) {
-    let mut groups = BTreeMap::new();
+    let mut groups = OrderedMap::new();
     for &(e, a, b) in cross {
         for (source, i, j, end, other) in [
             (true, a, b, &e.source, &e.target),
@@ -73,7 +73,7 @@ pub(super) fn open_fan(
     layout: &mut Layout,
     options: &LayoutOptions,
     ends: &[(&Endpoint, String)],
-    departures: &BTreeMap<String, (bool, bool)>,
+    departures: &OrderedMap<String, (bool, bool)>,
 ) {
     if !options.explore_candidates
         || options.shape_budget == 0
@@ -380,7 +380,7 @@ pub(super) fn orient(
 #[derive(Default)]
 pub(super) struct Components {
     widths: Vec<f64>,
-    member: BTreeMap<String, usize>,
+    member: OrderedMap<String, usize>,
 }
 impl Components {
     fn add(&mut self, width: f64, part: &Layout) {
@@ -427,7 +427,7 @@ pub(super) fn order_components(
         if order.len() < 2 {
             continue;
         }
-        let mut peers = BTreeMap::new();
+        let mut peers = OrderedMap::new();
         for &(e, a, b) in links {
             if a.abs_diff(b) != 1 {
                 continue;

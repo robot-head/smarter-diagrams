@@ -1,0 +1,13 @@
+bus: Event log [shape: database]
+c0: Inventory [shape: rect]
+c0 -> bus: submit
+c1: Policy [shape: decision]
+c1 -> bus: submit
+c2: Alerts [shape: decision]
+c2 -> bus: create order
+c3: History [shape: queue]
+c3 -> bus: commit
+c4: Orders [shape: rect]
+c4 -> bus: create order
+c5: Messages [shape: cache]
+c5 -> bus: write

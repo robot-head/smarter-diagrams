@@ -883,10 +883,17 @@ fn fresh_fans_keep_siblings_and_captions_in_readable_columns() {
                 });
             }
             let diagram = compile(&source).unwrap();
-            let first = diagram.layout.nodes["leaf0"];
+            // A terminal fan can keep a single column or use two
+            // balanced ones. Siblings on each side must still line up.
+            let center = diagram.layout.nodes["hub"].x;
+            let mut columns = [None, None];
+            let mut counts = [0usize; 2];
             for i in 0..leaf_count {
                 let leaf = diagram.layout.nodes[&format!("leaf{i}")];
-                assert!((leaf.x - first.x).abs() < 0.01);
+                let side = usize::from(leaf.x > center);
+                counts[side] += 1;
+                let x = columns[side].get_or_insert(leaf.x);
+                assert!((leaf.x - *x).abs() < 0.01);
                 let id = if fan_out {
                     format!("hub->leaf{i}")
                 } else {
@@ -900,9 +907,21 @@ fn fresh_fans_keep_siblings_and_captions_in_readable_columns() {
                     .unwrap();
                 assert!(!caption.callout);
                 assert!(
+                    caption.anchor.x > center.min(leaf.x) && caption.anchor.x < center.max(leaf.x)
+                );
+                assert!(
                     (caption.anchor.y - leaf.y).abs() < 0.01,
                     "caption must stay on its leaf branch"
                 );
+            }
+            if counts.contains(&0) {
+                assert_eq!(counts[usize::from(fan_out)], leaf_count);
+            } else {
+                assert!(leaf_count >= 6);
+                assert!(counts[0].abs_diff(counts[1]) <= 1);
+            }
+            if leaf_count == 8 {
+                assert_eq!(counts, [4, 4]);
             }
             assert_eq!(common::crossings(&diagram), 0);
             assert_eq!(diagram.to_svg(), compile(&source).unwrap().to_svg());

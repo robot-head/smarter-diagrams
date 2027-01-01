@@ -44,6 +44,8 @@ document.free();
 
 `WasmDocument` also exposes `focus_svg(node, hops)`, `steps_json()`, `step_svg(name, theme_or_base16)`, `svg_themed(theme_or_base16)`, `flows_json()` and `flow_frame_svg(id, step)`. Flow steps are zero-based. JSON payloads use the Rust types' Serde representation. Errors cross the boundary as JavaScript exceptions.
 
+Pass `{ target_aspect_ratio: 360 / 640 }` as the options object below to [lay out a diagram for a phone](/evidence/portrait-comparison.png). The export keeps its own dimensions. Resizing an existing SVG changes its display scale and leaves the routes in place.
+
 Use `new_with_options` to override individual weights. This example doubles the cost of length. The other weights keep their defaults.
 
 ```js
