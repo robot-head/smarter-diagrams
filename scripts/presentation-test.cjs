@@ -58,6 +58,36 @@ module.exports = async (browser, base) => {
   assert.deepEqual(transfer.clipped, []);
   assert.equal(transfer.caption, 'update\nmetadata');
   assert.deepEqual(await page.evaluate(checkSvg, transfer.svg), []);
+  // Adding the sixth consumer in the editor should give the same two
+  // columns as opening the completed source. Undo and redo preserve both.
+  const fan = await page.evaluate(async () => {
+    const {WasmDocument} = await import(new URL('./pkg/smarter_diagrams.js', location.href));
+    const leaf = i => `c${i}: Consumer ${i+1}\nbus -> c${i}: event\n`;
+    const source = 'bus: Event log [shape: queue]\n' + [0,1,2,3,4].map(leaf).join('');
+    const doc = new WasmDocument(source);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:absolute;visibility:hidden;left:-10000px';
+    document.body.append(host);
+    try {
+      const before = doc.svg();
+      doc.replace_source(doc.revision(), source + leaf(5));
+      const after = doc.svg();
+      host.innerHTML = after;
+      const center = node => {
+        const rect = node.getBoundingClientRect();
+        return rect.left + rect.width / 2;
+      };
+      const hub = center(host.querySelector('[data-node="bus"]'));
+      const leaves = [...host.querySelectorAll('[data-node^="c"]')].map(center);
+      return {
+        left: leaves.filter(x => x < hub).length,
+        right: leaves.filter(x => x > hub).length,
+        undo: doc.undo() && doc.svg() === before,
+        redo: doc.redo() && doc.svg() === after,
+      };
+    } finally { host.remove(); doc.free(); }
+  });
+  assert.deepEqual(fan, {left:3, right:3, undo:true, redo:true});
   const mesh = 'a: Service A\nb: Service B\nc: Service C\nx: Store X [shape: database]\ny: Store Y [shape: database]\nz: Store Z [shape: database]\n' + ['a','b','c'].flatMap(a=>['x','y','z'].map(b=>`${a} -> ${b}: access\n`)).join('');
   await page.locator('#source').fill(mesh);await page.click('#render');
   await page.waitForFunction(()=>document.querySelectorAll('#canvas [data-node]').length===6);

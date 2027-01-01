@@ -294,6 +294,40 @@ pub(super) fn layout_with_fit(
         layout_pass(s, options, previous, 1., Packing::Normal, Sizing::Minimum)
     };
     let enabled = o.explore_candidates && o.shape_budget > 0 && o.max_layer_width == 0;
+    // A change to the set of leaves invalidates the whole port assignment.
+    // Rebuild the rows about the original junction, including when an edit
+    // connects a previously isolated leaf. Keep authored placements fixed.
+    if let Some(prior) = previous
+        && enabled
+        && prior.routes.len() != scene.edges.len()
+        && (3..32).contains(&scene.edges.len())
+        && scene.edges.len() + 1 == scene.nodes.len()
+        && let Some(hub) = fans::hub(scene)
+        && let Some(old) = prior.nodes.get(hub)
+        && scene.relations.is_empty()
+        && scene.layout_rules.is_empty()
+        && plain(scene)
+        && scene.nodes.iter().all(|n| {
+            n.annotations.is_empty()
+                && scene
+                    .edges
+                    .iter()
+                    .any(|e| e.source.node == n.id || e.target.node == n.id)
+        })
+        && scene.edges.iter().all(|e| {
+            !e.kind.reversible()
+                && e.annotations.is_empty()
+                && e.source.constraint == PortConstraint::Free
+                && e.target.constraint == PortConstraint::Free
+        })
+        && let Ok(mut trial) = automatic(scene, o)
+    {
+        translate_to(&mut trial, hub, old.center());
+        trial.stability = stability(scene, prior, &trial);
+        if validate(scene, &trial, o).is_ok() {
+            return Ok(trial);
+        }
+    }
     // During a drag keep the line breaks used to measure the existing
     // drawing. The cache keys record those same measured dimensions.
     if let Some(prior) = previous.filter(|p| enabled && !p.typography.is_default())
@@ -340,6 +374,14 @@ pub(super) fn layout_with_fit(
     }
 }
 
+fn translate_to(l: &mut Layout, id: &str, center: Point) {
+    let origin = l.nodes[id];
+    let delta = Point::new(center.x - origin.x, center.y - origin.y);
+    let key = std::mem::take(&mut l.cache_key);
+    crate::spatial::translate(l, |_| delta);
+    l.cache_key = key;
+}
+
 fn small(scene: &SceneGraph) -> bool {
     scene.nodes.len() <= 32 && scene.edges.len() <= 2 * scene.nodes.len()
 }
@@ -375,11 +417,11 @@ fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
     }
     let copy = seed.typography.reflow(scene);
     let measured = copy.as_ref().unwrap_or(scene);
-    let origin = seed.nodes[&scene.nodes[0].id];
-    let delta = Point::new(pins[0].0? - origin.x, pins[0].1? - origin.y);
-    let key = std::mem::take(&mut seed.cache_key);
-    crate::spatial::translate(&mut seed, |_| delta);
-    seed.cache_key = key;
+    translate_to(
+        &mut seed,
+        &scene.nodes[0].id,
+        Point::new(pins[0].0?, pins[0].1?),
+    );
     let mut l = if validate_geometry(scene, &seed, o).is_ok() {
         seed.labels = crate::labels::place_with_prior(scene, o, &seed, Some(&seed)).ok()?;
         (seed.entity_keys, seed.cache_config) = query_keys(measured, o);
@@ -422,6 +464,18 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
     }
     // Once the normal page fit has been considered, try a short
     // vertical link again with only the problem phrases broken.
+    // A parallel fan can turn a cheap placement into a lengthy search
+    // for each narrower text width. When all captions are already clear,
+    // give a reflow the initial search effort or one pass over node pairs.
+    let limit = if scene.edges.len() >= scene.nodes.len()
+        && fans::hub(scene).is_some()
+        && !cramped
+        && !needs_repair(&best)
+    {
+        best.shape_search_states.max(scene.nodes.len().pow(2))
+    } else {
+        o.shape_budget
+    };
     let mut last = None;
     for (wrap, focused) in [
         (CaptionWrap::Long, false),
@@ -492,7 +546,7 @@ fn automatic(scene: &SceneGraph, o: &LayoutOptions) -> Result<Layout, Error> {
             } else {
                 best.shape_search_states += 1;
                 let options = LayoutOptions {
-                    shape_budget: o.shape_budget - best.shape_search_states,
+                    shape_budget: limit.min(o.shape_budget - best.shape_search_states),
                     ..o.clone()
                 };
                 let sizing = Sizing::Reflow {

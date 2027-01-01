@@ -2,6 +2,27 @@
 //! neighboring ports or push the last port around a corner.
 use super::*;
 
+/// All departures share a source, or all arrivals share a destination.
+/// The other endpoints may repeat when there are parallel connections.
+pub(super) fn hub(scene: &SceneGraph) -> Option<&str> {
+    let first = scene.edges.first()?;
+    if scene
+        .edges
+        .iter()
+        .all(|e| e.source.node == first.source.node)
+    {
+        Some(&first.source.node)
+    } else if scene
+        .edges
+        .iter()
+        .all(|e| e.target.node == first.target.node)
+    {
+        Some(&first.target.node)
+    } else {
+        None
+    }
+}
+
 /// A single absolute hub pin fixes the translation, leaving the choice
 /// of bank and all relative positions free. Keep every other kind of
 /// constraint on the normal pinned layout path.
@@ -34,8 +55,7 @@ pub(super) fn pinned(
         || rules.len() != 1
         || rules[0].name != "pin"
         || rules[0].attrs.contains_key("lock")
-        || !(scene.edges.iter().all(|e| &e.source.node == hub)
-            || scene.edges.iter().all(|e| &e.target.node == hub))
+        || self::hub(scene)? != hub
     {
         return None;
     }

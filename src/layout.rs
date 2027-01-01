@@ -3420,12 +3420,7 @@ fn project_candidate(
     for (i, node) in scene.nodes.iter().enumerate() {
         out.nodes.insert(node.id.clone(), rects[i]);
     }
-    let is_star_fan = n > 2
-        && scene.edges.len() + 1 == n
-        && scene.nodes.iter().any(|nd| {
-            scene.edges.iter().all(|e| e.source.node == nd.id)
-                || scene.edges.iter().all(|e| e.target.node == nd.id)
-        });
+    let is_star_fan = n > 2 && scene.edges.len() + 1 == n && fans::hub(scene).is_some();
     let bundle = concept_sides.is_some() && (is_star_fan || branches);
     // Independent facing-port snaps can pull the center pair of an
     // even fan off its row. Allocate the whole bundle together.

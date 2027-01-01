@@ -1,10 +1,10 @@
 {
   "core": {
-    "raw_bytes": 1432134,
-    "brotli_bytes": 449513
+    "raw_bytes": 1432989,
+    "brotli_bytes": 449762
   },
   "runtime": {
-    "raw_bytes": 1758685,
-    "brotli_bytes": 527344
+    "raw_bytes": 1759540,
+    "brotli_bytes": 527466
   }
 }

@@ -2,7 +2,7 @@
 mod common;
 use smarter_diagrams::{
     Diagram, Document, Layout, LayoutOptions, compile, compile_with,
-    edit::Drag,
+    edit::{Drag, TextPatch},
     layout::{self, CaptionWrap, Typography},
     model::Side,
     render,
@@ -642,6 +642,75 @@ fn identifier_breaks_preserve_spelling_through_drag_and_reopen() {
     assert_eq!(saved.layout.typography, d.layout.typography);
     let warm = compile_with(doc.source(), doc.options(), Some(&saved.layout)).unwrap();
     assert_eq!(warm.to_svg(), saved.to_svg());
+}
+
+#[test]
+fn reflow_of_already_clear_parallel_captions_bounds_the_search() {
+    // Two narrower widths used to consume nearly all 4096 states, only to
+    // return to the initial breaks. Keep every parallel edge and its label.
+    let d = compile(include_str!("fixtures/parallel-dispatch.diagram")).unwrap();
+    assert_eq!(d.layout.routes.len(), 13);
+    assert_eq!(d.layout.labels.len(), 13);
+    assert!(d.layout.labels.iter().all(|p| !p.callout));
+    let o = LayoutOptions::default();
+    assert!(d.layout.shape_search_states < o.shape_budget / 2);
+    layout::validate(&d.scene, &d.layout, &o).unwrap();
+}
+
+#[test]
+fn adding_a_terminal_rebalances_the_fan_around_the_same_hub() {
+    let five = "bus: Event log [shape: queue]\n".to_owned()
+        + &(0..5)
+            .map(|i| format!("c{i}: Consumer {}\nbus -> c{i}: event\n", i + 1))
+            .collect::<String>();
+    for separate_steps in [false, true] {
+        let mut doc = Document::new(&five).unwrap();
+        let insert = |doc: &mut Document, s: &str| {
+            doc.patch(doc.revision(), &[TextPatch::insert(doc.source().len(), s)])
+                .unwrap();
+        };
+        if separate_steps {
+            insert(&mut doc, "c5: Consumer 6\n");
+        }
+        let before = doc.snapshot();
+        insert(
+            &mut doc,
+            if separate_steps {
+                "bus -> c5: event\n"
+            } else {
+                "c5: Consumer 6\nbus -> c5: event\n"
+            },
+        );
+        let after = doc.snapshot();
+        let fresh = compile(doc.source()).unwrap();
+        let center = after.layout.nodes["bus"].center();
+        assert_eq!(center, before.layout.nodes["bus"].center());
+        let origin = fresh.layout.nodes["bus"].center();
+        for (id, r) in &after.layout.nodes {
+            let expected = fresh.layout.nodes[id]
+                .center()
+                .offset(center.x - origin.x, center.y - origin.y);
+            assert!(r.center().distance(expected) < 1e-6, "{id}: {r:?}");
+        }
+        assert_eq!(
+            after
+                .layout
+                .nodes
+                .values()
+                .filter(|r| r.x < center.x)
+                .count(),
+            3
+        );
+        assert_eq!(common::crossings(&after), 0);
+        assert!(after.layout.stability.squared_drift > 0.);
+        let warm = compile_with(doc.source(), doc.options(), Some(&after.layout)).unwrap();
+        assert_eq!(warm.layout.reused_routes, 6);
+        assert_eq!(warm.to_svg(), after.to_svg());
+        assert!(doc.undo());
+        assert_eq!(doc.snapshot().to_svg(), before.to_svg());
+        assert!(doc.redo());
+        assert_eq!(doc.snapshot().to_svg(), after.to_svg());
+    }
 }
 
 #[test]
