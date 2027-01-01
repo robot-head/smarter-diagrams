@@ -1785,6 +1785,18 @@ fn generate(
             let len = lengths[i];
             let horizontal = (a.y - b.y).abs() < 1e-6;
             let along = if horizontal { w } else { h };
+            // A column narrower than the caption has room in the margin.
+            // Preserve the whole phrase alongside a short arrow instead
+            // of charging the full price of extending a horizontal row.
+            let overhang = if !horizontal
+                && seg_count == 1
+                && core_right - core_left < w
+                && !roomy_run(len, h, len * 0.5)
+            {
+                0.5
+            } else {
+                1.
+            };
             // A long vertical run can carry its own caption. Preserve
             // horizontal return labels and keep text off short turns.
             let vertical =
@@ -1991,7 +2003,8 @@ fn generate(
                             + o.weights.centeredness * centered
                             + if side > 0. { 1. } else { 0. }
                             + if f.position.is_none() {
-                                horizontal_overhang_penalty(bounds, core_left, core_right)
+                                overhang
+                                    * horizontal_overhang_penalty(bounds, core_left, core_right)
                                     + unsupported * extra * 5.
                             } else {
                                 0.

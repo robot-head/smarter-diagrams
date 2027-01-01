@@ -146,6 +146,64 @@ p7 -> p1: создать запрос
 }
 
 #[test]
+fn short_arrows_in_a_single_column_can_share_the_margin() {
+    let d =
+        compile("Client <-> Gateway: status / details\nGateway -> API: publish / ack\n").unwrap();
+    assert_eq!(d.layout.labels.len(), 2);
+    for p in &d.layout.labels {
+        assert_eq!(p.text, d.scene.edge(&p.feature).unwrap().label);
+        assert!(!p.horizontal && !p.knockout && !p.callout);
+        assert!(p.bounds.right() < p.anchor.x);
+    }
+    assert_eq!(d.layout.typography, Typography::default());
+}
+
+#[test]
+fn a_rejoined_caption_still_obeys_the_box_clearance_during_a_drag() {
+    let source = "p0: Бюро
+p1: Бюро 1
+p2: Архив 2
+p3: Сервер 3
+p4: Клиент 4 [shape: cache]
+p5: Файл 5
+p6: Бюро 6
+p7: Архив 7 [shape: cache]
+p0 -> p1: отправить
+p1 -> p2: получить данные
+p2 -> p5: Заказ принят
+p2 -> p7: Заказ принят
+p0 -> p3: получить данные
+p1 -> p6: получить данные
+p2 -> p4: получить данные
+";
+    let mut doc = Document::new(source).unwrap();
+    let start = doc.snapshot();
+    let caption = |d: &Diagram| {
+        d.layout
+            .labels
+            .iter()
+            .find(|p| p.feature == "p0->p3")
+            .unwrap()
+            .clone()
+    };
+    let p = caption(&start);
+    assert!(p.knockout && !p.horizontal);
+    assert_eq!(p.text, "получить данные");
+    let min_y = start.layout.nodes["p0"].bottom() + 8. + p.bounds.h * 0.5;
+    let mut drag = doc.begin_drag().unwrap();
+    let mut target = p.bounds.center();
+    target.y = min_y - 0.25;
+    assert!(drag.update_label(&p.feature, target).is_err());
+    target.y = min_y + 0.25;
+    drag.update_label(&p.feature, target).unwrap();
+    drag.settle().unwrap();
+    doc.commit_drag(&drag).unwrap();
+    let reopened = compile(doc.source()).unwrap();
+    assert!(caption(&reopened).bounds.center().distance(target) < 1e-6);
+    assert_eq!(caption(&reopened).text, p.text);
+}
+
+#[test]
 fn a_terminal_fan_can_use_two_columns_or_one_depending_on_page_shape() {
     for incoming in [false, true] {
         let s = ('a'..='g')
