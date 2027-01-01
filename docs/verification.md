@@ -15,7 +15,7 @@ scripts/build-wasm.sh runtime
 node scripts/measure-wasm.cjs
 ```
 
-The native run passed 471 tests including doctests. The [energy tests](../tests/energy.rs) check the per-term costs, invariance under translation and subdivision, individual weight overrides and the effect of closing space. [Independent checks](audit.md#checks-on-the-algorithms) cover optimization on small problems, projection, simulation and bounded verification.
+The native run passed 476 tests including doctests. The [energy tests](../tests/energy.rs) check the per-term costs, invariance under translation and subdivision, individual weight overrides and the effect of closing space. The [higher scores review](audit.md#reviewing-the-126-higher-scores) added checks for deep trees, aligned pipeline turns, search budgets, declaration order and caption clearance on a short vertical segment. [Independent checks](audit.md#checks-on-the-algorithms) cover optimization on small problems, projection, simulation and bounded verification.
 
 The suite covers 2,100 generated malformed inputs, exact trivia retention, stale/invalid patches, geometry, cyclic cores, dependent active constraints, mental-map behavior, Unicode, finite-state counterexamples, fluid mass conservation, drift hydration, morphs and visible native-export glyphs. [GitHub CI](../.github/workflows/ci.yml) repeats formatting, Clippy, the all-feature suite, a raw Wasm build, the VS Code JavaScript syntax check and native benchmarks.
 
@@ -44,7 +44,7 @@ Neovim 0.13.0 ran headlessly against the real CLI. It received a PNG through its
 
 See the [layout audit](audit.md) for the generated examples, the changes they prompted and the limits of these checks.
 
-Layout checks compare required captions with actual emitted labels, detect coincident connector shafts and remote automatic captions, and check painted text, node silhouettes, arrowheads, leaders and viewport bounds in Chromium. The Wasm corpus also checks graph crossing minima, preserved record rows, scope titles, and exact drag release/reopen behavior. Geometry checks and subjective visual ratings are separate evidence.
+Layout checks compare required captions with actual emitted labels, detect coincident connector shafts and remote automatic captions, and check painted text, node silhouettes, arrowheads, leaders and viewport bounds in Chromium. The Wasm corpus also checks graph crossing minima, preserved record rows, scope titles, and exact drag release/reopen behavior. For the [126 higher scores](higher-energy-cases.md), I compared both Wasm bundles with native output with search on and off. The 504 renders matched the native SVGs exactly and each energy component agreed to within 0.000001. Geometry checks and subjective visual ratings are separate evidence.
 
 ```sh
 npm run test:layout-preflight

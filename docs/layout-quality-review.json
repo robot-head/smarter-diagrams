@@ -2,7 +2,7 @@
   "status": "complete",
   "reviewer": "Codex visual inspection",
   "reviewedAt": "2027-01-01",
-  "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+  "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
   "method": "I inspected Chromium renderings of each distinct diagram, including new renders after layout changes. I reopened dense or ambiguous cases at a larger scale. To match the review images to the CLI output I ignored outer whitespace in the SVG files. The hashes below and the five confirmation passes cover exact CLI output bytes.",
   "rubric": {
     "beauty": "A score of 5 means I saw no material issue with whitespace, alignment, shapes, clipping or connector routing at readable zoom.",
@@ -1789,7 +1789,7 @@
         "0xc0ffee77",
         "0x5eedf00d"
       ],
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "distinctExampleImages": 124
     },
     {
@@ -1799,7 +1799,7 @@
         "0x7f4a7c15",
         "0x91e10da5"
       ],
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "distinctExampleImages": 124
     },
     {
@@ -1809,7 +1809,7 @@
         "0x13579bdf",
         "0x2468ace1"
       ],
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "distinctExampleImages": 124
     },
     {
@@ -1819,7 +1819,7 @@
         "0x6c8e9cf5",
         "0xa341316c"
       ],
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "distinctExampleImages": 124
     },
     {
@@ -1829,7 +1829,7 @@
         "0x41c64e6d",
         "0x9e3779b9"
       ],
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "distinctExampleImages": 124
     }
   ],
@@ -1839,33 +1839,33 @@
   "confirmationPasses": [
     {
       "pass": 1,
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "images": 220,
-      "elapsedMs": 45560
+      "elapsedMs": 43372
     },
     {
       "pass": 2,
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "images": 220,
-      "elapsedMs": 47577
+      "elapsedMs": 36914
     },
     {
       "pass": 3,
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "images": 220,
-      "elapsedMs": 42716
+      "elapsedMs": 34429
     },
     {
       "pass": 4,
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "images": 220,
-      "elapsedMs": 42684
+      "elapsedMs": 36435
     },
     {
       "pass": 5,
-      "engineFingerprint": "59d50a015ffd9d898d3a71a1154c42a8d2d07ca4aa29222a56ecf553b9ed8e2a",
+      "engineFingerprint": "c8d17f931e5b991fb5ff805ab0d2c6cf73544b1bc19da8870fc3aa0bca3afba1",
       "images": 220,
-      "elapsedMs": 44273
+      "elapsedMs": 33483
     }
   ]
 }
