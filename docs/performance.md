@@ -39,10 +39,10 @@ Run `npm ci` and `scripts/build-wasm.sh --install-toolchain` before `scripts/bui
 
 | Bundle | Raw bytes | Brotli bytes | Brotli KiB |
 | --- | ---: | ---: | ---: |
-| core | 1,364,687 | 449,639 | 439.1 |
+| core | 1,364,687 | 449,603 | 439.1 |
 | runtime | 1,681,910 | 527,481 | 515.1 |
 
-The core has 361 bytes of headroom in this build. The browser uses [sorted vectors and a shared stable sort](../src/collections.rs). Sorting each level of the rectangle index takes O(n log² n) time over the whole build. The native index uses median selection and builds in O(n log n). Both break ties by identifier. The [browser comparison](audit.md#keeping-both-arrows-visible) checks the resulting drawings and scores.
+The core has 397 bytes of headroom in this build. The browser uses [sorted vectors and a shared stable sort](../src/collections.rs). Sorting each level of the rectangle index takes O(n log² n) time over the whole build. The native index uses median selection and builds in O(n log n). Both break ties by identifier. The [browser comparison](audit.md#keeping-both-arrows-visible) checks the resulting drawings and scores.
 
 Browser options, drags and edits share a [JSON reader](../src/json.rs). Building one temporary JSON tree per input saves shipping a streaming parser for each type. The reader rejects duplicate keys in typed inputs. JSON palettes still keep the last value for a repeated key.
 
