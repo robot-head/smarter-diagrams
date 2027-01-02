@@ -196,9 +196,11 @@ export class SmarterDiagramElement extends HTMLElement {
             refocus?.();
           }
           const svg = stage.querySelector('svg'), screen = camera.screenFit(bounds, viewport);
+          camera.resetType(svg);
           svg.setAttribute('viewBox', screen.bounds.join(' '));
           svg.style.width = screen.bounds[2] * screen.zoom + 'px';
           svg.style.height = screen.bounds[3] * screen.zoom + 'px';
+          camera.fitType(svg, screen.zoom, screen.bounds);
           this.setAttribute('data-sd-ready', 'true');
         };
         const fit = solve => { try { update(solve); } catch (error) { fail(error); } };

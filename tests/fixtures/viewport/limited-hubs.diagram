@@ -1,0 +1,24 @@
+p0: Accounts
+p1: Service [shape: diamond]
+p2: Review
+p3: Account 1 [shape: database]
+p4: Account 2 [shape: cache]
+p5: Account 3
+p6: Account 4
+p7: Account 5 [shape: cache]
+p8: Order 1 [shape: database]
+p9: Order 2 [shape: cache]
+p10: Order 3 [shape: diamond]
+p11: Order 4 [shape: database]
+p0 -> p2: validate
+p2 -> p1: sync records
+p3 -> p0: request details
+p4 -> p0: check status
+p5 -> p0: send message
+p6 -> p0: write
+p7 -> p0: wait for reply
+p1 -> p8: validate
+p1 -> p9: sync records
+p1 -> p10: read items
+p1 -> p11: flush cache
+p1 -> p0: retry

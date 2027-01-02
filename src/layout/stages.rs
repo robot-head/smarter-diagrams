@@ -14,14 +14,14 @@ pub(super) fn eligible(scene: &SceneGraph) -> bool {
         })
 }
 
-struct Stage {
-    start: usize,
-    end: usize,
+pub(super) struct Stage {
+    pub(super) start: usize,
+    pub(super) end: usize,
     // Scene edge indices. A single edge is one straight transfer.
-    arms: Vec<(usize, usize)>,
+    pub(super) arms: Vec<(usize, usize)>,
 }
 
-fn decompose(scene: &SceneGraph) -> Option<Vec<Stage>> {
+pub(super) fn decompose(scene: &SceneGraph) -> Option<Vec<Stage>> {
     let n = scene.nodes.len();
     let mut outgoing = vec![Vec::new(); n];
     let mut incoming = vec![0; n];
@@ -225,7 +225,7 @@ impl Plan {
     }
 }
 
-fn route(
+pub(super) fn route(
     scene: &SceneGraph,
     o: &LayoutOptions,
     mut boxes: Vec<Rect>,
@@ -235,10 +235,10 @@ fn route(
     let open = vec![false; boxes.len()];
     grow_port_perimeters(scene, &req, &mut boxes, &open, &open, o).ok()?;
     for (i, r) in boxes.iter().enumerate() {
-        if boxes[..i]
-            .iter()
-            .any(|b| r.inflate(2. * o.margin).intersects(*b))
-        {
+        if boxes[..i].iter().enumerate().any(|(j, b)| {
+            scene.nodes[i].parent == scene.nodes[j].parent
+                && r.inflate(2. * o.margin).intersects(*b)
+        }) {
             return None;
         }
     }

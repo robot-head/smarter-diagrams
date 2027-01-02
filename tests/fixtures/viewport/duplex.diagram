@@ -1,0 +1,12 @@
+Client <-> Gateway: sync changes
+Client -> side0: check local cache
+Gateway -> API: sync changes
+API <-> Queue: sync changes
+API -> side2: reset password
+Queue -> Cache: sync changes
+Cache <-> Source: sync changes
+Cache -> side4: status / details
+Source -> Server: sync changes
+Server <-> Index: sync changes
+Server -> side6: GET /v2/orders
+Index -> Worker: sync changes

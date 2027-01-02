@@ -2,6 +2,7 @@
 //! selection so different seeds compete on one scale, including on resize.
 use super::*;
 use crate::render::EXPORT_PADDING;
+mod reading;
 
 /// Available content area in CSS pixels, after controls, padding and borders.
 /// Leaving this unset retains the traditional 450 px high reference frame.
@@ -199,6 +200,13 @@ impl Choice {
         o.page_scale(self.frame) * self.layout.reading_size()
     }
 
+    fn admissible(&self, o: &LayoutOptions, base: &Self) -> bool {
+        let reference = o.reference();
+        self.usable(o, base)
+            && self.score(o) <= base.score(o) + 1e-6
+            && self.score(&reference) <= base.score(&reference) + 1e-6
+    }
+
     fn usable(&self, o: &LayoutOptions, base: &Self) -> bool {
         // Embedders that display the complete print viewBox should see
         // at least the original type size too.
@@ -242,6 +250,9 @@ pub(super) fn balance(l: &Layout, b: Rect) -> f64 {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Candidates {
     entries: Vec<Choice>,
+    // Index refined drawings separately so they never displace the
+    // starting arrangement for a later rotation.
+    reading: Vec<(usize, bool, Option<usize>)>,
     states: usize,
     active: usize,
     explored: u8,
@@ -267,13 +278,14 @@ impl Candidates {
         }
         let original = LayoutOptions {
             viewport: None,
+            shape_budget: o.shape_budget - reading::reserve(scene, o),
             ..o.clone()
         };
         let Ok(base) = solve(scene, &original, None) else {
             return solve(scene, o, None);
         };
         self.prepare(scene, o, &base);
-        self.active = self.best(o);
+        self.active = self.readable(scene, o);
         Ok(self.output(scene, o))
     }
 
@@ -282,27 +294,45 @@ impl Candidates {
         scene: &SceneGraph,
         o: &LayoutOptions,
         current: &Layout,
+        previous: Option<Viewport>,
     ) -> Option<Layout> {
         if !eligible(scene, o) {
             return None;
         }
         self.prepare(scene, o, current);
-        let index = self.best(o);
+        let index = self.readable(scene, o);
         if index == self.active {
             return None;
         }
         let old = &self.entries[self.active];
         let next = &self.entries[index];
         let base = &self.entries[0];
-        let reference = o.reference();
+        let keep = old.admissible(o, base);
+        // A single pixel can put a soft break on opposite sides of
+        // the minimum gain. Switch only to an arrangement valid on
+        // both sides of that boundary. If neither fits, the original
+        // drawing is always admissible at both sizes.
+        if let (Some(prev), Some(now)) = (previous, o.viewport)
+            && (prev.width - now.width).abs() <= 1.
+            && (prev.height - now.height).abs() <= 1.
+            && !next.admissible(
+                &LayoutOptions {
+                    viewport: previous,
+                    ..o.clone()
+                },
+                base,
+            )
+        {
+            if keep {
+                return None;
+            }
+            self.active = 0;
+            return Some(self.output(scene, o));
+        }
         // Hysteresis at a breakpoint. Charge the existing translation-
         // independent movement term for a change, bounded by one bend.
         // A substantial gain in reading size can always cross the band.
-        if old.usable(o, base)
-            && old.score(o) <= base.score(o) + 1e-6
-            && old.score(&reference) <= base.score(&reference) + 1e-6
-            && next.text(o) - old.text(o) < 0.35
-        {
+        if keep && next.text(o) - old.text(o) < 0.35 {
             let movement = stability(scene, &old.layout, &next.layout);
             let toll = energy::movement(o, &movement).min(o.weights.bend);
             if old.score(o) - next.score(o) < 0.015 * old.score(o) + toll {
@@ -387,6 +417,7 @@ impl Candidates {
         let first_view = self.explored == 0;
         self.explored |= group;
         let b = self.entries[0].frame;
+        let budget = o.shape_budget - reading::reserve(scene, o);
         // The best few joint profiles in a landscape box can all be
         // horizontal. Visit the other frontier on the first rotation.
         let free = stages::eligible(scene);
@@ -413,7 +444,7 @@ impl Candidates {
             .saturating_add(2);
         // Reserve up to four states for axis exchanges and a caption
         // wrap. Unspent ordering states can fund additional spacings.
-        let ordering_budget = o.shape_budget.saturating_sub(4);
+        let ordering_budget = budget.saturating_sub(4);
         for aspect in [Some(first), Some(1.), None] {
             if self.states >= ordering_budget {
                 break;
@@ -475,7 +506,7 @@ impl Candidates {
                 (2.375, 0.875),
             ];
             for pitch in pitches {
-                if self.states >= o.shape_budget.saturating_sub(1) {
+                if self.states >= budget.saturating_sub(1) {
                     break;
                 }
                 self.states += 1;
@@ -494,7 +525,7 @@ impl Candidates {
                 self.offer(scene, o, trial);
             }
             let best = self.best(o);
-            if self.states < o.shape_budget
+            if self.states < budget
                 && let Some(trial) =
                     typography::wrap_bottleneck(scene, o, &self.entries[best].layout)
             {
@@ -510,7 +541,10 @@ impl Candidates {
         let ceiling = base.score(&reference);
         let mut best = 0;
         for (i, trial) in self.entries.iter().enumerate().skip(1) {
-            if !trial.usable(o, base) || trial.score(&reference) > ceiling + 1e-6 {
+            if self.reading.iter().any(|r| r.2 == Some(i))
+                || !trial.usable(o, base)
+                || trial.score(&reference) > ceiling + 1e-6
+            {
                 continue;
             }
             let current = &self.entries[best];
@@ -525,6 +559,32 @@ impl Candidates {
             }
         }
         best
+    }
+
+    fn readable(&mut self, scene: &SceneGraph, o: &LayoutOptions) -> usize {
+        let i = self.best(o);
+        let base = &self.entries[i];
+        if o.polish_steps == 0 || base.text(o) >= 9.5 {
+            return i;
+        }
+        let wide = o.width_limited(base.frame);
+        if let Some(&(_, _, index)) = self.reading.iter().find(|r| (r.0, r.1) == (i, wide)) {
+            return index
+                .filter(|&j| {
+                    self.entries[j].beats(o, base) && self.entries[j].usable(o, &self.entries[0])
+                })
+                .unwrap_or(i);
+        }
+        let mut winner = None;
+        if let Some(trial) = reading::refine(scene, o, base, &mut self.states)
+            && trial.usable(o, &self.entries[0])
+            && trial.preserves(scene, &self.entries[0])
+        {
+            winner = Some(self.entries.len());
+            self.entries.push(trial);
+        }
+        self.reading.push((i, wide, winner));
+        winner.unwrap_or(i)
     }
 
     fn output(&self, scene: &SceneGraph, o: &LayoutOptions) -> Layout {

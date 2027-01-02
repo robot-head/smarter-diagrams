@@ -1,0 +1,21 @@
+p0: Intake
+p1: Region 1
+p2: Region 2 [shape: database]
+p3: Region 3
+p4: Region 4
+p5: Region 5 [shape: database]
+p6: Region 6
+p7: Region 7
+p8: Report 1
+p9: Report 2
+p10: Report 3
+p2 -> p0: review
+p1 -> p0: on error
+p0 -> p8: retry
+p3 -> p0: set order status
+p4 -> p0
+p6 -> p0: retry
+p5 -> p0: log
+p0 -> p9: on error
+p7 -> p0: yes
+p0 -> p10: save settings

@@ -57,10 +57,13 @@ impl Document {
         if self.options.viewport == Some(view) {
             return Ok(false);
         }
-        self.options.viewport = Some(view);
-        let next = self
-            .choices
-            .resize(&self.current.scene, &self.options, &self.current.layout);
+        let previous = self.options.viewport.replace(view);
+        let next = self.choices.resize(
+            &self.current.scene,
+            &self.options,
+            &self.current.layout,
+            previous,
+        );
         if let Some(layout) = next {
             Arc::make_mut(&mut self.current).layout = layout;
             return Ok(true);

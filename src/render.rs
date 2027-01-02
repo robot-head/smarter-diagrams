@@ -771,6 +771,16 @@ pub(crate) fn svg_themed_with_bounds(
     let visible = focus.map(|(id, hops)| {
         crate::views::causal_cone(scene, id, hops, crate::views::Direction::Both)
     });
+    // Inline sizes keep adjacent SVGs in the same document independent.
+    let (title_style, caption_style) = if l.typography.enlarged {
+        let size = l.typography.caption_size();
+        (
+            format!(r#" style="font-size:{}px""#, size + 1.),
+            format!("font-size:{size}px"),
+        )
+    } else {
+        (String::new(), String::new())
+    };
     let group = |n: &Node| {
         if visible.as_ref().is_some_and(|v| !v.contains(&n.id)) {
             r#"<g class="context-node" data-focus-opacity="0.35""#
@@ -952,13 +962,21 @@ pub(crate) fn svg_themed_with_bounds(
         if let Some(href) = &edge_link {
             write_link_open(&mut s, href);
         }
+        let direction = match e.kind {
+            EdgeKind::Bidirectional => "↔",
+            EdgeKind::Undirected => "—",
+            _ => "→",
+        };
         let _ = write!(
             s,
-            "<path data-edge=\"{}\" class=\"edge{extra_class}\" style=\"stroke:{color};stroke-width:{width}\" d=\"{}\"{mask}{dash}{phantom}><title>{}</title></path>",
+            "<path data-edge=\"{}\" class=\"edge{extra_class}\" style=\"stroke:{color};stroke-width:{width}\" d=\"{}\"{mask}{dash}{phantom} data-from=\"{}\" data-to=\"{}\" data-direction=\"{direction}\" data-caption=\"{}\"><title>{}</title></path>",
             escape(&e.id),
             rounded_path(&shaft),
+            escape(&e.source.node),
+            escape(&e.target.node),
+            escape(&e.label),
             escape(&format!(
-                "{} → {}: {}",
+                "{} {direction} {}: {}",
                 e.source.node, e.target.node, e.label
             ))
         );
@@ -1340,12 +1358,6 @@ pub(crate) fn svg_themed_with_bounds(
         } else if matches!(n.shape.as_str(), "initial" | "final") {
             // Initial and final pseudostate markers render only geometry and accessible labels.
         } else {
-            // Inline sizes keep adjacent SVGs in the same document independent.
-            let title_style = if l.typography.enlarged {
-                r#" style="font-size:17px""#
-            } else {
-                ""
-            };
             let title_text = crate::labels::node_title(n);
             let _ = write!(
                 s,
@@ -1564,10 +1576,8 @@ pub(crate) fn svg_themed_with_bounds(
             "<text class=\"{class}\" style=\"{}\" x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
             if flow {
                 "fill:var(--sd-flow-text,#ffffff)"
-            } else if l.typography.enlarged {
-                "font-size:16px"
             } else {
-                ""
+                &caption_style
             },
             r.x,
             r.y,

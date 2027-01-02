@@ -3,84 +3,84 @@
     "title": "A shorter way to Worker",
     "heading": "Trace “notify” from Gateway",
     "text": "One path wraps around API and returns from beneath Worker. Putting Worker below Gateway removes that loop, straightens “accept” from Checkout and gives all eight arrows a straight run.",
-    "pairSha256": "f189eec30f3f1184dbc51000553a419c8ae4f725bca93d607b93868914a7b9c3"
+    "pairSha256": "65325d3cf44e790ced6a64367374c1550ee5f9ad7ab1c6cdea4abff3ebbe7d0b"
   },
   "7164abcd-tier-06": {
     "title": "Where does “needs review” belong?",
     "heading": "Start at Issue token",
     "text": "With search off, the caption needs a dotted leader above the cylinder. Opening more space lets the words sit on the line to Open case. The extra bends elsewhere keep all three arrivals at Workers on one side.",
-    "pairSha256": "c645237c33e5b0faa27e5c81d4817bdd8e8d7ed560b816e6c6430f713c4a4ed3"
+    "pairSha256": "f087100d2a7b30ce39ca173bdbe24686a02404122088c2378ca4ec14c7983803"
   },
   "917dc0de-mesh-03": {
     "title": "Twenty arrows, one crossing",
     "heading": "Trace the return into Review",
-    "text": "On the right, follow “on failure” on the leftmost pair of vertical lines. The dot sits on the path from Receiver to Review. A small gap where that path crosses “put” distinguishes the crossing from a junction. All 14 edge captions remain visible.",
-    "pairSha256": "c2eaa1e9eb768579024fb5d27de9f2bf5bbb1ecf4f7651fcb8575c61d6ee5160"
+    "text": "In the revised drawing, “on failure” sits in the leftmost vertical path from Receiver to Review. A small gap in the neighboring “put” line marks their crossing. All 14 captions are visible.",
+    "pairSha256": "f377df4098b2493956e0bb94920bddba223ef6a92f9ec1d966dd056c25d927b8"
   },
   "63e84d1f-ingest": {
     "title": "Two straight paths through Ledger",
     "heading": "Follow the four inputs to Ledger",
     "text": "Both drawings have eight bends. On the right, all four inputs enter Ledger from the left. Making Ledger just tall enough for the two middle rows gives Gateway and Auth straight paths. Worker repeats the pattern for Events and Billing.",
-    "pairSha256": "828bebbfa6b8a84d35c2600bb334e870f8a10979b000f5ef9f87d6812efeb2c0"
+    "pairSha256": "17bde7bfdc1858023e96d434779fa05616417e954a7c6f5502ab8d234819bb9e"
   },
   "7164abcd-fork-06": {
     "title": "When the initial order already works",
     "heading": "Follow each side of Review",
     "text": "Both runs find the same five turns. The small saving comes from closing unnecessary space. Check the top row and the return to Check limits to see how the aligned arrows survive tightening.",
-    "pairSha256": "799734b86dc212f48bed9aa927a34010800383a9ff44780479b00b7e709204be"
+    "pairSha256": "bcc9275367c070e1848274aca5aee34b524655cf89f5adddada7397454fe14f5"
   },
   "917dc0de-wheel-07": {
     "title": "The rim around Receiver",
     "heading": "Start with “next” from Queue",
     "text": "With search off, a 3,093 px strip hides the cycle at page width. Receiver belongs in the middle. The outer arrows now follow a continuous clockwise circuit, and all ten spokes have distinct exits.",
-    "pairSha256": "530a5d66c81e612cb2f377f8b5a62c460f012017cdfc714edd7f3c0f4bbc39a6"
+    "pairSha256": "ef204dac31180add4a347f1acc23bd0df126ee36728bdca6c0f5c90a0db14d9f"
   },
   "7164abcd-mesh-05": {
     "title": "Two dispatchers, eleven destinations",
     "heading": "Follow both lines into Send receipt",
     "text": "Two sources compete for the same destinations. Placing them on opposite sides lets their arrows approach each row from opposite directions. The drawing loses all 24 crossings. The outer connections still take a long trip.",
-    "pairSha256": "048c4699803ab28dc12d34e1e689cc4e0c05ab8d2abf5edc2ace16c2146473c1"
+    "pairSha256": "b1f715320c8d8ff91d2c7c3435cf752928a86325cdb890ed7c637cff61d95436"
   },
   "917dc0de-tier-07": {
     "title": "Three ways into Check limits",
     "heading": "Find both copies of “retrieve”",
     "text": "The shared middle box, Local storage, takes an arrow from above and one from below. Review sits directly above Check limits. Open case sits directly below it. Their incoming and outgoing labels stay on distinct tracks.",
-    "pairSha256": "2249085fa07caa238c5946a2178462c6aeb7ffe5a5dec3d721c0560ec30d41c0"
+    "pairSha256": "c5bb293787981f9b6a73b9b2d41edd753174f306a18fd416b2722d1e1f39bc7f"
   },
   "28098c74-state": {
     "title": "Straight through Checkout",
     "heading": "Follow the flow from Checkout to API",
     "text": "With search on, the middle column runs from Checkout down through Ledger to API. A clear margin gives “handoff” a path over the top. The long “update metadata” captions are no longer clustered around the right-hand return.",
-    "pairSha256": "29b21dbf6a0ce7f51422201cc4447d5343f7fbfa2dac3b0c1055a408d3a9ea64"
+    "pairSha256": "a9df895a4813f141b26dffa4777475f481b24a3ff3c2f608e94fc60f81132baf"
   },
   "99c79dd8-split": {
     "title": "A common rank for six branches",
     "heading": "Watch the left and right walls",
     "text": "With search off, the arrows leave Browser on three sides. On the right, each branch reads from left to right. Checkout and Ledger have straight paths all the way across. The four extra turns elsewhere let the six rows fit in less height.",
-    "pairSha256": "885da9e805a70c2d698cddae0b813cf0ed509a0127387664300515bce754f502"
+    "pairSha256": "a314f7e7c2ab68e4c1db3facdc21aa2d6834a3d82f43b164103ce38b90575dde"
   },
   "3986a15a-mixer": {
     "title": "Two directions between Auth and Ledger",
     "heading": "Read the two stacked captions",
     "text": "The upper arrow takes “validate access” to Ledger. The lower arrow returns “write” to Auth. The small marks sit on the corresponding shafts. Follow the arrowheads at opposite ends to confirm the direction.",
-    "pairSha256": "9cf8c8f5dd4ed4b6cc993abda9873e5cfa3bc16f010c3dc8df4d5b41f556abf0"
+    "pairSha256": "9d5d33121ddb8b223a983eb615450679416a0254265ffa32e6e5298b1593b5f3"
   },
   "7164abcd-tier-07": {
     "title": "Room below Issue token",
     "heading": "Follow “needs review” into Cold archive",
     "text": "Each drawing has 16 bends. On the right, the space between Issue token and Review makes it easier to follow “allow” down to Check limits. The middle path into Build index runs straight. Two branches enter from above and two from below.",
-    "pairSha256": "a96ceb6721f64c6c0cf9d001b6739d88d09edca8d07b7495c9fdd6066710c78f"
+    "pairSha256": "cace695ec58e1f72e5dbcd8498f09a2beef3f256e9629acd18138620e8a72505"
   },
   "bd84449f-parallel": {
     "title": "Three arrows at the turn",
     "heading": "Read down from API to Worker",
     "text": "Both drawings use four rows of three. The wider API box on the right leaves enough space for “notify” and “events” to sit on the outside of the bundle. Only “accept” interrupts a line, and the drawing saves 60 px in height.",
-    "pairSha256": "8ab81afbbf7debe06538e79525cafccd5b8524c498526ad2c7ae66666fab6b9d"
+    "pairSha256": "656139cd90cd7c4180734b3d4711b7e218eb3ff0d7c1c16fbe19de5d2f5ade26"
   },
   "3f23eef7-parallel": {
     "title": "A short first and last row",
     "heading": "Trace both ends of the path",
     "text": "On the left, Worker has a row to itself. Starting Browser above Checkout leaves room for a longer middle row. The three paths out of Auth run horizontally and the final “validate access” leads across to Worker, directly below Checkout.",
-    "pairSha256": "bed6e10a65362f6379f99f89ab8882fdc4477421f0a8c7e085343d65d64d53b5"
+    "pairSha256": "c2474269c9f537d6938d2d11386c5ce01ec5ba9bdc7fe0c8871546dd139b9045"
   }
 }

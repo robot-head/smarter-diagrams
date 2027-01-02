@@ -21,10 +21,18 @@ pub enum CaptionWrap {
 pub struct Typography {
     pub wrap: CaptionWrap,
     pub enlarged: bool,
+    /// Half-pixel increments beyond the ordinary 16px caption. The same
+    /// increment applies to titles. Zero preserves older serialized layouts.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub extra_half_steps: u8,
     /// Captions left intact, either to limit a repair to the cramped
     /// phrases or because all occurrences fit on their final straight runs.
     #[serde(default, skip_serializing_if = "OrderedSet::is_empty")]
     pub single_line: OrderedSet<String>,
+}
+
+fn zero(value: &u8) -> bool {
+    *value == 0
 }
 
 impl Typography {
@@ -33,7 +41,11 @@ impl Typography {
     }
 
     pub fn caption_size(&self) -> f64 {
-        if self.enlarged { 16. } else { 15. }
+        if self.enlarged {
+            16. + 0.5 * f64::from(self.extra_half_steps)
+        } else {
+            15.
+        }
     }
 
     pub(crate) fn extra_clearance(&self, frame: Rect) -> bool {
@@ -137,25 +149,57 @@ pub(super) fn plain(scene: &SceneGraph) -> bool {
         && scene.edges.iter().all(|e| !e.attrs.contains_key("summary"))
 }
 
+/// Width needed to keep a title inside the silhouette, including the
+/// sloping walls at both the first and the last baseline.
+pub(super) fn needed_width(n: &Node, h: f64, size: f64) -> f64 {
+    let text = node_title(n);
+    let height = 20. * text.split('\n').count() as f64 + 4.;
+    if height > h {
+        return f64::INFINITY;
+    }
+    let width = text_width(&text) * (size + 1.) / 15. + 4.;
+    match n.shape.as_str() {
+        "diamond" | "decision" => width / (1. - height / h),
+        "cache" => width + 10. * (1. + height / h),
+        shape => width + crate::shapes::title_gutter(shape),
+    }
+}
+
 /// Spend only the available padding. Check every caption and title so the
 /// whole diagram can use one type scale, including the sloped silhouettes.
 pub(super) fn room_for_type(scene: &SceneGraph, l: &Layout) -> bool {
-    plain(scene)
+    let steps = l.typography.extra_half_steps;
+    let size = 16. + 0.5 * f64::from(steps);
+    steps <= 3
+        && plain(scene)
         && l.labels
             .iter()
-            .all(|p| text_width(&p.text) * 16. / 15. + 4. <= p.bounds.w + 1e-6)
+            .all(|p| text_width(&p.text) * size / 15. + 4. <= p.bounds.w + 1e-6)
         && scene.nodes.iter().all(|n| {
             let r = l.nodes[&n.id];
-            let text = node_title(n);
-            let height = 20. * text.split('\n').count() as f64 + 4.;
-            let width = text_width(&text) * 17. / 15. + 4.;
-            let available = match n.shape.as_str() {
-                "diamond" | "decision" => r.w * (1. - height / r.h),
-                "cache" => r.w - 10. * (1. + height / r.h),
-                shape => r.w - crate::shapes::title_gutter(shape),
-            };
-            height <= r.h && width <= available
+            needed_width(n, r.h, size) <= r.w + 1e-6
         })
+}
+
+// A prior viewport layout may also be the starting point for a drag.
+// Back off in half steps if the text or its available space has changed.
+pub(super) fn retain_type(scene: &SceneGraph, l: &mut Layout) {
+    let steps = l.typography.extra_half_steps;
+    while l.typography.enlarged && !room_for_type(scene, l) {
+        if l.typography.extra_half_steps == 0 {
+            l.typography.enlarged = false;
+            break;
+        }
+        l.typography.extra_half_steps -= 1;
+    }
+    if steps != l.typography.extra_half_steps && steps > 0 {
+        let size = l.typography.caption_size();
+        for p in &mut l.labels {
+            p.bounds.w = p.bounds.w.min(crate::labels::caption_width(
+                scene, &p.feature, &p.text, size,
+            ));
+        }
+    }
 }
 
 pub(super) fn fit(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> (f64, bool) {
@@ -449,7 +493,9 @@ pub(super) fn layout_with_fit(
             } else {
                 Typography::default()
             };
-            l.typography.enlarged = prior.typography.enlarged && room_for_type(scene, &l);
+            l.typography.enlarged = prior.typography.enlarged;
+            l.typography.extra_half_steps = prior.typography.extra_half_steps;
+            retain_type(scene, &mut l);
             if copy.is_none() || crate::labels::captions_match(scene, &l, o) {
                 return Ok(l);
             }
@@ -459,10 +505,25 @@ pub(super) fn layout_with_fit(
         || previous.is_some()
         || scene.edges.is_empty()
         || !scene.relations.is_empty()
-        || !plain(scene)
         || scene.nodes.iter().any(|n| !n.annotations.is_empty())
         || scene.edges.iter().any(|e| !e.annotations.is_empty())
     {
+        return solve(scene, o);
+    }
+    if !plain(scene) {
+        // A responsive group may use different port rows on a folded
+        // line. Restore them only for an exact, validated set of pins.
+        if o.viewport.is_some()
+            && !scene.layout_rules.is_empty()
+            && scene.nodes.iter().any(|n| n.container)
+            && scene.nodes.iter().all(|n| n.ports.is_empty())
+            && scene.strata.is_empty()
+            && scene.zones.is_empty()
+            && scene.flows.is_empty()
+            && let Some(saved) = reopen(scene, o)
+        {
+            return Ok(saved);
+        }
         return solve(scene, o);
     }
     if scene.edges.iter().any(|e| {
@@ -555,9 +616,7 @@ fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
         }
         l
     };
-    if l.typography.enlarged && !room_for_type(scene, &l) {
-        l.typography.enlarged = false;
-    }
+    retain_type(scene, &mut l);
     validate(scene, &l, o).ok()?;
     Some(l)
 }

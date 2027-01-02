@@ -39,7 +39,7 @@ export function touchGestures(viewport, {getZoom, setZoom, enabled = () => true,
     const target = event.type === 'pointerup' && enabled() && nearStart(event) && tap.target;
     tap = undefined;
     reset();
-    if (target && viewport.contains(target)) onTap?.(target);
+    if (target && viewport.contains(target)) onTap?.(target, event);
   }
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     viewport.addEventListener(type, end);

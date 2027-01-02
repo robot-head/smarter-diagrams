@@ -7240,7 +7240,9 @@ pub fn validate(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(),
 
 fn validate_drawing(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> Result<(), Error> {
     validate_geometry(scene, l, o)?;
-    if l.typography.enlarged && !typography::room_for_type(scene, l) {
+    if (l.typography.extra_half_steps > 0 && !l.typography.enlarged)
+        || (l.typography.enlarged && !typography::room_for_type(scene, l))
+    {
         return Err(Error::Layout("enlarged lettering does not fit".into()));
     }
     if scene.zones.len() != l.zones.len()
@@ -7639,9 +7641,7 @@ pub(crate) fn project_geometry(
         if !crate::labels::captions_match(scene, &out, o) {
             out.labels = crate::labels::place_with_prior(scene, o, &out, Some(canonical))?;
         }
-        if out.typography.enlarged && !typography::room_for_type(scene, &out) {
-            out.typography.enlarged = false;
-        }
+        typography::retain_type(scene, &mut out);
         out.reused_routes = out.routes.len();
     } else {
         let sizes: Vec<_> = rects.iter().map(|r| Point::new(r.w, r.h)).collect();

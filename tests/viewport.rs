@@ -441,6 +441,31 @@ fn resizing_keeps_history_snapshots_and_small_changes_stable() {
 }
 
 #[test]
+fn a_one_pixel_resize_cannot_keep_swapping_hub_layouts() {
+    let source = include_str!("fixtures/viewport/resize-hub.diagram");
+    let base = compile(source).unwrap();
+    let view = |width| Viewport {
+        width,
+        height: 500.,
+    };
+    for (a, b) in [(680., 681.), (681., 680.)] {
+        let mut doc = Document::with_options(source, options(view(a))).unwrap();
+        let mut switches = 0;
+        for width in [b, a, b, a] {
+            switches += usize::from(doc.set_viewport(view(width)).unwrap());
+            let d = doc.snapshot();
+            assert!(fitted(&d, view(width)) + 1e-6 >= fitted(&base, view(width)));
+            let o = doc.options();
+            assert!(d.energy(o).unwrap().total() <= base.energy(o).unwrap().total() + 1e-6);
+        }
+        assert!(
+            switches <= 1,
+            "changed {switches} times between {a} and {b}"
+        );
+    }
+}
+
+#[test]
 fn dragging_a_composed_caption_preserves_its_anchor_and_soft_break_on_reopen() {
     let mut doc = Document::with_options(JOIN, options(PHONE)).unwrap();
     let old = doc.snapshot();
@@ -529,4 +554,374 @@ fn respects_a_shared_search_budget_and_leaves_manual_constraints_alone() {
         (192., 128.)
     );
     warm(&pinned, &d, doc.options());
+}
+
+const BUNDLES: &str = include_str!("fixtures/viewport/bundles.diagram");
+const CYRILLIC: &str = include_str!("fixtures/viewport/cyrillic.diagram");
+const DUPLEX: &str = include_str!("fixtures/viewport/duplex.diagram");
+const GROUPS: &str = include_str!("fixtures/viewport/folded-groups.diagram");
+
+#[test]
+fn adjacent_rows_and_spanning_banks_compete_with_the_original_routing() {
+    for (source, floor, bends) in [
+        (include_str!("fixtures/viewport/bank.diagram"), 10., 0),
+        (include_str!("fixtures/viewport/ranks.diagram"), 6., 0),
+        (
+            include_str!("fixtures/viewport/shared-leaves.diagram"),
+            8.,
+            0,
+        ),
+        (include_str!("fixtures/viewport/branching.diagram"), 12., 1),
+        (include_str!("fixtures/viewport/relay.diagram"), 7., 4),
+    ] {
+        let d = compare(source, PHONE);
+        let o = options(PHONE);
+        assert!(
+            fitted(&d, PHONE) >= floor,
+            "{}",
+            source.lines().next().unwrap()
+        );
+        assert!(d.energy(&o).unwrap().bends <= o.weights.bend * f64::from(bends));
+    }
+}
+
+#[test]
+fn reserve_room_for_each_member_of_a_parallel_bundle() {
+    let d = compare(BUNDLES, PHONE);
+    let l = &d.layout;
+    assert!(fitted(&d, PHONE) >= 10.);
+    assert_eq!(d.energy(&options(PHONE)).unwrap().bends, 0.);
+    for id in ["dest1", "dest4", "dest7"] {
+        let mut pair: Vec<_> = l
+            .labels
+            .iter()
+            .filter(|p| d.scene.edge(&p.feature).unwrap().target.node == id)
+            .collect();
+        pair.sort_by(|a, b| a.anchor.y.total_cmp(&b.anchor.y));
+        assert_eq!(pair.len(), 2);
+        assert_ne!(pair[0].feature, pair[1].feature);
+        assert!(
+            pair.iter()
+                .all(|p| p.horizontal && !p.callout && !p.knockout)
+        );
+        assert!(pair[0].bounds.bottom() < pair[0].anchor.y);
+        assert!(pair[1].bounds.top() > pair[1].anchor.y);
+        assert!(pair[1].anchor.y - pair[0].anchor.y >= options(PHONE).port_spacing);
+    }
+}
+
+#[test]
+fn repeated_answers_take_consistent_turns_independent_of_declaration_order() {
+    let source = include_str!("fixtures/viewport/answers.diagram");
+    let swapped = source.replace("u3 -> u4: yes\nu3 -> u5: no", "u3 -> u5: no\nu3 -> u4: yes");
+    assert_ne!(source, swapped);
+    for text in [source, swapped.as_str()] {
+        let d = compare(text, PHONE);
+        assert!(fitted(&d, PHONE) > 11.);
+        let side = |edge: &str| d.layout.ports[&format!("{edge}:source")].side;
+        for group in [
+            ["u0->u1", "u3->u4", "u6->u7"],
+            ["u0->u2", "u3->u5", "u6->u8"],
+        ] {
+            assert!(group.iter().all(|id| side(id) == side(group[0])));
+        }
+        assert_ne!(side("u0->u1"), side("u0->u2"));
+    }
+}
+
+#[test]
+fn return_route_outside_the_hubs_has_its_own_unbroken_caption() {
+    let d = compare(include_str!("fixtures/viewport/return-lane.diagram"), PHONE);
+    let l = &d.layout;
+    let o = options(PHONE);
+    assert!(fitted(&d, PHONE) >= 9.5);
+    assert_eq!(d.energy(&o).unwrap().bends, 2. * o.weights.bend);
+    let label = l.labels.iter().find(|p| p.feature == "hub->src").unwrap();
+    assert!(!label.callout && !label.knockout && !label.horizontal);
+    assert!(label.anchor.x >= l.nodes["hub"].right() + o.stub);
+    assert!(label.anchor.x >= l.nodes["src"].right() + o.stub);
+    assert!(label.bounds.left() > label.anchor.x);
+}
+
+#[test]
+fn fitted_sizes_are_persisted_measured_and_checked_on_input() {
+    let legacy: layout::Typography =
+        serde_json::from_str(r#"{"wrap":"Compact","enlarged":true}"#).unwrap();
+    assert_eq!(legacy.caption_size(), 16.);
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("extra_half_steps")
+            .is_none()
+    );
+    let d = compare(CYRILLIC, PHONE);
+    let t = &d.layout.typography;
+    assert!(fitted(&d, PHONE) >= 9.5);
+    assert_eq!(d.energy(&options(PHONE)).unwrap().bends, 0.);
+    assert!(t.caption_size() > 16.);
+    let svg = d.to_svg();
+    assert!(svg.contains(&format!("font-size:{}px", t.caption_size())));
+    assert!(svg.contains(&format!("font-size:{}px", t.caption_size() + 1.)));
+    assert!(svg.contains(r#"data-caption="подтвердить заказ""#));
+    let mut layout: layout::Layout =
+        serde_json::from_str(&serde_json::to_string(&d.layout).unwrap()).unwrap();
+    assert_eq!(*t, layout.typography);
+    let o = options(PHONE);
+    layout::validate(&d.scene, &layout, &o).unwrap();
+    layout.typography.extra_half_steps = 4;
+    assert!(layout::validate(&d.scene, &layout, &o).is_err());
+    layout.typography.enlarged = false;
+    layout.typography.extra_half_steps = 1;
+    assert!(layout::validate(&d.scene, &layout, &o).is_err());
+}
+
+#[test]
+fn a_small_drag_survives_reopening_tight_rows_grown_type_and_groups() {
+    for (source, feature, floor) in [
+        (DUPLEX, "Client->side0", 9.5),
+        (CYRILLIC, "p5->p1", 9.5),
+        (GROUPS, "west.n1->out.n9", 9.5),
+        (
+            include_str!("fixtures/viewport/shared-leaves.diagram"),
+            "u0->u11",
+            8.,
+        ),
+        (
+            include_str!("fixtures/viewport/joint-return.diagram"),
+            "p6->p1",
+            9.,
+        ),
+        (
+            include_str!("fixtures/viewport/short-spine.diagram"),
+            "n4->n3",
+            9.,
+        ),
+        (
+            include_str!("fixtures/viewport/loop-clearance.diagram"),
+            "n2->n3",
+            9.,
+        ),
+    ] {
+        let mut doc = Document::with_options(source, options(PHONE)).unwrap();
+        let initial = doc.snapshot();
+        assert!(fitted(&initial, PHONE) >= floor);
+        let label = initial
+            .layout
+            .labels
+            .iter()
+            .find(|p| p.feature == feature)
+            .unwrap();
+        let mut drag = doc.begin_drag().unwrap();
+        let point = label.bounds.center();
+        if feature == "p6->p1" {
+            // Both ends are near the padded rectangle. Do not let a
+            // slide along the shaft authorize a move into the ports.
+            assert!(label.horizontal && point.y < label.anchor.y);
+            assert!(drag.update_label(feature, point.offset(0., 1.)).is_err());
+        }
+        let target = if label.horizontal {
+            point.offset(-0.25, 0.)
+        } else {
+            point.offset(0., -0.25)
+        };
+        drag.update_label(feature, target).unwrap();
+        doc.commit_drag(&drag).unwrap();
+        let committed = doc.snapshot();
+        let reopened = compile_with(doc.source(), doc.options(), None).unwrap();
+        assert_eq!(committed.layout.nodes, initial.layout.nodes);
+        assert_eq!(committed.layout.routes, initial.layout.routes);
+        let moved = reopened
+            .layout
+            .labels
+            .iter()
+            .find(|p| p.feature == feature)
+            .unwrap();
+        assert!(moved.bounds.center().distance(target) < 1e-6);
+        assert_eq!(label.text, moved.text);
+        assert_eq!(committed.to_svg(), reopened.to_svg());
+        assert!(doc.undo());
+        assert_eq!(doc.snapshot().to_svg(), initial.to_svg());
+        assert!(doc.redo());
+        assert_eq!(doc.snapshot().to_svg(), committed.to_svg());
+    }
+}
+
+#[test]
+fn two_cycles_keep_separate_arrows_and_distinct_captions_after_a_turn() {
+    let d = compare(include_str!("fixtures/viewport/self-loop.diagram"), PHONE);
+    let l = &d.layout;
+    assert!(fitted(&d, PHONE) > 12.);
+    let caption = |id: &str| l.labels.iter().find(|p| p.feature == id).unwrap();
+    let outgoing = caption("n1->n5");
+    let returning = caption("n5->n1");
+    assert!(!outgoing.horizontal && !returning.horizontal);
+    assert!((outgoing.anchor.x - returning.anchor.x).abs() >= options(PHONE).port_spacing);
+    assert!(outgoing.bounds.right() < outgoing.anchor.x);
+    assert!(returning.bounds.left() > returning.anchor.x);
+    let loop_label = caption("n1->n1");
+    assert!(!loop_label.knockout && !loop_label.callout);
+    assert_eq!(loop_label.text, caption("n1->n2").text);
+    assert_ne!(loop_label.anchor, caption("n1->n2").anchor);
+}
+
+#[test]
+fn a_folded_cycle_keeps_the_return_lane_outside_the_main_path() {
+    let d = compare(
+        include_str!("fixtures/viewport/vertical-cycle.diagram"),
+        PHONE,
+    );
+    let o = options(PHONE);
+    assert!(fitted(&d, PHONE) >= 9.);
+    assert!(d.energy(&o).unwrap().bends <= 4. * o.weights.bend);
+    assert!(d.layout.labels.iter().all(|p| !p.knockout && !p.callout));
+    let bounds = ["n3", "n4", "n5"]
+        .into_iter()
+        .map(|id| d.layout.nodes[id])
+        .reduce(Rect::union)
+        .unwrap();
+    let run = &d.layout.routes["n5->n3"].points;
+    assert!(
+        run.iter()
+            .any(|p| p.x <= bounds.left() - o.stub || p.x >= bounds.right() + o.stub)
+    );
+}
+
+#[test]
+fn two_equal_captions_on_adjacent_rows_still_read_as_two_phrases() {
+    let d = compare(
+        include_str!("fixtures/viewport/facing-labels.diagram"),
+        PHONE,
+    );
+    let get = |id: &str| d.layout.labels.iter().find(|p| p.feature == id).unwrap();
+    let (a, b) = (get("p2->p9"), get("p2->p10"));
+    assert_eq!(a.text, b.text);
+    assert!(a.horizontal && b.horizontal);
+    assert!((a.bounds.y - b.bounds.y).abs() > 0.5 * (a.bounds.h + b.bounds.h) + 12.);
+}
+
+#[test]
+fn a_dense_acyclic_order_does_not_lose_its_last_search_states_to_cycles() {
+    let d = compare(include_str!("fixtures/viewport/dense-dag.diagram"), PHONE);
+    assert!(fitted(&d, PHONE) >= 10.);
+}
+
+#[test]
+fn parallel_bypasses_keep_each_failure_caption_next_to_its_own_lane() {
+    let d = compare(include_str!("fixtures/viewport/bypass.diagram"), PHONE);
+    let o = options(PHONE);
+    assert!(fitted(&d, PHONE) > 7.);
+    let work = d.energy(&o).unwrap();
+    assert_eq!(work.crossings, 0.);
+    assert!(work.bends <= 12. * o.weights.bend);
+    let find = |edge: &str| d.layout.labels.iter().find(|p| p.feature == edge).unwrap();
+    let (outer, inner) = (find("u0->u1"), find("u1->u5"));
+    for label in [outer, inner] {
+        assert_eq!(label.text.replace('\n', " "), "on failure");
+        assert!(!label.callout && !label.knockout);
+        assert!(label.bounds.right() < label.anchor.x);
+    }
+    assert!(inner.bounds.left() - outer.anchor.x > inner.anchor.x - inner.bounds.right());
+}
+
+#[test]
+fn tightening_a_dense_cycle_leaves_daylight_beyond_a_vertical_caption() {
+    let d = compare(
+        include_str!("fixtures/viewport/competing-return.diagram"),
+        PHONE,
+    );
+    let label = d
+        .layout
+        .labels
+        .iter()
+        .find(|p| p.feature == "u5->u9")
+        .unwrap();
+    assert_eq!(label.text, "on success");
+    assert!(!label.callout && !label.knockout);
+    assert!(fitted(&d, PHONE) >= 5.);
+    let competing = &d.layout.routes["u9->u8"].points;
+    let gap = label.anchor.x - label.bounds.right();
+    assert!(gap > 0.);
+    let outside = competing
+        .windows(2)
+        .find(|run| {
+            run[0].y.min(run[1].y) < label.anchor.y && run[0].y.max(run[1].y) > label.anchor.y
+        })
+        .expect("the return passes the caption");
+    assert!(label.bounds.left() - outside[0].x > gap + 5.);
+}
+
+#[test]
+fn a_wide_drawing_can_win_once_both_orientations_get_larger_type() {
+    let d = compare(include_str!("fixtures/viewport/orientation.diagram"), PHONE);
+    assert!(fitted(&d, PHONE) > 7.4);
+    let work = d.energy(&options(PHONE)).unwrap();
+    assert!(work.total() < 6000.);
+    assert_eq!(work.crossings, 0.);
+    let label = d
+        .layout
+        .labels
+        .iter()
+        .find(|p| p.feature == "n7->n8")
+        .unwrap();
+    assert!(label.horizontal && !label.knockout && !label.callout);
+    assert_eq!(label.text, "validate access");
+}
+
+#[test]
+fn upright_mixer_shares_the_corner_without_crossing_the_other_exit() {
+    let d = compare(include_str!("fixtures/viewport/diagonal.diagram"), PHONE);
+    let work = d.energy(&options(PHONE)).unwrap();
+    assert!(fitted(&d, PHONE) >= 9.);
+    assert!(work.total() < 2000.);
+    assert_eq!(work.crossings + work.detours, 0.);
+    for id in ["n0->n4", "n3->n0"] {
+        let path = &d.layout.routes[id].points;
+        let start = path.first().unwrap();
+        let end = path.last().unwrap();
+        assert!(
+            path.iter()
+                .all(|p| { (p.x - start.x).abs() < 1e-6 || (p.y - end.y).abs() < 1e-6 })
+        );
+        assert!((start.x - end.x).abs() > 1. && (start.y - end.y).abs() > 1.);
+    }
+    assert!(d.layout.labels.iter().all(|p| !p.knockout && !p.callout));
+}
+
+#[test]
+fn facing_hubs_leave_the_return_clear_of_their_shared_rows() {
+    let source = include_str!("fixtures/viewport/twin-hubs.diagram");
+    for (view, minimum) in [
+        (PHONE, 9.),
+        (
+            Viewport {
+                width: 318.,
+                height: 343.,
+            },
+            6.,
+        ),
+    ] {
+        let d = compare(source, view);
+        let work = d.energy(&options(view)).unwrap();
+        assert!(fitted(&d, view) >= minimum);
+        assert_eq!(work.crossings + work.detours, 0.);
+        let nodes = &d.layout.nodes;
+        for (hub, left, right) in [("src", "in0", "in1"), ("hub", "dest6", "dest7")] {
+            assert!(nodes[left].right() < nodes[hub].left());
+            assert!(nodes[right].left() > nodes[hub].right());
+        }
+        assert!(d.layout.labels.iter().all(|p| !p.knockout && !p.callout));
+    }
+}
+
+#[test]
+fn shared_rows_do_not_starve_the_original_hub_profiles() {
+    let view = Viewport {
+        width: 348.,
+        height: 547.,
+    };
+    let d = compare(include_str!("fixtures/viewport/limited-hubs.diagram"), view);
+    let work = d.energy(&options(view)).unwrap();
+    assert!(fitted(&d, view) > 10.5);
+    assert!(work.total() < 900.);
+    assert_eq!(work.crossings + work.detours, 0.);
 }

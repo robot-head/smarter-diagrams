@@ -77,6 +77,8 @@ The engine compares the work of drawing and reading the entire diagram. It tries
 
 Give the engine the available width and height with `--viewport 360x640` or `LayoutOptions.viewport`. It can [stack two forks at their shared junction](docs/viewport-comparison.png), put a short chain in [one column on a phone](docs/portrait-comparison.png) or move [two labels outside a pair of arrows](docs/reader-comparison.png). The [viewport guide](docs/viewport-layout.md) explains how the engine compares fitted type and energy, what it caches on resize and how to reproduce the comparisons.
 
+In the Playground, choose **Fit** to see the whole drawing. On a phone, **Expand** gives the diagram the space normally used by the editor. Tap a caption to [highlight its line and both ends](docs/mobile-comparison.png), then use **Zoom to line** where available. If the reader falls below the expanded canvas, choose **Line details**. With the canvas focused, **Shift + ← / →** steps through captions, **Enter** frames the connection and **Escape** returns. Browser text adjustments leave the downloaded SVG and its energy score unchanged.
+
 When only the proportions are known, set `target_aspect_ratio` in Rust or Wasm. Without a viewport, exports retain the usual reference frame. See [three complete layouts](docs/audit.md#fitting-branches-and-labels-to-the-page) and [two close-ups of label placement](docs/attachment-comparison.png).
 
 For a [seven-node example](tests/fixtures/5d96c045-dag.diagram), compare the same source with and without candidate exploration. The default search finds a placement with eight straight connections.
@@ -129,9 +131,9 @@ cargo run --locked --all-features --example grafana_service_graph
 ## Wasm and executable extensions
 
 ```sh
-rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 npm ci
+scripts/build-wasm.sh --install-toolchain
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
 python3 -m http.server 8765 --bind 127.0.0.1
