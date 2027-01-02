@@ -11,12 +11,14 @@ cargo test --locked --all-features
 cargo build --locked --all-features
 cargo bench --locked --bench pipeline
 npm ci
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+scripts/build-wasm.sh --install-toolchain
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
 node scripts/measure-wasm.cjs
 ```
 
-The native run passed 555 tests including doctests. The [energy tests](../tests/energy.rs) check the per-term costs, invariance under translation and subdivision, individual weight overrides and the effect of closing space. The [higher scores review](audit.md#reviewing-the-126-higher-scores) added checks for deep trees, aligned pipeline turns, search budgets, declaration order and caption clearance on a short vertical segment. [Independent checks](audit.md#checks-on-the-algorithms) cover optimization on small problems, projection, simulation and bounded verification.
+The native run passed 572 tests including doctests. The [energy tests](../tests/energy.rs) check the per-term costs, invariance under translation and subdivision, individual weight overrides and the effect of closing space. The [higher scores review](audit.md#reviewing-the-126-higher-scores) added checks for deep trees, aligned pipeline turns, search budgets, declaration order and caption clearance on a short vertical segment. [Independent checks](audit.md#checks-on-the-algorithms) cover optimization on small problems, projection, simulation and bounded verification.
 
 The suite covers 2,100 generated malformed inputs, exact trivia retention, stale/invalid patches, geometry, cyclic cores, dependent active constraints, mental-map behavior, Unicode, finite-state counterexamples, fluid mass conservation, drift hydration, morphs and visible native-export glyphs. [GitHub CI](../.github/workflows/ci.yml) repeats formatting, Clippy, the all-feature suite, a raw Wasm build, the VS Code JavaScript syntax check and native benchmarks.
 
@@ -29,7 +31,7 @@ npm run bench:browser
 
 The browser suite exercises Wasm rendering, the energy breakdown, pointer and touch edits, undo and redo, Unicode source replacement, theme changes, flow playback, simulation load and cuts, error recovery, [stacked layers](../scripts/stack-regression-test.cjs) at three tilt angles and branch morph endpoints. The touch checks cover the initial canvas position and the secondary toolbar. A tall pinned drawing checks the vertical pan hint before and after Fit. The fan fixtures sample rounded SVG paths every 4 px and check an 8 px gap between distinct links. When a via endpoint has its own reservation, the suite compares the painted tip with the coordinates exposed to the client. It also tests both source editors after errors and forces a GPU configuration failure to check SVG recovery. It records screenshots under `artifacts/`. Chromium used the SVG fallback for stacked layers on the Linux test machine. Hardware WebGPU rendering still needs a test on a physical GPU.
 
-The [viewport tests](../scripts/viewport-test.cjs) use real Wasm layouts to check the rectangle available after padding and borders, rapid resizes, manual zoom, caption tracing, keyboard focus across redraws, responsive embeds and untrimmed SVG downloads. The [native comparison](viewport-layout.md#reproducing-the-comparison) also checks route reuse, energy at two scales, shared search budgets and switches when the viewport changes by a single pixel.
+The [viewport tests](../scripts/viewport-test.cjs) use real Wasm layouts to check the rectangle available after padding and borders, rapid resizes, manual zoom, caption tracing, keyboard focus across redraws, responsive embeds and untrimmed SVG downloads. The [connection reader tests](../scripts/connection-reader-test.cjs) trace repeated captions through the live Wasm viewer with touch, mouse and keyboard, check full endpoint visibility after rotation and restore the exact camera when the viewport stays the same. They also verify mixed-script duplicate names, bidirectional and undirected connections, and removal of screen-only type adjustments from SVG exports. On a phone they check **Line details** and **Show whole line** when the reader sits below the expanded canvas. The [native comparison](viewport-layout.md#reproducing-the-comparison) also checks route reuse, energy at two scales, shared search budgets and switches when the viewport changes by a single pixel.
 
 The [integration runner](../scripts/layout-binaries.cjs) uses Cargo's path for the current all-feature build. Set `SMARTER_DIAGRAMS_BIN` to test a specific CLI with PNG support. A newer core-only release build can otherwise mask a working exporter. Run the plugin checks with Hugo and Neovim on `PATH`.
 
@@ -46,6 +48,29 @@ Neovim 0.13.0 ran headlessly against the real CLI. It received a PNG through its
 ## Layout quality review
 
 See the [layout audit](audit.md) for the generated examples, the changes they prompted and the limits of these checks.
+
+### Mobile readability
+
+Of 739 previously benchmarked diagrams, 409 had fitted type below 9 CSS px at 360 × 640 on `70a0cc9`. I reviewed all 409 side by side at that size. Every revised layout had larger native fitted type and lower energy both at phone size and in the same-aspect reference frame. Median type rose from 7.23 to 10.07 px and total phone energy fell from 3,011,633 to 903,461. Both Wasm bundles matched the native SVGs for all 409. A further 268 diagrams from new seeds included 159 below 9 px. All 159 improved on both measures.
+
+Native type reached 9 px in 296 of the 409 diagrams. After the viewer measured the lettering, 371 reached it in Chromium touch emulation at 2× pixel density. **Fit** kept the full diagram visible in all 409. The [initial touch view](viewport-layout.md#what-the-browser-can-change) reached 9 px in all 409 with 29 needing more than one pixel of panning, down from 389. Partly or fully clipped edge captions fell from 888 to 17. The reader checks covered all 5,577 connections, including the 4,661 with captions. When selected, 4,651 captions reached 9 px along the line. The reader also displayed every caption at 18 px. The [same caption in three views](mobile-comparison.png) shows how this works for an arrow with a repeated label.
+
+The full editor leaves a smaller area for the diagram. I tested all 409 sources at each window size in Chromium. **Expand** hides the editing tools and gives their space back to the same drawing. I checked that the shapes and arrows stayed unchanged and that closing the expanded view restored the previous opening.
+
+| Window | Canvas | Fit ≥ 9 px | Expanded canvas | Expanded Fit ≥ 9 px | Panning on opening, editor → expanded |
+| --- | --- | ---: | --- | ---: | ---: |
+| 360 × 640 | 318 × 343 | 286 | 360 × 562 | 366 | 100 → 34 |
+| 390 × 844 | 348 × 547 | 362 | 390 × 766 | 386 | 42 → 16 |
+
+All openings reached 9 px at both window sizes. On the shorter phone, the editor initially cut off all or part of 163 edge captions across the sample, down from 1,501. Expanding reduced that count to 26. **Fit** showed every title and caption in both modes.
+
+From expanded Fit, I selected all 5,577 connections at each size. The reader controls were reachable in all 11,154 trials. Opening the full reader scrolled part of a selected connection above the window in 255 trials. **Zoom to line** or **Show whole line** brought the complete connection and both endpoint shapes back each time. After framing, the smallest gap to a window edge was 8.13 px. Closing the reader restored the starting camera.
+
+I also checked all 409 Fit views in Chromium with the system fallback, Inter, Noto Sans, Liberation Sans and Roboto. Between 371 and 385 diagrams reached 9 px, depending on the font selection. None of the 2,045 views clipped a caption or title. I rendered the text and geometry separately in black on white. No text pixel at grayscale 164 or darker overlapped a geometry pixel at 158 or darker. These thresholds detect contact between rendered marks. They cannot predict which of two nearby paths a reader will follow.
+
+At the same 2× density on Linux, the viewer reached 9 px in **Fit** for 384 diagrams in WebKit 27.2 and 383 in Firefox 162.0.1. All 409 reached it on opening in both. These are browser tests using a coarse pointer. A different font, device scale or viewport can change the result. On the 268 additional diagrams, 244 reached 9 px in Chromium Fit and all 268 did on opening.
+
+### Geometry and rendering
 
 Layout checks compare required captions with actual emitted labels, detect coincident connector shafts and remote automatic captions, and check painted text, node silhouettes, arrowheads, leaders and viewport bounds in Chromium. The Wasm corpus also checks graph crossing minima, preserved record rows, scope titles, and exact drag release/reopen behavior. For the [126 higher scores](higher-energy-cases.md), I compared both Wasm bundles with native output with search on and off. The 504 renders matched the native SVGs exactly and each energy component agreed to within 0.000001. Geometry checks and subjective visual ratings are separate evidence.
 

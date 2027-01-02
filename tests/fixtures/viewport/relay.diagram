@@ -1,0 +1,32 @@
+p4: Agent 2 [shape: diamond]
+p8: Agent 6
+p11: Node 3
+p9: Node 1 [shape: queue]
+p1: Queue [shape: database]
+p6: Agent 4
+p12: Issue
+p10: Node 2 [shape: cache]
+p7: Agent 5 [shape: database]
+p5: Agent 3 [shape: cache]
+p3: Agent 1
+p0: Dispatch
+p2: Manager [shape: queue]
+p2 -> p9: assign worker
+p0 -> p7: verify user access
+p0 -> p8: prepare index
+p0 -> p3: verify order
+p9 -> p1: prepare message
+p6 -> p2: prepare message
+p0 -> p6: assign worker
+p5 -> p2: confirm order
+p0 -> p4: verify user access
+p2 -> p12: confirm order
+p4 -> p2: prepare index
+p0 -> p5: request items
+p11 -> p1: prepare index
+p3 -> p2: verify order
+p7 -> p2: verify user access
+p2 -> p10: request items
+p2 -> p11: validate request
+p8 -> p2: assign worker
+p10 -> p1: send notification

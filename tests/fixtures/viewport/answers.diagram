@@ -1,0 +1,22 @@
+u9: Build index [shape: database]
+u1: Schedule work [shape: database]
+u8: Cold archive [shape: database]
+u4: Local storage [shape: diamond]
+u6: Check limits [shape: rect]
+u2: Issue token [shape: cache]
+u3: Review [shape: database]
+u5: Open case [shape: queue]
+u0: Receiver [shape: rect]
+u7: Workers [shape: queue]
+u0 -> u1: yes
+u0 -> u2: no
+u1 -> u3: accept
+u2 -> u3: new item
+u3 -> u4: yes
+u3 -> u5: no
+u4 -> u6: notify
+u5 -> u6: on failure
+u6 -> u7: yes
+u6 -> u8: no
+u7 -> u9: allow
+u8 -> u9: retrieve

@@ -166,6 +166,23 @@ module.exports = async (browser, url) => {
     assert.equal(await oldLink.evaluate(el => el.isConnected),false);
     assert.equal(await link.evaluate(el => el === document.activeElement),true);
     await oldLink.dispose();
+    // An unlabeled arrow has no separate caption to serve as its anchor.
+    // Follow the same edge ID through a complete replacement of the SVG.
+    await page.locator('#canvas').focus();
+    const arrow = page.locator('#canvas path.edge[data-caption=""]');
+    await arrow.scrollIntoViewIfNeeded();
+    const point = await arrow.evaluate(path => {
+      const p = path.getPointAtLength(path.getTotalLength()/2).matrixTransform(path.getScreenCTM());
+      return {x:p.x, y:p.y};
+    });
+    await page.mouse.click(point.x,point.y);
+    assert(await page.locator('.diagram-line-reader').isVisible());
+    assert.equal(await arrow.getAttribute('data-highlighted'),'');
+    await resize(360,640);
+    assert.equal((await state()).seen.at(-1).changed,true);
+    assert.equal(await arrow.getAttribute('data-highlighted'),'');
+    assert.equal(await page.locator('#canvas [data-line-end]').count(),2);
+    await page.locator('.line-close').click();
     await page.evaluate(async source => {
       await import('./embed.js');
       const el = document.createElement('smarter-diagram');

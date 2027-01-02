@@ -1,0 +1,28 @@
+n0: Browser
+n1: Gateway
+n2: Auth
+n3: Checkout [shape: diamond]
+n4: Ledger [shape: queue]
+n5: API
+n6: Worker
+n7: Cache [shape: cache]
+n8: Events [shape: database]
+n9: Billing
+n10: Search [shape: cache]
+n0 -> n1: update metadata
+n0 -> n2: write
+n2 -> n3: validate access
+n3 -> n4: apply
+n1 -> n5: write
+n2 -> n6: events
+n5 -> n7
+n3 -> n8: accept
+n3 -> n9: input
+n5 -> n10: read
+n2 -> n5: update metadata
+n8 -> n4: check
+n7 -> n6: write
+n1 -> n1: audit
+n4 -> n7: apply
+n5 -> n9
+n0 -> n0: handoff

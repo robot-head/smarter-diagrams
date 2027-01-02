@@ -1,0 +1,33 @@
+hub: "Dispatch" [shape: decision]
+src: "Source" [shape: actor]
+in0: "User 1" [shape: decision]
+in1: "User 2" [shape: rect]
+in2: "User 3" [shape: queue]
+in3: "User 4" [shape: diamond]
+stage0: "Exchange" [shape: rect]
+dest0: "First customer support agent 1" [shape: diamond]
+dest1: "Pending user\nconfirmation 2" [shape: queue]
+dest2: "Collection of data 3" [shape: queue]
+dest3: "Notification\nsent 4" [shape: rect]
+dest4: "Send\nnotifications 5" [shape: cache]
+dest5: "First customer support agent 6" [shape: rect]
+dest6: "Notification\nsent 7" [shape: decision]
+dest7: "Notification\nsent 8" [shape: decision]
+dest8: "Send\nnotifications 9" [shape: diamond]
+dest9: "Notification\nsent 10" [shape: rect]
+in0 -> src: "report status"
+in1 -> src: "assign seat"
+in2 -> src: "assign seat"
+in3 -> src: "cancel reservation"
+src -> stage0: "export invoice"
+stage0 -> hub: "reconcile balance"
+hub -> dest0: "final check"
+hub -> dest1: "move to queue"
+hub -> dest2: "reconcile balance"
+hub -> dest3: "assign seat"
+hub -> dest4: "report status"
+hub -> dest5: "pay deposit"
+hub -> dest6: "report status"
+hub -> dest7: "move to queue"
+hub -> dest8: "check limits"
+hub -> dest9: "final check"

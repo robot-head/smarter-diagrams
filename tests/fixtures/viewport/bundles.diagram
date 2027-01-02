@@ -1,0 +1,22 @@
+hub: "Dispatch" [shape: diamond]
+dest0: "Exchange 1" [shape: database]
+dest1: "Review 2" [shape: rect]
+dest2: "Payment 3" [shape: decision]
+dest3: "Team 4" [shape: rect]
+dest4: "Store 5" [shape: diamond]
+dest5: "Approve 6" [shape: cache]
+dest6: "Review 7" [shape: queue]
+dest7: "Payment 8" [shape: rect]
+dest8: "Exchange 9" [shape: diamond]
+hub -> dest0: "verify account"
+hub -> dest1: "move to queue"
+hub -> dest1: "pay deposit"
+hub -> dest2: "approve request"
+hub -> dest3: "notify user"
+hub -> dest4: "synchronize details"
+hub -> dest4: "verify account"
+hub -> dest5: "create order"
+hub -> dest6: "reserve inventory"
+hub -> dest7: "notify user"
+hub -> dest7: "final check"
+hub -> dest8: "synchronize details"

@@ -129,12 +129,20 @@ fn viewport_is_shared_by_the_cli_and_layout_api() {
         String::from_utf8(svg.stdout).unwrap().trim(),
         diagram.to_svg().trim()
     );
+    // Malformed dimensions can reject the command before it reads stdin.
+    // Use the same diagram from disk so an early exit cannot race the pipe.
     for invalid in ["640", "0x100", "100x-1", "NaNx480", "200x"] {
-        assert!(
-            !run_cli(&["--viewport", invalid], Some(source))
-                .status
-                .success()
+        let result = run_cli(
+            &[
+                "--viewport",
+                invalid,
+                "tests/fixtures/viewport/join.diagram",
+            ],
+            None,
         );
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "accepted {invalid}");
+        assert!(message.contains("viewport"), "{invalid}: {message}");
     }
 }
 

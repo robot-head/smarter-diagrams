@@ -25,7 +25,7 @@ main:has(.canvas-panel){grid-template-columns:minmax(240px,264px) minmax(0,1fr)}
    editor SVG only while it fits, keeping the top-left reachable at zoom. */
 #canvas{min-height:min(480px,60vh)!important;display:flex;flex-direction:column}
 #canvas>svg{overflow:visible;flex:none}
-#canvas{scrollbar-gutter:stable both-edges;overflow-anchor:none}
+#canvas{scrollbar-gutter:stable;overflow-anchor:none}
 /* The host owns this rectangle. Scaling the SVG cannot resize the host.
    Embedded playgrounds report height to their parent, so their preferred
    height depends only on width. */
@@ -34,7 +34,7 @@ main:has(.canvas-panel){grid-template-columns:minmax(240px,264px) minmax(0,1fr)}
   flex-direction: column;
   height: 65svh;
   max-height: none;
-  scrollbar-gutter: stable both-edges;
+  scrollbar-gutter: stable;
   overflow-anchor: none;
 }
 .diagram-viewport[data-responsive] > svg { flex: none }
@@ -108,3 +108,49 @@ main:has(.canvas-panel){grid-template-columns:minmax(240px,264px) minmax(0,1fr)}
   #canvas-controls .diagram-pan-hint { grid-area: 2 / 1 / 3 / 5 }
   #canvas-controls .diagram-overflow-hint { grid-area: 3 / 1 / 4 / 5 }
 }
+
+/* Optional reading space on the phone. The editor and selection stay mounted. */
+#expand-diagram { display: none }
+@media (max-width: 767px) {
+  .editor-heading:has(#expand-diagram) { gap: 6px }
+  .editor-heading:has(#expand-diagram) h1 { margin-inline-end: auto; font-size: clamp(16px, 5.6vw, 20px) }
+  #expand-diagram { display: block; min-width: 44px; min-height: 44px; font: 14px system-ui; padding: 6px }
+}
+@media (max-width: 347px) {
+  .editor-heading #toggle-tools { padding-inline: 7px }
+  #expand-diagram { font-size: 13px }
+}
+body.diagram-expanded { margin: 0 }
+.diagram-expanded :is(.editor-heading, #editor-options, nav, .source-column, #layout-energy),
+.diagram-expanded #canvas-controls :is(.snap-options, button[aria-pressed]) { display: none }
+.diagram-expanded main:has(.canvas-panel) { display: block }
+.diagram-expanded #canvas-controls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(44px, 1fr)) minmax(100px, auto);
+  gap: 4px; margin: 0; padding: 6px 8px 4px;
+}
+.diagram-expanded #canvas-controls > button { min-height: 44px; padding-inline: 6px }
+.diagram-expanded #canvas-controls :is(.diagram-pan-hint, .diagram-overflow-hint) {
+  grid-area: 2 / 1 / 3 / -1; line-height: 20px; padding: 0; text-align: center;
+}
+.diagram-expanded #canvas-controls:has(.diagram-overflow-hint:not([hidden])) .diagram-pan-hint { display: none }
+.diagram-expanded #expand-diagram { display: block; grid-area: 1 / 5; font-weight: 600; color: var(--sd-status) }
+.diagram-expanded #canvas[data-responsive] {
+  border: 0; border-radius: 0; padding: 0 !important; min-height: 120px !important;
+  height: max(120px, 100svh - var(--canvas-top, 78px));
+}
+.diagram-expanded #canvas [data-node] { cursor: default }
+.diagram-expanded #canvas [data-draggable-label] { cursor: pointer }
+.diagram-expanded #canvas-controls:has(.line-details:not([hidden])) :is(.diagram-pan-hint, .diagram-overflow-hint) {
+  display: none;
+}
+/* Keep the canvas steady. Use the gaps on either side of the 20px hint. */
+.diagram-expanded #canvas-controls .line-details:not([hidden]) {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  grid-area: 2 / 1 / 3 / -1;
+  height: 28px; min-height: 28px; margin-block: -4px;
+  padding: 0 8px; border: 0; background: var(--sd-surface); color: var(--sd-status);
+  font: 600 14px/20px system-ui, sans-serif;
+}
+.line-details strong { color: var(--sd-fg); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px }
+.line-details span { flex: none }

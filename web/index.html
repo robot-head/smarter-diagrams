@@ -68,8 +68,10 @@ tools.addEventListener('click', () => {
   tools.setAttribute('aria-expanded', String(tools.getAttribute('aria-expanded') !== 'true'));
 });
 const controls = document.querySelector('#canvas-controls');
+let expanded = false;
 const view = new DiagramViewport(canvas, controls, 'Diagram canvas', ({width, height}) => {
-  if (!doc || dragController?.active || source.value !== doc.source()) return false;
+  // Temporarily reading at a larger size only changes the camera.
+  if (expanded || !doc || dragController?.active || source.value !== doc.source()) return false;
   if (doc.set_viewport(width, height)) show(renderDocSvg());
   refreshEnergy();
 });
@@ -80,6 +82,41 @@ if (window === parent) {
   for (const el of document.querySelectorAll('.editor-heading, #editor-options, nav, #canvas-controls, .source-column')) {
     insets.observe(el);
   }
+  // Keep the SVG mounted. The reader, manual zoom and editing state
+  // can then survive a round trip through the larger canvas.
+  const expand = document.createElement('button');
+  expand.type = 'button';
+  expand.id = 'expand-diagram';
+  expand.setAttribute('aria-controls', 'canvas');
+  let position = 0;
+  function placeButton() {
+    expand.textContent = expanded ? 'Back to editor' : 'Expand';
+    expand.setAttribute('aria-label', expanded ? 'Back to editor' : 'Expand diagram');
+    if (expanded) controls.append(expand);
+    else tools.before(expand);
+  }
+  placeButton();
+  expand.onclick = () => {
+    if ((!expanded && !view.target) || dragController?.active) return;
+    if (!expanded) position = scrollY;
+    expanded = !expanded;
+    document.body.classList.toggle('diagram-expanded', expanded);
+    canvas.classList.toggle('touch-edit', !expanded && touchMove);
+    view.updateHint();
+    placeButton();
+    measure();
+    window.scrollTo(0, expanded ? 0 : position);
+    (expand.offsetWidth ? expand : canvas).focus({preventScroll:true});
+  };
+  window.addEventListener('keydown', event => {
+    if (!expanded || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (view.reader.selected) {
+      view.reader.clear();
+      canvas.focus({preventScroll:true});
+    } else expand.click();
+  }, true);
   measure();
 } else {
   canvas.dataset.embedded = '';
@@ -229,11 +266,11 @@ document.querySelector('#next').onclick=()=>{
 };
 source.addEventListener('input',()=>{dragController?.cancel();clearTimeout(timer);timer=setTimeout(render,200);});
 document.querySelector('#undo').onclick=()=>{dragController?.cancel();clearTimeout(timer);if(doc.undo())paint();};document.querySelector('#redo').onclick=()=>{dragController?.cancel();clearTimeout(timer);if(doc.redo())paint();};
-canvas.addEventListener('click',e=>{const edge=e.target.closest('[data-edge]');if(!worker||!e.shiftKey||!edge)return;const id=edge.dataset.edge;if(cuts.has(id))cuts.delete(id);else cuts.add(id);worker.postMessage({type:'sever',edge:id,severed:cuts.has(id),generation});show(renderDocSvg());status.textContent=cuts.has(id)?`Cut: ${id}`:`Restored: ${id}`;});
+canvas.addEventListener('click',e=>{const edge=e.target.closest('[data-edge]');if(expanded||!worker||!e.shiftKey||!edge)return;const id=edge.dataset.edge;if(cuts.has(id))cuts.delete(id);else cuts.add(id);worker.postMessage({type:'sever',edge:id,severed:cuts.has(id),generation});show(renderDocSvg());status.textContent=cuts.has(id)?`Cut: ${id}`:`Restored: ${id}`;});
 // Releasing pointer capture can send pointerover without any motion.
 // Keep the committed frame intact until the user moves the mouse.
 canvas.addEventListener('pointermove',e=>{
-  if(e.pointerType!=='mouse'||dragController.active)return;
+  if(e.pointerType!=='mouse'||dragController.active||view.reader.selected)return;
   const group=e.target.closest('[data-node],[data-owner-node]');
   const node=group?.dataset.node||group?.dataset.ownerNode;
   if(node!==focus && (node||e.target.closest('[data-edge],[data-callout-for],[data-draggable-label="true"]'))){
@@ -243,7 +280,10 @@ canvas.addEventListener('pointermove',e=>{
 }, {capture:true});
 canvas.addEventListener('pointerleave',()=>{if(!dragController.active&&focus){focus=undefined;show(renderDocSvg());}});
 dragController=new NodeDragController({canvas,view,status,getDocument:()=>doc,touchEnabled:()=>touchMove,
-  beforeStart:()=>{if(!currentDocument())return false;traceStep=-1;focus=undefined;show(renderDocSvg());},
+  beforeStart:()=>{
+    if(expanded || !currentDocument())return false;
+    if(focus||traceStep>=0){traceStep=-1;focus=undefined;show(renderDocSvg());}
+  },
   snapping,show,onCommit:()=>{show(renderDocSvg());source.value=doc.source();refreshEnergy();status.textContent=`${Number(doc.revision())} · source revision`;}});
 const simulate = document.querySelector('#simulate');
 const legend = document.querySelector('#simulation-legend');

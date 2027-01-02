@@ -1065,11 +1065,12 @@ pub(crate) fn anchor_geometry(
         }
         if !existing.is_some_and(|a| a.attrs.contains_key("lock")) {
             // A reroute can release a slot even on a stationary neighbor.
-            // Preserve only expanded dimensions and container boundaries.
+            // Preserve nonstandard dimensions, including faces tightened
+            // for a small viewport, and every container boundary.
             let group = n.container && !crate::layout::is_record_shape(&n.shape);
             let mut dimensions = Vec::new();
             for (key, actual, natural) in [("w", bounds.w, size.x), ("h", bounds.h, size.y)] {
-                if group || actual > natural + 1e-5 {
+                if group || (actual - natural).abs() > 1e-5 {
                     dimensions.push(format!("{key}: {}g", actual / options.grid));
                 }
             }

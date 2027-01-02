@@ -1,0 +1,9 @@
+n0: Browser
+west: Ingress { n1: Gateway; n2: Auth; n3: Checkout; n1 -> n2 -> n3: pass }
+east: Storage { n4: Ledger; n5: API; n6: Worker; n4 -> n5 -> n6: call }
+out: Delivery { n7: Cache; n8: Events; n9: Billing; n7 -> n8 -> n9: send }
+n0 -> west.n1: start
+west.n3 -> east.n4: fetch
+west.n1 -> out.n9: trigger
+east.n5 -> out.n7: result
+out.n9 -> west.n2: retry

@@ -39,7 +39,82 @@
 }
 .diagram-viewport [data-highlighted] .connection-label {
   fill: var(--sd-highlight);
+}
+/* Keep the text metrics fixed. A thick underline reads as another
+   connector at phone scale, especially between wrapped lines. Leave
+   the flow badges and their contrasting lettering alone. */
+.diagram-viewport [data-highlighted]:not(:has(> rect)) .connection-label {
+  stroke: var(--sd-highlight);
+  stroke-width: .03em;
+  stroke-linejoin: round;
+}
+/* A short hover trace has no endpoint outlines or reading panel. */
+.diagram-viewport svg:not(:has([data-line-end])) [data-highlighted] .connection-label:not(:has(tspan)) {
   text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 2px;
+  text-decoration-thickness: .06em;
+  text-underline-offset: .04em;
+}
+.diagram-viewport [data-line-end] > [data-silhouette] {
+  stroke: var(--sd-flow, #356bd9);
+  stroke-width: 2.5;
+}
+.diagram-viewport path.edge { cursor: pointer }
+
+/* Keep the reader outside the SVG so scaling, panning and exported
+   pictures never affect its words or controls. */
+.diagram-line-reader {
+  position: relative;
+  box-sizing: border-box;
+  max-width: 42rem;
+  scroll-margin-bottom: 8px;
+  margin: 8px auto;
+  padding: 10px 14px;
+  color: var(--sd-fg, #192838);
+  background: var(--sd-bg, #fff);
+  border: 1px solid var(--sd-border, #6b8198);
+  border-inline-start: 4px solid var(--sd-flow, #356bd9);
+  border-radius: 10px;
+  font: 400 16px/1.4 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.diagram-line-reader .line-endpoints {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.diagram-line-reader .line-direction {
+  flex: none;
+  color: var(--sd-flow, #356bd9);
+  font-weight: 700;
+}
+.diagram-line-reader .line-words:not([hidden]) {
+  display: block;
+  margin-top: 3px;
+  font-size: 18px;
+}
+.diagram-line-reader .line-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+}
+.diagram-line-reader button {
+  background: var(--sd-bg, #fff);
+  color: inherit;
+  font: 600 14px/1.3 system-ui, sans-serif;
+  border: 1px solid var(--sd-border, #6b8198);
+  border-radius: 8px;
+  padding: 6px 12px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.diagram-line-reader .line-zoom {
+  color: var(--sd-flow-text, #fff);
+  background: var(--sd-flow, #356bd9);
+  border-color: transparent;
+}
+.diagram-line-reader button:focus-visible {
+  outline: 3px solid var(--sd-status, #1a4be0);
+  outline-offset: 2px;
 }

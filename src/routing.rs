@@ -6386,6 +6386,25 @@ mod stage2_routing_tests {
     }
 }
 
+/// Follow outward-moving ports by moving the whole perpendicular run.
+/// Shifting only one vertex would create a diagonal or a tiny reversal.
+pub(crate) fn extend_terminals(points: &mut [Point], a: &PortPlacement, b: &PortPlacement) {
+    if points.len() < 4 {
+        return;
+    }
+    let last = points.len() - 1;
+    for (port, turn, next) in [(a, 1, 2), (b, last - 1, last - 2)] {
+        let (nx, ny) = port.side.normal();
+        if nx != 0. && (points[turn].x - port.stub.x) * nx < 0. {
+            points[turn].x = port.stub.x;
+            points[next].x = port.stub.x;
+        } else if ny != 0. && (points[turn].y - port.stub.y) * ny < 0. {
+            points[turn].y = port.stub.y;
+            points[next].y = port.stub.y;
+        }
+    }
+}
+
 /// Preserve a detour's corridor while moving only its terminal legs. Revalidate
 /// the entire path, and bound its excess length so detours cannot grow forever.
 pub(crate) fn retain_detour(
@@ -6420,19 +6439,7 @@ pub(crate) fn retain_detour(
     } else {
         points[last - 1].x = b.point.x;
     }
-    // A turn at the old stub must follow an outward-moving port. Move its
-    // whole perpendicular run, not just one vertex (which would create a
-    // diagonal or a tiny U-turn and discard an otherwise valid corridor).
-    for (port, turn, next) in [(a, 1, 2), (b, last - 1, last - 2)] {
-        let (nx, ny) = port.side.normal();
-        if nx != 0. && (points[turn].x - port.stub.x) * nx < 0. {
-            points[turn].x = port.stub.x;
-            points[next].x = port.stub.x;
-        } else if ny != 0. && (points[turn].y - port.stub.y) * ny < 0. {
-            points[turn].y = port.stub.y;
-            points[next].y = port.stub.y;
-        }
-    }
+    extend_terminals(&mut points, a, b);
     // Tight corridors next to moving bodies must follow their clearance
     // boundary, rather than become invalid on alternating subpixel frames.
     for node in &scene.nodes {

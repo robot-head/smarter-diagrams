@@ -135,22 +135,31 @@ pub(crate) fn toward_caption(label: &LabelPlacement, extra_clearance: bool) -> P
 }
 /// The leader's endpoint span. Use [`leader_path`] for its rendered segments.
 pub fn leader(label: &LabelPlacement) -> Option<(Point, Point)> {
-    let path = leader_path(label);
+    let mut buf = [Point::default(); 3];
+    let path = leader_vertices(label, &mut buf);
     Some((*path.first()?, *path.last()?))
 }
 /// Actual leader vertices; collision checks and SVG emission share this path.
 pub fn leader_path(label: &LabelPlacement) -> Vec<Point> {
+    let mut points = [Point::default(); 3];
+    leader_vertices(label, &mut points).to_vec()
+}
+
+// A leader has at most one bend. Keep the candidate paths on the stack
+// while testing hundreds of possible positions for one label.
+fn leader_vertices<'a>(label: &LabelPlacement, path: &'a mut [Point; 3]) -> &'a [Point] {
     if !label.callout {
-        return Vec::new();
+        return &[];
     }
-    let (a, b) = (label.anchor, toward_caption(label, false));
+    path[0] = label.anchor;
     if !label.orthogonal_leader {
-        return vec![a, b];
+        path[1] = toward_caption(label, false);
+        return &path[..2];
     }
     let r = label.bounds.inflate(2.);
     let a = label.anchor;
     if r.contains(a) {
-        return Vec::new();
+        return &[];
     }
     // Strict interior tests: an anchor lying exactly on an inflated face must
     // never route its bend through the caption body.
@@ -158,15 +167,33 @@ pub fn leader_path(label: &LabelPlacement) -> Vec<Point> {
     let in_y = a.y > r.top() + 1e-3 && a.y < r.bottom() - 1e-3;
     let face_y = if a.y < r.y { r.top() } else { r.bottom() };
     let face_x = if a.x < r.x { r.left() } else { r.right() };
-    let mut options: Vec<Vec<Point>> = Vec::new();
-    if in_x && !in_y {
+    let body = label.bounds.inflate(-1.);
+    let clips = |p: Point, q: Point| p.distance(q) > 1e-9 && segment_hits(p, q, body);
+    let mut attempt = |bend: Option<Point>, end: Point| {
+        let mut n = 1;
+        for next in bend.into_iter().chain([end]) {
+            if path[n - 1].distance(next) >= 1e-7 {
+                path[n] = next;
+                n += 1;
+            }
+        }
+        // Both the painted elbow and the measured chord must clear the ink.
+        if n == 3 && (r.contains(path[1]) || clips(a, path[1]) || clips(path[1], path[2])) {
+            return None;
+        }
+        if n > 1 && clips(a, path[n - 1]) {
+            return None;
+        }
+        Some(n)
+    };
+    let chosen = if in_x && !in_y {
         // Clean vertical stem onto the facing horizontal face.
         let x = if r.w > 8. {
             a.x.clamp(r.left() + 4., r.right() - 4.)
         } else {
             r.x
         };
-        options.push(vec![a, Point::new(x, face_y)]);
+        attempt(None, Point::new(x, face_y))
     } else if in_y && !in_x {
         // Clean horizontal stem onto the facing vertical face.
         let y = if r.h > 8. {
@@ -174,48 +201,32 @@ pub fn leader_path(label: &LabelPlacement) -> Vec<Point> {
         } else {
             r.y
         };
-        options.push(vec![a, Point::new(face_x, y)]);
+        attempt(None, Point::new(face_x, y))
     } else {
-        // Diagonal corner: an L whose bend stays strictly outside the caption
-        // and whose end attaches to the face looking back at the anchor.
-        let vertical_first = vec![a, Point::new(r.x, a.y), Point::new(r.x, face_y)];
-        let horizontal_first = vec![a, Point::new(a.x, r.y), Point::new(face_x, r.y)];
-        if label.horizontal {
-            options.push(horizontal_first);
-            options.push(vertical_first);
-        } else {
-            options.push(vertical_first);
-            options.push(horizontal_first);
-        }
+        // A corner may allow either elbow. Preserve the preferred order.
+        [label.horizontal, !label.horizontal]
+            .into_iter()
+            .find_map(|horizontal| {
+                if horizontal {
+                    attempt(Some(Point::new(a.x, r.y)), Point::new(face_x, r.y))
+                } else {
+                    attempt(Some(Point::new(r.x, a.y)), Point::new(r.x, face_y))
+                }
+            })
+    };
+    if let Some(n) = chosen {
+        return &path[..n];
     }
-    let body = label.bounds.inflate(-1.);
-    for mut path in options {
-        path.dedup_by(|a, b| a.distance(*b) < 1e-7);
-        if path.len() < 2 {
-            return path;
-        }
-        let clips = |p: Point, q: Point| p.distance(q) > 1e-9 && segment_hits(p, q, body);
-        let bend_outside = path[1..path.len() - 1].iter().all(|p| !r.contains(*p));
-        if bend_outside
-            && !path.windows(2).any(|s| clips(s[0], s[1]))
-            && !clips(path[0], path[path.len() - 1])
-        {
-            return path;
-        }
-    }
-    // The straight leader ends on the inflated boundary along the ray to the
-    // caption centre, so it never enters the caption body.
-    vec![a, b]
+    // Fall back to the boundary along the ray to the caption center.
+    path[1] = toward_caption(label, false);
+    &path[..2]
 }
 /// Every segment that may paint or be measured for a callout: the rendered
 /// leader path plus its first-to-last chord, which browser checks also test.
-pub(crate) fn leader_segments(label: &LabelPlacement) -> Vec<(Point, Point)> {
-    let path = leader_path(label);
-    let mut out: Vec<(Point, Point)> = path.windows(2).map(|p| (p[0], p[1])).collect();
-    if path.len() > 2 {
-        out.push((path[0], path[path.len() - 1]));
-    }
-    out
+fn leader_spans(path: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+    path.windows(2)
+        .map(|p| (p[0], p[1]))
+        .chain((path.len() > 2).then(|| (path[0], path[path.len() - 1])))
 }
 pub(crate) fn segment_hits(a: Point, b: Point, r: Rect) -> bool {
     let mut lo: f64 = 0.;
@@ -255,9 +266,13 @@ pub(crate) fn segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool
         && ((d3 <= 1e-6 && d4 >= -1e-6) || (d3 >= -1e-6 && d4 <= 1e-6))
 }
 fn footprint(label: &LabelPlacement) -> Rect {
-    let r = clearance(label);
-    leader_path(label)
-        .into_iter()
+    footprint_for_path(
+        clearance(label),
+        leader_vertices(label, &mut [Point::default(); 3]),
+    )
+}
+fn footprint_for_path(r: Rect, path: &[Point]) -> Rect {
+    path.iter()
         .fold(r, |r, p| r.union(Rect::new(p.x, p.y, 2., 2.)))
 }
 fn conflict(a: &LabelPlacement, b: &LabelPlacement) -> bool {
@@ -267,17 +282,16 @@ fn conflict(a: &LabelPlacement, b: &LabelPlacement) -> bool {
     if !a.callout && !b.callout {
         return false;
     }
-    let sa = leader_segments(a);
-    let sb = leader_segments(b);
-    if sa.iter().any(|&(p, q)| segment_hits(p, q, clearance(b)))
-        || sb.iter().any(|&(p, q)| segment_hits(p, q, clearance(a)))
+    let mut a_path = [Point::default(); 3];
+    let mut b_path = [Point::default(); 3];
+    let pa = leader_vertices(a, &mut a_path);
+    let pb = leader_vertices(b, &mut b_path);
+    if leader_spans(pa).any(|(p, q)| segment_hits(p, q, clearance(b)))
+        || leader_spans(pb).any(|(p, q)| segment_hits(p, q, clearance(a)))
     {
         return true;
     }
-    // Painted leaders must not cross one another; chords are only measured
-    // against caption text, so compare the rendered paths here.
-    let pa = leader_path(a);
-    let pb = leader_path(b);
+    // Chords only need to clear text. Two painted leaders must not cross.
     a.anchor.distance(b.anchor) > 1e-3
         && pa.windows(2).any(|p| {
             pb.windows(2)
@@ -358,6 +372,27 @@ impl<'a> CaptionIndex<'a> {
         self.wires
             .hits(r.inflate(2e-6))
             .map(|hit| self.routes[hit.id])
+    }
+
+    fn clear_of_routes(&self, r: Rect, port_box: f64, covered: Option<&str>) -> bool {
+        if port_box > 0.
+            && self
+                .ports
+                .hits(r.inflate(port_box * 0.5))
+                .any(|p| r.intersects(p.bounds.inflate(port_box * 0.5)))
+        {
+            return false;
+        }
+        for route in self.nearby(r) {
+            if covered == Some(route.edge.as_str()) {
+                continue;
+            }
+            if route.points.windows(2).any(|s| r.blocks(s[0], s[1])) {
+                return false;
+            }
+        }
+
+        true
     }
 
     fn intervening(&self, feature: &str, path: &[Point]) -> usize {
@@ -557,11 +592,8 @@ fn feature_scopes<'a>(scene: &'a SceneGraph, feature: &str) -> (Vec<&'a str>, Ve
     a.retain(|&id| id != edge.source.node && id != edge.target.node);
     (common, a)
 }
-fn feature_width(f: &Feature, scene: &SceneGraph) -> f64 {
-    caption_width(scene, &f.id, &f.text)
-}
 pub(crate) const CAPTION_PADDING: f64 = 8.;
-fn caption_width(scene: &SceneGraph, id: &str, text: &str) -> f64 {
+pub(crate) fn caption_width(scene: &SceneGraph, id: &str, text: &str, size: f64) -> f64 {
     // A spare name has no line behind it or inline background to pad.
     // text_width already measures the ink conservatively.
     if scene.strata.is_empty() && unused_port(scene, id) {
@@ -572,11 +604,18 @@ fn caption_width(scene: &SceneGraph, id: &str, text: &str) -> f64 {
     } else {
         1.
     };
-    text_width(text) * scale + 2. * CAPTION_PADDING
+    let w = text_width(text);
+    let ordinary = w * scale + 2. * CAPTION_PADDING;
+    if size > 16. {
+        ordinary.max(w * size / 15. + 4.)
+    } else {
+        ordinary
+    }
 }
 #[derive(Clone)]
 struct Feature<'a> {
     id: String,
+    width: f64,
     text: String,
     route: Vec<Point>,
     ignore: Vec<&'a str>,
@@ -766,7 +805,14 @@ pub(crate) fn manual_center(ann: Option<&Annotation>, grid: f64) -> Result<Optio
 
 pub(crate) fn captions_match(scene: &SceneGraph, l: &Layout, o: &LayoutOptions) -> bool {
     for label in &l.labels {
-        if (caption_width(scene, &label.feature, &label.text) - label.bounds.w).abs() > 1e-5
+        if (caption_width(
+            scene,
+            &label.feature,
+            &label.text,
+            l.typography.caption_size(),
+        ) - label.bounds.w)
+            .abs()
+            > 1e-5
             || (text_height(&label.text) - label.bounds.h).abs() > 1e-5
             || !(0. ..=1.).contains(&label.slide)
             || l.routes.get(&label.feature).is_some_and(|route| {
@@ -846,6 +892,7 @@ fn place_inner(
         let anns = effective_annotations(scene, &e.id, &e.annotations, o.variant.as_deref());
         let ann = anns.iter().find(|a| a.name == "label");
         features.push(Feature {
+            width: caption_width(scene, &e.id, &text, l.typography.caption_size()),
             id: e.id.clone(),
             text,
             route: crate::routing::coalesced(&l.routes[&e.id].points),
@@ -863,6 +910,7 @@ fn place_inner(
             let r = l.nodes[&node.id];
             let ignore = parent_ids(scene, &node.id).collect();
             features.push(Feature {
+                width: caption_width(scene, &node.id, &node_title(node), 15.),
                 id: node.id.clone(),
                 text: node_title(node),
                 route: vec![
@@ -884,6 +932,7 @@ fn place_inner(
             if let Some(p) = l.ports.get(&key) {
                 let ignore = parent_ids(scene, &node.id).collect();
                 features.push(Feature {
+                    width: caption_width(scene, &key, &port.label, 15.),
                     id: key,
                     text: port.label.clone(),
                     route: vec![p.point, p.stub],
@@ -993,8 +1042,16 @@ fn place_inner(
                 }
                 for horizontal in [next.horizontal, !next.horizontal] {
                     next.horizontal = horizontal;
-                    if valid(&next, f, scene, &obstacles)
-                        && kept.iter().all(|other| !conflict(&next, other))
+                    let retained = o.viewport.is_some()
+                        && prior.routes.get(&f.id) == l.routes.get(&f.id)
+                        && retains_port_clearance(&next, old, f, &obstacles);
+                    if valid_with_port_box(
+                        &next,
+                        f,
+                        scene,
+                        &obstacles,
+                        if retained { 0. } else { 8. },
+                    ) && kept.iter().all(|other| !conflict(&next, other))
                     {
                         kept.push(next.clone());
                         found = true;
@@ -1124,7 +1181,7 @@ fn place_inner(
                             .min(l.nodes[&edge.target.node].top())
                             - h / 2.
                             - 24.,
-                        feature_width(f, scene),
+                        f.width,
                         h,
                     ),
                     anchor,
@@ -1290,12 +1347,7 @@ fn place_inner(
                 let t = (((position.x - segment[0].x) * dx + (position.y - segment[0].y) * dy)
                     / (dx * dx + dy * dy))
                     .clamp(0., 1.);
-                let bounds = Rect::new(
-                    position.x,
-                    position.y,
-                    feature_width(f, scene),
-                    text_height(&f.text),
-                );
+                let bounds = Rect::new(position.x, position.y, f.width, text_height(&f.text));
                 let anchor = Point::new(segment[0].x + t * dx, segment[0].y + t * dy);
                 let edge_gap = box_to_point_dist(bounds, anchor);
                 if bounds.inflate(2.).contains(anchor) {
@@ -1368,7 +1420,7 @@ fn place_inner(
             && f.slot.is_none()
             && f.slide.is_none()
         {
-            for mut c in nearby_callouts(f, scene) {
+            for mut c in nearby_callouts(f, &obstacles) {
                 if is_valid_candidate(&c) {
                     c.cost += crossed_penalty(&c)
                         + horizontal_overhang_penalty(c.label.bounds, core_left, core_right);
@@ -1419,7 +1471,7 @@ fn place_inner(
         if allow_remote_fallback && f.position.is_none() && valid_cands.len() < 2 {
             // Deterministic outer-perimeter margin slots on all four sides,
             // each tethered by a straight leader to a segment midpoint.
-            let w = feature_width(f, scene);
+            let w = f.width;
             let h = text_height(&f.text);
             let anchors: Vec<Point> = f
                 .route
@@ -1600,6 +1652,34 @@ fn place_inner(
         }
         by_feature.push(ids);
     }
+    let finish = |selected: Vec<usize>, all: &[Candidate]| {
+        let mut labels: Vec<_> = selected.into_iter().map(|i| all[i].label.clone()).collect();
+        labels.stable_sort_by(|a, b| a.feature.cmp(&b.feature));
+        polish(&mut labels, scene, l, o, &obstacles);
+        attach_edges(&mut labels, &l.routes);
+        for (i, a) in labels.iter().enumerate() {
+            if labels[i + 1..]
+                .iter()
+                .any(|b| a.bounds.intersects(b.bounds))
+            {
+                return Err(Error::Layout("label optimizer returned an overlap".into()));
+            }
+        }
+        Ok(labels)
+    };
+    // Each feature's first choice minimizes its own cost. If these
+    // choices coexist, no component search can improve the sum.
+    // Keep the pairwise shortcut bounded on large drawings.
+    if by_feature.len() <= 64 {
+        let first: Vec<_> = by_feature.iter().map(|ids| ids[0]).collect();
+        if first.iter().enumerate().all(|(i, &a)| {
+            first[..i]
+                .iter()
+                .all(|&b| !conflict(&all[a].label, &all[b].label))
+        }) {
+            return finish(first, &all);
+        }
+    }
     let index = RectIndex::bulk_load(
         all.iter()
             .enumerate()
@@ -1609,8 +1689,8 @@ fn place_inner(
             })
             .collect(),
     );
-    // Each candidate occurs once in the spatial index. Its conflicts
-    // therefore need neither deduplication nor a second adjacency list.
+    // The conflict predicate is symmetric. Visit each candidate pair
+    // once, then block both directions in the search.
     let mut conflicts = vec![Vec::new(); all.len()];
     let mut owner = vec![0; all.len()];
     for (i, ids) in by_feature.iter().enumerate() {
@@ -1621,9 +1701,11 @@ fn place_inner(
     let mut neighbors = vec![OrderedSet::new(); features.len()];
     for (i, c) in all.iter().enumerate() {
         for hit in index.hits(footprint(&c.label)) {
-            if owner[i] != owner[hit.id] && conflict(&c.label, &all[hit.id].label) {
+            if i < hit.id && owner[i] != owner[hit.id] && conflict(&c.label, &all[hit.id].label) {
                 conflicts[i].push(hit.id);
+                conflicts[hit.id].push(i);
                 neighbors[owner[i]].insert(owner[hit.id]);
+                neighbors[owner[hit.id]].insert(owner[i]);
             }
         }
     }
@@ -1691,19 +1773,7 @@ fn place_inner(
         }
         selected.extend(solution);
     }
-    let mut labels: Vec<_> = selected.into_iter().map(|i| all[i].label.clone()).collect();
-    labels.stable_sort_by(|a, b| a.feature.cmp(&b.feature));
-    polish(&mut labels, scene, l, o, &obstacles);
-    attach_edges(&mut labels, &l.routes);
-    for (i, a) in labels.iter().enumerate() {
-        if labels[i + 1..]
-            .iter()
-            .any(|b| a.bounds.intersects(b.bounds))
-        {
-            return Err(Error::Layout("label optimizer returned an overlap".into()));
-        }
-    }
-    Ok(labels)
+    finish(selected, &all)
 }
 // A branch caption belongs on the horizontal segment at the independent
 // leaf. This also applies to one stage of a larger split/join pipeline.
@@ -1776,7 +1846,7 @@ fn fan_caption(f: &Feature, scene: &SceneGraph, l: &Layout) -> Option<Candidate>
     } else {
         body.y
     };
-    let w = feature_width(f, scene);
+    let w = f.width;
     let h = text_height(&f.text);
     for (segment, pair) in f.route.windows(2).enumerate() {
         if (pair[0].y - branch_y).abs() > 0.01 || (pair[1].y - branch_y).abs() > 0.01 {
@@ -1881,7 +1951,7 @@ fn generate(
     (core_left, core_right): (f64, f64),
     prefer_inset: bool,
 ) -> Vec<Candidate> {
-    let w = feature_width(f, scene);
+    let w = f.width;
     let h = text_height(&f.text);
     let is_port = f.id.contains('#') && scene.edge(&f.id).is_none();
     let lengths: Vec<_> = f.route.windows(2).map(|p| p[0].distance(p[1])).collect();
@@ -2408,8 +2478,8 @@ fn push_vertical_edge_callouts(
 }
 // A tightly packed parallel bundle may need a diagonal, local leader. Only
 // search this larger neighborhood when ordinary automatic slots are all blocked.
-fn nearby_callouts(f: &Feature, scene: &SceneGraph) -> Vec<Candidate> {
-    let w = feature_width(f, scene);
+fn nearby_callouts(f: &Feature, index: &CaptionIndex<'_>) -> Vec<Candidate> {
+    let w = f.width;
     let h = text_height(&f.text);
     let mut out = Vec::new();
     for arc in [0.15, 0.35, 0.5, 0.65, 0.85] {
@@ -2435,6 +2505,12 @@ fn nearby_callouts(f: &Feature, scene: &SceneGraph) -> Vec<Candidate> {
                     w,
                     h,
                 );
+                // Both directions share the same non-inline body and
+                // the usual eight-unit port clearance. Avoid allocating
+                // either candidate if that rectangle is blocked.
+                if !index.clear_of_routes(bounds.inflate(2.), 8., None) {
+                    continue;
+                }
                 let dist = bounds.center().distance(anchor);
                 if dist > 160. + 1e-6 {
                     continue;
@@ -2588,7 +2664,7 @@ pub(crate) fn interrupted(l: &Layout, label: &LabelPlacement) -> bool {
 // A caption between parallel lines should sit visibly closer to its
 // own. With wide text on a vertical shaft the right and left edges
 // of the lettering can be much closer to the midpoint than the box.
-fn far_side(anchor: Point, center: Point) -> [Point; 2] {
+pub(crate) fn far_side(anchor: Point, center: Point) -> [Point; 2] {
     let dx = center.x - anchor.x;
     let dy = center.y - anchor.y;
     let ratio: f64 = if dx.abs() > dy.abs() { 1.4 } else { 1.2 };
@@ -2688,10 +2764,9 @@ fn candidate_penalty(
     }
     if f.position.is_none() && (c.label.callout || (!c.label.knockout && is_edge)) {
         let tether = [c.label.anchor, c.label.bounds.center()];
-        let path_storage;
+        let mut path_storage = [Point::default(); 3];
         let path: &[Point] = if c.label.callout {
-            path_storage = leader_path(&c.label);
-            &path_storage
+            leader_vertices(&c.label, &mut path_storage)
         } else {
             &tether
         };
@@ -2782,7 +2857,7 @@ fn candidate_valid(
     (port_box, leader_node_pad): (f64, f64),
 ) -> bool {
     let stable_leader = prior_none
-        || !leader_segments(&c.label).iter().any(|&(p, q)| {
+        || !leader_spans(leader_vertices(&c.label, &mut [Point::default(); 3])).any(|(p, q)| {
             scene.nodes.iter().any(|n| {
                 !f.ignore.contains(&n.id.as_str())
                     && !f.crossed.contains(&n.id.as_str())
@@ -2792,7 +2867,7 @@ fn candidate_valid(
     stable_leader && valid_with_port_box(&c.label, f, scene, index, port_box)
 }
 fn dense_callout_ring(f: &Feature, scene: &SceneGraph, radii: &[f64]) -> Vec<Candidate> {
-    let w = feature_width(f, scene);
+    let w = f.width;
     let h = text_height(&f.text);
     let is_port = f.id.contains('#') && scene.edge(&f.id).is_none();
     let mut out = Vec::new();
@@ -2850,7 +2925,7 @@ fn dense_callout_ring(f: &Feature, scene: &SceneGraph, radii: &[f64]) -> Vec<Can
 fn pocket_candidates(f: &Feature, scene: &SceneGraph, l: &Layout) -> Vec<Candidate> {
     const REACH: f64 = 156.;
     const KEEP: usize = 24;
-    let w = feature_width(f, scene);
+    let w = f.width;
     let h = text_height(&f.text);
     let lengths: Vec<f64> = f.route.windows(2).map(|p| p[0].distance(p[1])).collect();
     let total = lengths.iter().sum::<f64>().max(1e-9);
@@ -3150,6 +3225,36 @@ fn retry_component(
     }
     Vec::new()
 }
+// A short run in a fitted drawing can have less than the default
+// six units between its port and the padded caption rectangle. Sliding
+// the words along that run may keep the very same clearance. Check the
+// square around each port separately, including unchanged neighbours.
+fn retains_port_clearance(
+    label: &LabelPlacement,
+    old: &LabelPlacement,
+    f: &Feature,
+    index: &CaptionIndex<'_>,
+) -> bool {
+    if old.callout || old.knockout || label.callout || label.knockout {
+        return false;
+    }
+    let now = clearance(label);
+    index.ports.hits(now.inflate(4.)).all(|port| {
+        let b = port.bounds;
+        if !now.intersects(b.inflate(4.)) {
+            return true;
+        }
+        let tip = b.center();
+        let gap = |r: Rect| ((r.x - tip.x).abs() - r.w / 2.).max((r.y - tip.y).abs() - r.h / 2.);
+        b.w == 0.
+            && b.h == 0.
+            && (Some(&tip) == f.route.first() || Some(&tip) == f.route.last())
+            // A tight self-loop can enclose its own label even more
+            // closely. Keep it fixed while a different label moves.
+            && (label.bounds == old.bounds || gap(label.bounds) + 1e-6 >= gap(old.bounds).max(4.))
+    })
+}
+
 fn valid(
     label: &LabelPlacement,
     f: &Feature,
@@ -3175,28 +3280,25 @@ fn clear_in_scope(
     port_box: f64,
 ) -> bool {
     let r = clearance(label);
-    let path = leader_path(label);
-    let mut segments: Vec<(Point, Point)> = path.windows(2).map(|p| (p[0], p[1])).collect();
-    let path_len = segments.len();
-    if path.len() > 2 {
-        segments.push((path[0], path[path.len() - 1]));
-    }
-    // The rendered path and its measured chord never enter the caption body.
-    let body = label.bounds.inflate(-0.5);
-    if segments
-        .iter()
-        .any(|&(p, q)| p.distance(q) > 1e-9 && segment_hits(p, q, body))
-    {
+    let covered = (label.knockout && !label.callout).then_some(label.feature.as_str());
+    if !index.clear_of_routes(r, port_box, covered) {
         return false;
     }
-    let any_hits = |rect: Rect| segments.iter().any(|&(p, q)| segment_hits(p, q, rect));
-    let path_hits = |rect: Rect| {
-        segments[..path_len.min(segments.len())]
-            .iter()
-            .any(|&(p, q)| segment_hits(p, q, rect))
-    };
+    // Many positions fail the box checks above. For the rest, reuse
+    // the same vertices for collision checks and spatial queries.
+    let mut buf = [Point::default(); 3];
+    let path = leader_vertices(label, &mut buf);
+    let body = label.bounds.inflate(-0.5);
+    if leader_spans(path).any(|(p, q)| p.distance(q) > 1e-9 && segment_hits(p, q, body)) {
+        return false;
+    }
+    let any_hits = |rect: Rect| leader_spans(path).any(|(p, q)| segment_hits(p, q, rect));
+    let path_hits = |rect: Rect| path.windows(2).any(|p| segment_hits(p[0], p[1], rect));
     let node_bounds = node_clearance(label, scene);
-    for hit in index.bodies.hits(footprint(label).union(node_bounds)) {
+    for hit in index
+        .bodies
+        .hits(footprint_for_path(r, path).union(node_bounds))
+    {
         let n = &scene.nodes[hit.id];
         if ignore.contains(&n.id.as_str()) {
             if n.id != label.feature
@@ -3221,24 +3323,8 @@ fn clear_in_scope(
             }
         } else if node_bounds.intersects(hit.bounds)
             || path_hits(hit.bounds)
-            || (!n.container && any_hits(node_title_rect(n, hit.bounds)))
+            || (!n.container && path.len() > 1 && any_hits(node_title_rect(n, hit.bounds)))
         {
-            return false;
-        }
-    }
-    if port_box > 0.
-        && index
-            .ports
-            .hits(r.inflate(port_box * 0.5))
-            .any(|p| r.intersects(p.bounds.inflate(port_box * 0.5)))
-    {
-        return false;
-    }
-    for route in index.nearby(r) {
-        if label.knockout && !label.callout && route.edge == label.feature {
-            continue;
-        }
-        if route.points.windows(2).any(|s| r.blocks(s[0], s[1])) {
             return false;
         }
     }
@@ -3731,6 +3817,7 @@ fn polish(
         }
         let (ignore, crossed) = feature_scopes(scene, &candidate.feature);
         let f = Feature {
+            width: candidate.bounds.w,
             id: candidate.feature.clone(),
             text: candidate.text.clone(),
             route: Vec::new(),

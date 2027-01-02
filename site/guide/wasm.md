@@ -5,9 +5,9 @@ The browser uses the same Rust compiler and structured editing APIs. It needs a 
 ## Build both bundles
 
 ```sh
-rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 npm ci
+scripts/build-wasm.sh --install-toolchain
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
 python3 -m http.server 8765 --bind 127.0.0.1
@@ -61,6 +61,8 @@ try {
 ```
 
 Use `document.set_theme("solarized-dark")` to keep a display palette across renders, focus, flow playback and new drag previews. It accepts a built-in name or Base16 text. Use `document.set_theme("auto")` to return to the source theme. A palette change leaves the revision and undo history intact. An invalid preset leaves the previous palette in place.
+
+For a temporary reading view, keep the existing SVG mounted and rescale it to the new dimensions. On a phone the Playground does this when you choose **Expand**. **Back to editor** restores the controls. The document, undo history and layout energy stay intact.
 
 For continuous dragging, call `const preview = document.begin_drag()`, `preview.update(drags_json)` and display `preview.svg()`. Commit with `document.commit_drag(preview)`, then `preview.free()`. Failed updates retain the last valid preview and prevent commit until a valid update succeeds. Dropping commits the displayed layout. `preview.settle()` validates without changing the image. The one-shot `document.drag(drags_json)` performs one update and commit. Pass positions in canvas pixels and apply any desired snapping before the update.
 

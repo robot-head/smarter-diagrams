@@ -1,0 +1,41 @@
+p9: Topic 1
+p6: Area 4 [shape: diamond]
+p11: Topic 3 [shape: database]
+p12: Topic 4 [shape: diamond]
+p1: Handler [shape: diamond]
+p3: Area 1
+p13: Topic 5 [shape: queue]
+p5: Area 3
+p14: Topic 6
+p0: Rules
+p7: Area 5 [shape: database]
+p2: Checks
+p10: Topic 2 [shape: diamond]
+p8: Area 6
+p15: Issue [shape: queue]
+p4: Area 2 [shape: database]
+p3 -> p2: send message
+p2 -> p15: write
+p2 -> p10: flush cache
+p7 -> p2: validate
+p13 -> p1: find item
+p6 -> p2: write
+p0 -> p8: write
+p2 -> p11: get metadata
+p5 -> p2: check status
+p0 -> p4: sync records
+p2 -> p12: validate
+p2 -> p14: check status
+p0 -> p7: find item
+p2 -> p13: get metadata
+p8 -> p2: get metadata
+p14 -> p1: wait for reply
+p2 -> p9: flush cache
+p0 -> p3: flush cache
+p0 -> p6: flush cache
+p10 -> p1: find item
+p9 -> p1: request details
+p11 -> p1: request details
+p4 -> p2: get metadata
+p0 -> p5: check status
+p12 -> p1: send message
