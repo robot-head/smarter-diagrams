@@ -388,6 +388,78 @@ pub(crate) fn placements_clear(scene: &SceneGraph, layout: &Layout) -> bool {
     true
 }
 
+/// Search the longest straight run from its midpoint toward either end.
+/// Move the attachment mark with the lettering. A clear rectangle alone
+/// is insufficient when the far side is closer to another arrow.
+pub(crate) fn beside_run(
+    scene: &SceneGraph,
+    l: &Layout,
+    p: &LabelPlacement,
+    outward: Option<f64>,
+) -> Option<LabelPlacement> {
+    let route = &l.routes.get(&p.feature)?.points;
+    let points = crate::routing::coalesced(route);
+    let length = |s: &[Point]| s[0].distance(s[1]);
+    let run = points
+        .windows(2)
+        .max_by(|a, b| length(a).total_cmp(&length(b)))?;
+    let (a, b) = (run[0], run[1]);
+    let horizontal = (a.y - b.y).abs() < 1e-6;
+    if !horizontal && (a.x - b.x).abs() > 1e-6 {
+        return None;
+    }
+    let node = l.nodes[&scene.edge(&p.feature)?.source.node];
+    let positive = if horizontal {
+        a.y > node.y + 1e-6
+    } else {
+        a.x > node.x + 1e-6
+    };
+    let side = outward.unwrap_or(if positive { 1. } else { -1. });
+    let mut candidate = p.clone();
+    candidate.callout = false;
+    candidate.knockout = false;
+    candidate.orthogonal_leader = false;
+    candidate.horizontal = horizontal;
+    let index = CaptionIndex::new(scene, l);
+    let (ignore, crossed) = feature_scopes(scene, &p.feature);
+    let shift = 6. + 0.5 * if horizontal { p.bounds.h } else { p.bounds.w };
+    let span = length(run);
+    let steps = (span * 0.25).ceil().clamp(1., 48.) as usize;
+    for j in 0..steps {
+        let d = 0.5 * j as f64 / steps as f64;
+        // Allow for the rounded corners, the dot and the arrow head.
+        if d > 0.4 || span * (0.5 - d) < 12. {
+            break;
+        }
+        for t in [0.5 - d, 0.5 + d] {
+            let mark = Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            candidate.anchor = mark;
+            for sign in [side, -side] {
+                candidate.bounds.x = mark.x + if horizontal { 0. } else { sign * shift };
+                candidate.bounds.y = mark.y + if horizontal { sign * shift } else { 0. };
+                if !detached(l, &candidate)
+                    && !interrupted(l, &candidate)
+                    && clear_in_scope(&candidate, (&ignore, &crossed), scene, &index, 0.)
+                    && !l
+                        .labels
+                        .iter()
+                        .any(|q| q.feature != p.feature && conflict(&candidate, q))
+                {
+                    attach(&mut candidate, route);
+                    return Some(candidate);
+                }
+                if outward.is_some() {
+                    break;
+                }
+            }
+            if j == 0 {
+                break;
+            }
+        }
+    }
+    None
+}
+
 // Use the midpoint of the whole visible edge. The two explicit port
 // stubs are part of the same straight run. Keep a little more space
 // to the next line than the six pixels to the caption's own shaft.

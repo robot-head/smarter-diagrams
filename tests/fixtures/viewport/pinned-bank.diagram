@@ -1,0 +1,17 @@
+hub @pin(grid: 28, 25)
+dest0: "Team 1" [shape: cache]
+dest1: "Exchange 2" [shape: actor]
+dest2: "Check 3" [shape: queue]
+dest3: "Store 4" [shape: queue]
+dest4: "Approve 5" [shape: queue]
+dest5: "Store 6" [shape: rect]
+dest6: "Team 7" [shape: decision]
+dest7: "Assign 8" [shape: actor]
+hub -> dest0: "verify account"
+hub -> dest1: "assign seat"
+hub -> dest2: "report status"
+hub -> dest3: "export invoice"
+hub -> dest4: "approve request"
+hub -> dest5: "approve request"
+hub -> dest6: "pay deposit"
+hub -> dest7: "check limits"

@@ -104,6 +104,41 @@ fn cli_formats_check_lint_view_step_and_theme_work_end_to_end() {
 }
 
 #[test]
+fn viewport_is_shared_by_the_cli_and_layout_api() {
+    let source = include_str!("fixtures/viewport/join.diagram");
+    let options = smarter_diagrams::LayoutOptions {
+        viewport: Some(smarter_diagrams::Viewport {
+            width: 360.,
+            height: 640.,
+        }),
+        ..Default::default()
+    };
+    let diagram = smarter_diagrams::compile_with(source, &options, None).unwrap();
+    let result = run_cli(
+        &["--viewport", "360x640", "--format", "energy"],
+        Some(source),
+    );
+    assert!(result.status.success());
+    let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(
+        (value["total"].as_f64().unwrap() - diagram.energy(&options).unwrap().total()).abs() < 1e-6
+    );
+    let svg = run_cli(&["--viewport", "360×640"], Some(source));
+    assert!(svg.status.success());
+    assert_eq!(
+        String::from_utf8(svg.stdout).unwrap().trim(),
+        diagram.to_svg().trim()
+    );
+    for invalid in ["640", "0x100", "100x-1", "NaNx480", "200x"] {
+        assert!(
+            !run_cli(&["--viewport", invalid], Some(source))
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
 fn energy_reports_the_selected_drawing_and_preserves_the_json_format() {
     let source = "a -> b: first\nb -> c: second\nview pair { include a -> b }\nstep intro { include a -> b }\n";
     let full = smarter_diagrams::compile(source).unwrap();

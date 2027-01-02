@@ -1,12 +1,14 @@
 # CLI and export
 
 ```sh
-smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME | --step NAME] [--variant NAME] [--format FORMAT]
+smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME | --step NAME] [--variant NAME] [--viewport WIDTHxHEIGHT] [--format FORMAT]
 smarter-diagrams edit --operations JSON
 smarter-diagrams mcp
 ```
 
 Omit `INPUT` or use `-` to read stdin. Output defaults to stdout. Unknown flags, malformed source and infeasible geometry produce an error on stderr and a nonzero exit status.
+
+Use `--viewport 360x640` to lay out a diagram for a phone. Supply the usable width and height in CSS pixels after subtracting any controls and padding. The dimensions guide placement, routing and [energy](/language/layout#layout-energy). Exported files keep their natural dimensions and full margins.
 
 ## Formats
 
@@ -23,6 +25,7 @@ Omit `INPUT` or use `-` to read stdin. Output defaults to stdout. Unknown flags,
 
 ```sh
 smarter-diagrams examples/architecture.diagram -o architecture.svg
+smarter-diagrams tests/fixtures/viewport/join.diagram --viewport 360x640 -o phone.svg
 smarter-diagrams examples/architecture.diagram --view request_only --format check
 smarter-diagrams examples/architecture.diagram --format json -o layout.json
 smarter-diagrams examples/architecture.diagram --format energy

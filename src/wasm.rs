@@ -1,10 +1,16 @@
 use wasm_bindgen::prelude::*;
 
+// Keep the small, dynamically growing allocator local to single-threaded
+// WebAssembly. Native and shared-memory builds keep their default allocator.
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+#[global_allocator]
+static ALLOCATOR: talc::wasm::WasmDynamicTalc = talc::wasm::new_wasm_dynamic_allocator();
+
 fn parse_options(options_json: &str) -> Result<crate::LayoutOptions, JsValue> {
     if options_json.trim().is_empty() {
         Ok(crate::LayoutOptions::default())
     } else {
-        crate::json::parse(options_json).map_err(js_error)
+        crate::json::options(options_json).map_err(js_error)
     }
 }
 #[wasm_bindgen]
@@ -19,8 +25,9 @@ pub fn available_themes_json() -> Result<String, JsValue> {
         id: std::borrow::Cow<'static, str>,
         label: std::borrow::Cow<'static, str>,
     }
-    let items: Vec<_> = crate::themes::all_builtin()
-        .into_iter()
+    let items: Vec<_> = crate::themes::BUILTIN_NAMES
+        .iter()
+        .filter_map(|name| crate::themes::by_name(name))
         .map(|t| MenuItem {
             dark: t.dark,
             id: t.id,
@@ -90,6 +97,12 @@ impl WasmDocument {
     }
     pub fn revision(&self) -> u64 {
         self.inner.revision()
+    }
+    /// Fit a new CSS content rectangle without creating an undo entry.
+    pub fn set_viewport(&mut self, width: f64, height: f64) -> Result<bool, JsValue> {
+        self.inner
+            .set_viewport(crate::Viewport { width, height })
+            .map_err(js_error)
     }
     /// Set a display override without editing the source or undo history.
     /// Focus, flow and drag previews inherit this selection. Auto clears it.

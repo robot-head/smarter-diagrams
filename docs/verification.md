@@ -10,12 +10,13 @@ cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo test --locked --all-features
 cargo build --locked --all-features
 cargo bench --locked --bench pipeline
+npm ci
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
 node scripts/measure-wasm.cjs
 ```
 
-The native run passed 476 tests including doctests. The [energy tests](../tests/energy.rs) check the per-term costs, invariance under translation and subdivision, individual weight overrides and the effect of closing space. The [higher scores review](audit.md#reviewing-the-126-higher-scores) added checks for deep trees, aligned pipeline turns, search budgets, declaration order and caption clearance on a short vertical segment. [Independent checks](audit.md#checks-on-the-algorithms) cover optimization on small problems, projection, simulation and bounded verification.
+The native run passed 555 tests including doctests. The [energy tests](../tests/energy.rs) check the per-term costs, invariance under translation and subdivision, individual weight overrides and the effect of closing space. The [higher scores review](audit.md#reviewing-the-126-higher-scores) added checks for deep trees, aligned pipeline turns, search budgets, declaration order and caption clearance on a short vertical segment. [Independent checks](audit.md#checks-on-the-algorithms) cover optimization on small problems, projection, simulation and bounded verification.
 
 The suite covers 2,100 generated malformed inputs, exact trivia retention, stale/invalid patches, geometry, cyclic cores, dependent active constraints, mental-map behavior, Unicode, finite-state counterexamples, fluid mass conservation, drift hydration, morphs and visible native-export glyphs. [GitHub CI](../.github/workflows/ci.yml) repeats formatting, Clippy, the all-feature suite, a raw Wasm build, the VS Code JavaScript syntax check and native benchmarks.
 
@@ -27,6 +28,8 @@ npm run bench:browser
 ```
 
 The browser suite exercises Wasm rendering, the energy breakdown, pointer and touch edits, undo and redo, Unicode source replacement, theme changes, flow playback, simulation load and cuts, error recovery, [stacked layers](../scripts/stack-regression-test.cjs) at three tilt angles and branch morph endpoints. The touch checks cover the initial canvas position and the secondary toolbar. A tall pinned drawing checks the vertical pan hint before and after Fit. The fan fixtures sample rounded SVG paths every 4 px and check an 8 px gap between distinct links. When a via endpoint has its own reservation, the suite compares the painted tip with the coordinates exposed to the client. It also tests both source editors after errors and forces a GPU configuration failure to check SVG recovery. It records screenshots under `artifacts/`. Chromium used the SVG fallback for stacked layers on the Linux test machine. Hardware WebGPU rendering still needs a test on a physical GPU.
+
+The [viewport tests](../scripts/viewport-test.cjs) use real Wasm layouts to check the rectangle available after padding and borders, rapid resizes, manual zoom, caption tracing, keyboard focus across redraws, responsive embeds and untrimmed SVG downloads. The [native comparison](viewport-layout.md#reproducing-the-comparison) also checks route reuse, energy at two scales, shared search budgets and switches when the viewport changes by a single pixel.
 
 The [integration runner](../scripts/layout-binaries.cjs) uses Cargo's path for the current all-feature build. Set `SMARTER_DIAGRAMS_BIN` to test a specific CLI with PNG support. A newer core-only release build can otherwise mask a working exporter. Run the plugin checks with Hugo and Neovim on `PATH`.
 

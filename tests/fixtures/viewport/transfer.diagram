@@ -1,0 +1,21 @@
+n0: Browser
+n1: Gateway
+n2: Auth
+n3: Checkout
+n4: Ledger
+n5: API
+n6: Worker
+n7: Cache
+n8: Events
+n9: Billing
+n10: Search
+n0 -> n4: input
+n1 -> n4
+n2 -> n4: notify
+n3 -> n4
+n4 -> n5: parse
+n5 -> n6: index
+n6 -> n7: accept
+n6 -> n8: accept
+n6 -> n9: notify
+n6 -> n10: retry

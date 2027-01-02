@@ -264,7 +264,12 @@ pub fn strata(scene: &SceneGraph, options: &LayoutOptions, theta: f64) -> Result
         }
     }
     let mut plane_options = options.clone();
-    plane_options.target_aspect_ratio *= names.len().min(4) as f64;
+    let rows = names.len().clamp(1, 4) as f64;
+    if let Some(v) = &mut plane_options.viewport {
+        v.height = (v.height / rows).max(1.);
+    } else {
+        plane_options.target_aspect_ratio *= rows;
+    }
     let mut parts = Vec::with_capacity(names.len());
     let mut alternatives = Vec::new();
     let mut aliases = Vec::new();

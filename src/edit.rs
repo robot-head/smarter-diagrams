@@ -181,10 +181,12 @@ pub(crate) fn apply_ops_in(
         let next = apply_patches(&result.source, &patches)?;
         let parse = syntax::parse(&next);
         if !parse.errors.is_empty() {
-            return Err(Error::Edit(format!(
-                "edit produced invalid syntax: {:?}",
-                parse.errors
-            )));
+            let mut text = String::from("edit produced invalid syntax");
+            for (span, message) in &parse.errors {
+                use std::fmt::Write;
+                write!(text, "\n{message} at bytes {}..{}", span.start, span.end).unwrap();
+            }
+            return Err(Error::Edit(text));
         }
         result.source = next;
         result.batches.push(patches);

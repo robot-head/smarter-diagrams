@@ -12,12 +12,15 @@ mod corridors;
 mod energy;
 mod fans;
 mod parallel;
+mod stages;
 mod typography;
+pub(crate) mod viewport;
 use corridors::Corridors;
 use energy::leader_cost;
 pub use energy::{LayoutEnergy, energy};
 pub(crate) use energy::{fixed_energy, path_energy, routing_cost};
 pub use typography::{CaptionWrap, Typography};
+pub use viewport::Viewport;
 pub const GRID: f64 = 16.;
 // Compare page fit on a frame thirty lines of normal caption text high.
 const PAGE_HEIGHT: f64 = 30. * 15.;
@@ -301,13 +304,35 @@ pub struct LayoutOptions {
     pub polish_steps: usize,
     pub shape_budget: usize,
     pub max_layer_width: usize,
+    /// Preferred shape for unconstrained exports. An explicit viewport
+    /// supplies its own aspect and available size, in CSS pixels.
     pub target_aspect_ratio: f64,
     #[serde(default = "default_explore_candidates")]
     pub explore_candidates: bool,
+    /// Available content area, excluding the viewer's tools and insets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<Viewport>,
 }
 impl LayoutOptions {
-    fn page_extent(&self, frame: Rect) -> f64 {
-        frame.h.max(frame.w / self.target_aspect_ratio)
+    // Express both dimensions in equivalent reference-page heights.
+    // This keeps existing search thresholds valid at any pixel size.
+    fn page_axes(&self, frame: Rect) -> (f64, f64) {
+        if let Some(v) = self.viewport {
+            let (w, h) = v.extents(frame);
+            (PAGE_HEIGHT * w, PAGE_HEIGHT * h)
+        } else {
+            (frame.w / self.target_aspect_ratio, frame.h)
+        }
+    }
+
+    pub(crate) fn page_extent(&self, frame: Rect) -> f64 {
+        let (w, h) = self.page_axes(frame);
+        w.max(h)
+    }
+
+    fn width_limited(&self, frame: Rect) -> bool {
+        let (w, h) = self.page_axes(frame);
+        w > h
     }
 
     fn page_scale(&self, frame: Rect) -> f64 {
@@ -343,6 +368,7 @@ impl Default for LayoutOptions {
             max_layer_width: 0,
             target_aspect_ratio: PAGE_ASPECT,
             explore_candidates: true,
+            viewport: None,
         }
     }
 }
@@ -2853,10 +2879,49 @@ pub fn layout(
     options: &LayoutOptions,
     previous: Option<&Layout>,
 ) -> Result<Layout, Error> {
+    layout_with_cache(
+        scene,
+        options,
+        previous,
+        &mut viewport::Candidates::default(),
+    )
+}
+
+pub(crate) fn layout_with_cache(
+    scene: &SceneGraph,
+    options: &LayoutOptions,
+    previous: Option<&Layout>,
+    choices: &mut viewport::Candidates,
+) -> Result<Layout, Error> {
     // Replacing an entire source has no mental map to preserve. Treat it as a
     // fresh layout so topology presentation also works in a running editor.
     let previous =
         previous.filter(|prior| scene.nodes.iter().any(|n| prior.nodes.contains_key(&n.id)));
+    if options.viewport.is_some() {
+        validate_model(scene, options)?;
+        // A stateless caller can also pass the last layout while resizing.
+        // Changed or pinned content continues through the incremental solver.
+        if previous.is_none_or(|prior| {
+            prior.cache_config != query_config(scene, options)
+                && viewport::eligible(scene, options)
+                && prior.entity_keys
+                    == query_keys(
+                        prior.typography.reflow(scene).as_ref().unwrap_or(scene),
+                        options,
+                    )
+                    .0
+        }) {
+            return choices.solve(scene, options);
+        }
+    }
+    solve(scene, options, previous)
+}
+
+fn solve(
+    scene: &SceneGraph,
+    options: &LayoutOptions,
+    previous: Option<&Layout>,
+) -> Result<Layout, Error> {
     let room = scene.strata.is_empty()
         && scene
             .nodes
@@ -2974,10 +3039,7 @@ fn solve_candidate_layout(input: &CandidateInput<'_>) -> Result<(Layout, bool, b
     let n = scene.nodes.len();
 
     let layer_width = if o.max_layer_width == 0 {
-        ((n as f64 * 240. / (112. * o.target_aspect_ratio))
-            .sqrt()
-            .ceil() as usize)
-            .max(2)
+        ((n as f64 * 240. / (112. * o.aspect())).sqrt().ceil() as usize).max(2)
     } else {
         o.max_layer_width
     };
@@ -3510,13 +3572,22 @@ pub(crate) fn intrinsic_sizes(scene: &SceneGraph, o: &LayoutOptions) -> Result<V
 fn drawing_defects(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> [usize; 6] {
     let (crossings, overlaps, _, _) = crate::routing::route_crossings_and_overlaps(scene, l);
     let [interrupted, leaders, detached] = crate::labels::caption_defects(l);
+    [
+        crossings,
+        overlaps,
+        interrupted,
+        leaders,
+        detached,
+        micro_jogs(o, l),
+    ]
+}
+
+fn micro_jogs(o: &LayoutOptions, l: &Layout) -> usize {
     let minimum = o.minimum_jog() - 1e-6;
-    let jogs = l
-        .routes
+    l.routes
         .values()
         .map(|r| crate::labels::interior_micro_jog_count(&r.points, minimum))
-        .sum();
-    [crossings, overlaps, interrupted, leaders, detached, jogs]
+        .sum()
 }
 
 fn layout_pass(
@@ -3801,9 +3872,8 @@ fn layout_pass(
         let frame = crate::render::bounds(scene, &out);
         // Even a crossing-free candidate can collapse into a strip with
         // unreadable captions when fit to the requested viewport.
-        let width = frame.w / o.target_aspect_ratio;
-        let strip =
-            width.max(frame.h) > PAGE_HEIGHT && width.max(frame.h) > 1.6 * width.min(frame.h);
+        let (w, h) = o.page_axes(frame);
+        let strip = w.max(h) > PAGE_HEIGHT && w.max(h) > 1.6 * w.min(h);
         let needs_search = crossings > 0
             || overlaps > 0
             || bends > 2 * scene.edges.len()
@@ -3939,7 +4009,8 @@ fn layout_pass(
                     continue;
                 }
                 let b = crate::render::bounds(scene, &out);
-                if b.h <= 2. * PAGE_HEIGHT || b.h <= 1.25 * b.w / o.target_aspect_ratio {
+                let (w, h) = o.page_axes(b);
+                if h <= 2. * PAGE_HEIGHT || h <= 1.25 * w {
                     continue;
                 }
                 // A third column can remove many bends at the expense
@@ -4288,7 +4359,8 @@ fn layout_pass(
         Comparison::DeepTree => {
             // Preserve the hierarchy if it already fits the requested orientation.
             let b = crate::render::bounds(scene, &out);
-            b.w < b.h && b.w < b.h * o.target_aspect_ratio
+            let (w, h) = o.page_axes(b);
+            b.w < b.h && w < h
         }
         _ => false,
     };
@@ -4345,11 +4417,11 @@ fn layout_pass(
                     || (coordinated_fan && out.ports.values().any(|p| p.side == Side::N)),
                 (coordinated_fan || scene.edges.len() >= n) && {
                     let b = crate::render::bounds(scene, &out);
-                    let w = b.w / o.target_aspect_ratio;
+                    let (w, h) = o.page_axes(b);
                     if scene.edges.len() >= n {
-                        w > (1.6 * b.h).max(3. * PAGE_HEIGHT)
+                        w > (1.6 * h).max(3. * PAGE_HEIGHT)
                     } else {
-                        w > b.h.max(PAGE_HEIGHT)
+                        w > h.max(PAGE_HEIGHT)
                     }
                 },
             )
@@ -4407,10 +4479,7 @@ pub(crate) fn fit_short_captions(
     out: &mut Layout,
     can_stretch: bool,
 ) {
-    let fit = |l: &Layout| {
-        let b = crate::render::bounds(scene, l);
-        (b.w / o.target_aspect_ratio).max(b.h)
-    };
+    let fit = |l: &Layout| o.page_extent(crate::render::bounds(scene, l));
     let needs_space = |l: &Layout, p: &crate::labels::LabelPlacement| {
         p.callout || crate::labels::interrupted(l, p) || crate::labels::detached(l, p)
     };
@@ -5673,6 +5742,16 @@ fn port_indices(requests: &[PortRequest]) -> OrderedMap<&str, usize> {
 /// junction's height before assigning the individual ports.
 pub(crate) fn busy_face_length(count: usize, o: &LayoutOptions) -> f64 {
     count.saturating_sub(1) as f64 * (o.port_spacing + o.margin) + 2. * o.corner.max(o.port_spacing)
+}
+
+/// Leave room for middle lanes to become straight without allowing the
+/// junction to dwarf the boxes feeding it.
+pub(crate) fn aligned_face_limit(height: f64, count: usize, o: &LayoutOptions) -> f64 {
+    if count <= 3 {
+        return height;
+    }
+    let growth = (count / 2 + 1).clamp(4, 6) as f64 * o.port_spacing;
+    height + (2. * height / 3.).min(growth)
 }
 
 pub(crate) fn side_index(side: Side) -> usize {
@@ -7696,6 +7775,10 @@ fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (OrderedMap<String, Stri
         .unwrap();
         keys.insert(format!("e:{}", e.id), key);
     }
+    (keys, query_config(scene, o))
+}
+
+pub(crate) fn query_config(scene: &SceneGraph, o: &LayoutOptions) -> String {
     let zones: Vec<_> = scene
         .zones
         .iter()
@@ -7711,9 +7794,7 @@ fn query_keys(scene: &SceneGraph, o: &LayoutOptions) -> (OrderedMap<String, Stri
         .iter()
         .map(|r| (&r.target, &r.variant, annotation_key(&r.annotations)))
         .collect();
-    let config = serde_json::to_string(&(zones, relations, rules, o))
-        .expect("serializable semantic geometry");
-    (keys, config)
+    serde_json::to_string(&(zones, relations, rules, o)).expect("serializable semantic geometry")
 }
 fn refresh_labels(scene: &SceneGraph, layout: &mut Layout) {
     for label in &mut layout.labels {
@@ -8007,6 +8088,9 @@ fn reflow_component(
 }
 
 pub(crate) fn validate_model(scene: &SceneGraph, o: &LayoutOptions) -> Result<(), Error> {
+    if let Some(view) = o.viewport {
+        view.validate()?;
+    }
     if !o.grid.is_finite()
         || o.grid <= 0.
         || [

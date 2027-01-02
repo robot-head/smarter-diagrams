@@ -2,7 +2,7 @@
 //! Breaking every k nodes can put a whole set of arrows on a turn even
 //! when a nearby single edge is available.
 use super::{Comparison, Graph, Placement, Point};
-use crate::layout::{Bundle, aligned_caption_gap};
+use crate::layout::{Bundle, Rect, aligned_caption_gap};
 
 #[derive(Clone)]
 pub(crate) struct Pipeline {
@@ -223,6 +223,53 @@ impl Graph<'_> {
                 best = Some(out);
             }
         }
+        // Keep short independent workflows intact in a portrait window.
+        // Stack them in columns, sharing the same row centers so repeated
+        // junctions align. The extra gutter separates the last stage of
+        // one workflow from the first stage of the next.
+        if self.options.viewport.is_some() && paths.len() > 1 && self.sizes.len() <= 64 {
+            let mut depths = vec![0_f64; longest];
+            let mut gaps = vec![0_f64; longest];
+            let mut width = 0_f64;
+            for path in &paths {
+                for (rank, &i) in path.iter().enumerate() {
+                    depths[rank] = depths[rank].max(self.sizes[i].y);
+                    gaps[rank] = gaps[rank].max(self.edge_gap(labels[i].y));
+                    width = width
+                        .max(self.sizes[i].x)
+                        .max(labels[i].x + 2. * self.options.margin);
+                }
+            }
+            let ys = super::rank_centers(&depths, &gaps);
+            let height = ys[longest - 1] + (depths[0] + depths[longest - 1]) * 0.5;
+            for cols in 1..=paths.len() {
+                let mut out = self.blank();
+                for (r, row) in paths.chunks(cols).enumerate() {
+                    for (c, path) in row.iter().enumerate() {
+                        for (k, &i) in path.iter().enumerate() {
+                            out.rects[i].x =
+                                (c as f64 - (row.len() - 1) as f64 / 2.) * (width + gutter);
+                            out.rects[i].y = r as f64 * (height + 2. * gutter) + ys[k];
+                        }
+                    }
+                }
+                let bounds = paths
+                    .iter()
+                    .flatten()
+                    .map(|&i| out.rects[i])
+                    .reduce(Rect::union)?;
+                if !singles.is_empty() {
+                    self.place_singles(&mut out.rects, &singles, Some(bounds));
+                }
+                let b = out.rects.iter().copied().reduce(Rect::union)?;
+                let cost = self.extent_cost(b.w, b.h);
+                if cost < best_cost {
+                    best_cost = cost;
+                    out.sides = Some(self.facing(&out.rects));
+                    best = Some(out);
+                }
+            }
+        }
         best
     }
 
@@ -276,11 +323,10 @@ impl Graph<'_> {
         if trials < 2 {
             return None;
         }
-        let ideal = (n as f64
-            * o.target_aspect_ratio
-            * (heights.iter().sum::<f64>() / n as f64 + self.edge_gap(0.))
-            / step)
-            .sqrt();
+        let ideal =
+            (n as f64 * o.aspect() * (heights.iter().sum::<f64>() / n as f64 + self.edge_gap(0.))
+                / step)
+                .sqrt();
         let first = (ideal.round() as usize)
             .saturating_sub(trials / 2)
             .max(1)

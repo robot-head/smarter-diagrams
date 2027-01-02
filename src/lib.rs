@@ -48,52 +48,67 @@ mod zones;
 pub use collections::{OrderedMap, OrderedSet};
 pub use document::Document;
 pub use drag::DragSession;
-pub use layout::{Layout, LayoutEnergy, LayoutOptions};
+pub use layout::{Layout, LayoutEnergy, LayoutOptions, Viewport};
 pub use model::{Diagnostic, SceneGraph};
 pub use syntax::Parse;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid diagram: {0:?}")]
+    #[error("invalid diagram: {}", diagnostics_text(.0))]
     Diagnostics(Vec<Diagnostic>),
     #[error("invalid edit: {0}")]
     Edit(String),
     #[error("infeasible layout: {0}")]
     Layout(String),
 }
+
+// Callers without the source (including the browser edit API) still need
+// useful locations. Keep internal Debug output out of end-user messages.
+fn diagnostics_text(items: &[Diagnostic]) -> String {
+    let mut out = String::new();
+    for d in items {
+        use std::fmt::Write;
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        write!(
+            out,
+            "{} at bytes {}..{}",
+            d.message, d.span.start, d.span.end
+        )
+        .unwrap();
+    }
+    out
+}
+
 impl Error {
     /// Human-readable source locations; columns count Unicode characters, not bytes.
     pub fn with_source(&self, source: &str) -> String {
-        match self {
-            Self::Diagnostics(diagnostics) => diagnostics
-                .iter()
-                .map(|d| {
-                    let offset = if d.message.contains("complete endpoints") {
-                        d.span.end
-                    } else {
-                        d.span.start
-                    };
-                    let mut at = offset.min(source.len());
-                    while !source.is_char_boundary(at) {
-                        at -= 1;
-                    }
-                    let prefix = &source[..at];
-                    let line = prefix.bytes().filter(|b| *b == b'\n').count() + 1;
-                    let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-                    format!(
-                        "line {line}:{col} — {}: {}",
-                        if d.severity == model::Severity::Error {
-                            "error"
-                        } else {
-                            "warning"
-                        },
-                        d.message
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => self.to_string(),
+        let Self::Diagnostics(items) = self else {
+            return self.to_string();
+        };
+        let mut out = String::new();
+        for d in items {
+            use std::fmt::Write;
+            let offset = if d.message.contains("complete endpoints") {
+                d.span.end
+            } else {
+                d.span.start
+            };
+            let prefix = &source[..source.floor_char_boundary(offset)];
+            let line = prefix.bytes().filter(|b| *b == b'\n').count() + 1;
+            let col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+            let severity = if d.severity == model::Severity::Error {
+                "error"
+            } else {
+                "warning"
+            };
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            write!(out, "line {line}:{col} — {severity}: {}", d.message).unwrap();
         }
+        out
     }
 }
 
@@ -147,6 +162,20 @@ pub fn compile_with(
     options: &LayoutOptions,
     previous: Option<&Layout>,
 ) -> Result<Diagram, Error> {
+    compile_cached(
+        source,
+        options,
+        previous,
+        &mut layout::viewport::Candidates::default(),
+    )
+}
+
+fn compile_cached(
+    source: &str,
+    options: &LayoutOptions,
+    previous: Option<&Layout>,
+    choices: &mut layout::viewport::Candidates,
+) -> Result<Diagram, Error> {
     let parse = syntax::parse(source);
     let scene = model::lower(&parse);
     let errors: Vec<_> = scene
@@ -158,7 +187,7 @@ pub fn compile_with(
     if !errors.is_empty() {
         return Err(Error::Diagnostics(errors));
     }
-    let layout = layout::layout(&scene, options, previous)?;
+    let layout = layout::layout_with_cache(&scene, options, previous, choices)?;
     Ok(Diagram {
         parse,
         scene,

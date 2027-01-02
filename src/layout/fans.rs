@@ -63,7 +63,10 @@ pub(super) fn pinned(
     let center = Point::new(x?, y?);
     let mut free = scene.clone();
     free.nodes[i].annotations.clear();
-    let mut l = typography::layout_with_fit(&free, o, None).ok()?;
+    // A single hub pin fixes translation. Compare all of the same
+    // viewport candidates and guard against losing fitted type before
+    // translating the winning fan back to the authored position.
+    let mut l = layout(&free, o, None).ok()?;
     let old = l.nodes[hub];
     crate::spatial::translate(&mut l, |_| Point::new(center.x - old.x, center.y - old.y));
     l.entity_keys
@@ -213,7 +216,13 @@ struct Lane {
 /// Anchor the middle rows to their opposite ports. Sweep outwards from
 /// these anchors, moving the remaining ports only as far as necessary.
 /// The room left at the corners sets the minimum new height.
-fn align(lanes: &mut [Lane], hub: Rect, cap: f64, o: &LayoutOptions) -> Option<f64> {
+fn align(
+    lanes: &mut [Lane],
+    hub: Rect,
+    cap: f64,
+    single_bank: bool,
+    o: &LayoutOptions,
+) -> Option<f64> {
     let n = lanes.len();
     if n < 2
         || lanes
@@ -233,12 +242,15 @@ fn align(lanes: &mut [Lane], hub: Rect, cap: f64, o: &LayoutOptions) -> Option<f
     // A small group may use the space made by a larger opposite face.
     // Limit the visual weight of a hub even when it has many neighbors.
     let m = n / 2;
-    let growth = if n <= 3 {
-        0.
+    // A single column has no transfers competing for space above or
+    // below the hub. Let its middle lanes reach a little farther when
+    // fitting to a screen. Only use the height the anchors actually need.
+    let limit = if single_bank && n >= 4 && o.viewport.is_some() {
+        2. * hub.h
     } else {
-        (m + 1).clamp(4, 6) as f64 * o.port_spacing
-    };
-    let limit = (hub.h + (2. * hub.h / 3.).min(growth)).min(cap);
+        aligned_face_limit(hub.h, n, o)
+    }
+    .min(cap);
     // Row i needs i slots above it and n-i-1 below. Since the targets
     // are at least one pitch apart, the feasible rows form one interval.
     let reach = limit * 0.5 - o.corner;
@@ -419,7 +431,7 @@ pub(super) fn straighten(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout
         let cap = returns[i].as_ref().map_or(f64::INFINITY, |p| p.1);
         for lanes in &mut sides {
             let available = if lanes.len() <= 3 { r } else { hub };
-            if let Some(height) = align(lanes, available, cap, o) {
+            if let Some(height) = align(lanes, available, cap, count == scene.edges.len(), o) {
                 r.h = r.h.max(height);
                 moved = true;
             }
@@ -627,11 +639,15 @@ fn try_bundle(
         let work = energy::evaluate(scene, o, trial);
         let after = crate::render::bounds(scene, trial);
         let gaps = |l: &Layout| l.labels.iter().filter(|p| p.knockout).count();
+        // On a measured screen the energy already prices both axes.
+        // A slightly taller junction can straighten a whole bank. Final
+        // selection also checks fitted type against the original drawing.
         work.bends < cost.bends
             && (fold.is_none() || gaps(trial) <= gaps(out) && validate(scene, trial, o).is_ok())
-            && after.w <= before.w + 1e-5
-            && (after.h <= before.h + 1e-5
-                || fold.is_some() && o.page_scale(after) > o.page_scale(before))
+            && (o.viewport.is_some()
+                || after.w <= before.w + 1e-5
+                    && (after.h <= before.h + 1e-5
+                        || fold.is_some() && o.page_scale(after) > o.page_scale(before)))
             && energy::improves(
                 scene,
                 trial,

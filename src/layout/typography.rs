@@ -72,7 +72,7 @@ impl Typography {
             .then_some(wrapped)
     }
 
-    fn reflow(&self, scene: &SceneGraph) -> Option<SceneGraph> {
+    pub(super) fn reflow(&self, scene: &SceneGraph) -> Option<SceneGraph> {
         if self.wrap == CaptionWrap::Natural {
             return None;
         }
@@ -160,11 +160,10 @@ pub(super) fn room_for_type(scene: &SceneGraph, l: &Layout) -> bool {
 
 pub(super) fn fit(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) -> (f64, bool) {
     let frame = crate::render::bounds(scene, l);
-    let height = frame.w / o.target_aspect_ratio;
     let scale = o.page_scale(frame);
     let size = if l.labels.is_empty() { 16. } else { 15. };
     l.typography.enlarged = size * scale < ENLARGE_BELOW && room_for_type(scene, l);
-    (l.reading_size() * scale, height > frame.h)
+    (l.reading_size() * scale, o.width_limited(frame))
 }
 
 fn short_gap(l: &Layout, p: &crate::labels::LabelPlacement) -> bool {
@@ -255,6 +254,83 @@ fn rejoin(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout) {
         trial.entity_keys = query_keys(copy.as_ref().unwrap_or(scene), o).0;
         *l = trial;
     }
+}
+
+/// Probe only the column that prevents the limiting dimension shrinking.
+/// Removing text from the projection reveals every strip of straight wire
+/// otherwise free to contract. All labels covering the chosen strip have
+/// to move together, even when only one of them is at the outer edge.
+pub(super) fn wrap_bottleneck(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> Option<Layout> {
+    let frame = crate::render::bounds(scene, l);
+    if l.typography.wrap != CaptionWrap::Natural
+        || !o.width_limited(frame)
+        || o.page_scale(frame) >= 1.
+    {
+        return None;
+    }
+    let mut style = Typography {
+        wrap: CaptionWrap::Compact,
+        ..Default::default()
+    };
+    let wrapped = style.reflow(scene)?;
+    let mut trial = l.clone();
+    trial.labels.clear();
+    let spaces = energy::cuts(scene, o, &trial, true, o.stub + o.margin * 0.5);
+    let mut saving = 0.;
+    let mut band = (0., 0.);
+    for p in &l.labels {
+        let Some(e) = wrapped.edge(&p.feature) else {
+            continue;
+        };
+        if !e.label.contains('\n') || e.label == p.text {
+            continue;
+        }
+        let width = text_width(&p.text) - text_width(&e.label);
+        let (lo, hi) = (p.bounds.left(), p.bounds.right());
+        let edge = frame.w / 2. - crate::render::EXPORT_PADDING.0 / 2.;
+        if !p.horizontal
+            && (lo <= frame.x - edge + o.margin || hi >= frame.x + edge - o.margin)
+            && width > saving
+        {
+            saving = width;
+            band = (lo, hi);
+        }
+        if p.horizontal {
+            for &(x, span) in &spaces {
+                let saved = width.min(hi.min(x + span) - lo.max(x));
+                if saved > saving {
+                    saving = saved;
+                    band = (x, x + span);
+                }
+            }
+        }
+    }
+    if saving < o.grid {
+        return None;
+    }
+    for (e, folded) in scene.edges.iter().zip(&wrapped.edges) {
+        if folded.label != e.label
+            && !l
+                .labels
+                .iter()
+                .any(|p| p.text == e.label && p.bounds.left() < band.1 && band.0 < p.bounds.right())
+        {
+            style.single_line.insert(e.label.clone());
+        }
+    }
+    let measured = style.reflow(scene)?;
+    trial.typography = style;
+    trial.labels = crate::labels::place(scene, o, &trial).ok()?;
+    trial.typography.enlarged = room_for_type(scene, &trial);
+    viewport::repair_captions(scene, o, &mut trial);
+    trial.entity_keys = query_keys(&measured, o).0;
+    if let Some(tighter) = energy::compress(scene, o, &trial) {
+        trial = tighter;
+    }
+    rejoin(scene, o, &mut trial);
+    let gain = trial.reading_size() * o.page_scale(crate::render::bounds(scene, &trial))
+        - l.reading_size() * o.page_scale(frame);
+    (gain >= 0.35 && gaps(&trial) <= gaps(l)).then_some(trial)
 }
 
 fn gaps(l: &Layout) -> usize {
@@ -443,7 +519,9 @@ fn reopen(scene: &SceneGraph, o: &LayoutOptions) -> Option<Layout> {
     }
     let mut free = scene.clone();
     free.layout_rules.clear();
-    let mut seed = automatic(&free, o).ok()?;
+    // Recreate the same measured layout, including any composed fork
+    // or focused wrap. Clearing the rules above terminates the replay.
+    let mut seed = super::layout(&free, o, None).ok()?;
     let copy = seed.typography.reflow(scene);
     let measured = copy.as_ref().unwrap_or(scene);
     translate_to(

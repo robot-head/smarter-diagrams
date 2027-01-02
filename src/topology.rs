@@ -1973,8 +1973,7 @@ mod stage1a {
             node_w[u] = w;
             node_h[u] = h;
         }
-        let base_w =
-            ((members.len() as f64 * o.target_aspect_ratio).sqrt().ceil() as usize).clamp(3, 4);
+        let base_w = ((members.len() as f64 * o.aspect()).sqrt().ceil() as usize).clamp(3, 4);
         let mut widths = vec![3usize, 4usize];
         if span >= 10 && rank_groups.iter().any(|g| g.len() > 1) {
             widths.push(5usize);
@@ -1987,7 +1986,7 @@ mod stage1a {
             let pitch_x =
                 72. + members.iter().map(|&i| node_w[i]).sum::<f64>() / members.len() as f64;
             let pitch_y = 64. + members.iter().map(|&i| node_h[i]).sum::<f64>() / span as f64;
-            let ideal = ((span as f64 * o.target_aspect_ratio * pitch_y / pitch_x)
+            let ideal = ((span as f64 * o.aspect() * pitch_y / pitch_x)
                 .sqrt()
                 .round() as usize)
                 .clamp(3, span);
@@ -2053,7 +2052,7 @@ mod stage1a {
                 let est_w = col_w[..active_cols].iter().sum::<f64>() + col_gap.iter().sum::<f64>();
                 let est_h = row_h.iter().sum::<f64>() + (num_rows.saturating_sub(1)) as f64 * 64.0;
                 let est_ar = est_w / est_h.max(1.0);
-                let da = (est_ar - o.target_aspect_ratio).abs();
+                let da = (est_ar - o.aspect()).abs();
                 // Irregular walks must buy a real reduction in turn cost.
                 let score = cost as f64 + 10. * da + if walk { 2. } else { 0. };
                 let non_base = cw != base_w;

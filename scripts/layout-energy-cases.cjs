@@ -150,3 +150,4 @@ module.exports = ({reviewSet, seeds}) => {
     ...workflows(0x917dc0de),
   ];
 };
+module.exports.workflows = workflows;

@@ -1,8 +1,8 @@
 //! Versioned immutable compiler snapshots. Failed transactions never modify history.
 use crate::{
-    Diagram, Error, compile_with,
+    Diagram, Error, compile_cached,
     edit::{self, DiagramEditOp, Placement, TextPatch},
-    layout::LayoutOptions,
+    layout::{LayoutOptions, Viewport, viewport::Candidates},
     model, syntax,
 };
 use std::sync::Arc;
@@ -13,6 +13,7 @@ pub struct Document {
     redo: Vec<Arc<Diagram>>,
     revision: u64,
     options: LayoutOptions,
+    choices: Candidates,
     #[cfg(feature = "verification")]
     policies: Vec<VerificationPolicy>,
     #[cfg(feature = "verification")]
@@ -23,13 +24,15 @@ impl Document {
         Self::with_options(source, LayoutOptions::default())
     }
     pub fn with_options(source: &str, options: LayoutOptions) -> Result<Self, Error> {
-        let current = Arc::new(compile_with(source, &options, None)?);
+        let mut choices = Candidates::default();
+        let current = Arc::new(compile_cached(source, &options, None, &mut choices)?);
         Ok(Self {
             current,
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 0,
             options,
+            choices,
             #[cfg(feature = "verification")]
             policies: Vec::new(),
             #[cfg(feature = "verification")]
@@ -45,6 +48,26 @@ impl Document {
     /// The layout settings shared by all snapshots and progressive views.
     pub fn options(&self) -> &LayoutOptions {
         &self.options
+    }
+    /// Re-evaluate the fitted arrangements for this snapshot. Resizing
+    /// changes neither the source revision nor undo/redo history. Returns
+    /// true if the renderer needs new geometry in addition to a camera fit.
+    pub fn set_viewport(&mut self, view: Viewport) -> Result<bool, Error> {
+        view.validate()?;
+        if self.options.viewport == Some(view) {
+            return Ok(false);
+        }
+        self.options.viewport = Some(view);
+        let next = self
+            .choices
+            .resize(&self.current.scene, &self.options, &self.current.layout);
+        if let Some(layout) = next {
+            Arc::make_mut(&mut self.current).layout = layout;
+            return Ok(true);
+        }
+        Arc::make_mut(&mut self.current).layout.cache_config =
+            crate::layout::query_config(&self.current.scene, &self.options);
+        Ok(false)
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -68,12 +91,13 @@ impl Document {
         {
             return Ok(());
         }
-        self.commit((*gesture.prepared).clone())
+        self.commit((*gesture.prepared).clone(), Candidates::default())
     }
-    fn commit(&mut self, next: Diagram) -> Result<(), Error> {
+    fn commit(&mut self, next: Diagram, choices: Candidates) -> Result<(), Error> {
         #[cfg(feature = "verification")]
         let checks = self.run_verifiers(&next.scene)?;
         self.undo.push(self.current.clone());
+        self.choices = choices;
         self.current = Arc::new(next);
         self.redo.clear();
         self.revision += 1;
@@ -99,8 +123,14 @@ impl Document {
         if next.source == self.source() {
             return Ok(());
         }
-        let diagram = compile_with(&next.source, &self.options, Some(&self.current.layout))?;
-        self.commit(diagram)
+        let mut choices = Candidates::default();
+        let diagram = compile_cached(
+            &next.source,
+            &self.options,
+            Some(&self.current.layout),
+            &mut choices,
+        )?;
+        self.commit(diagram, choices)
     }
     pub fn patch(&mut self, expected_revision: u64, patches: &[TextPatch]) -> Result<(), Error> {
         self.check_revision(expected_revision)?;
@@ -136,17 +166,26 @@ impl Document {
         if !errors.is_empty() {
             return Err(Error::Diagnostics(errors));
         }
+        let mut choices = Candidates::default();
         let layout = match leaf_edit.and_then(|index| {
             crate::layout::relayout_leaf(&scene, &self.options, &self.current.layout, index)
         }) {
             Some(local) => local,
-            None => crate::layout::layout(&scene, &self.options, Some(&self.current.layout))?,
+            None => crate::layout::layout_with_cache(
+                &scene,
+                &self.options,
+                Some(&self.current.layout),
+                &mut choices,
+            )?,
         };
-        self.commit(Diagram {
-            parse,
-            scene,
-            layout,
-        })
+        self.commit(
+            Diagram {
+                parse,
+                scene,
+                layout,
+            },
+            choices,
+        )
     }
     fn check_revision(&self, revision: u64) -> Result<(), Error> {
         if revision != self.revision {
@@ -162,6 +201,7 @@ impl Document {
         if let Some(previous) = self.undo.pop() {
             self.redo.push(self.current.clone());
             self.current = previous;
+            self.choices = Candidates::default();
             self.revision += 1;
             #[cfg(feature = "verification")]
             {
@@ -176,6 +216,7 @@ impl Document {
         if let Some(next) = self.redo.pop() {
             self.undo.push(self.current.clone());
             self.current = next;
+            self.choices = Candidates::default();
             self.revision += 1;
             #[cfg(feature = "verification")]
             {

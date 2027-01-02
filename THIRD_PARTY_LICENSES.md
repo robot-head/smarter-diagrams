@@ -2,9 +2,9 @@
 
 `smarter-diagrams` uses the **MIT** license (`Cargo.toml`).
 
-All **124** locked third-party crates across `--all-features` use permissive open-source licenses (`0` GPL, LGPL, AGPL, or MPL crates). Verified with `cargo metadata --format-version 1 --locked --all-features` and `scripts/license-check.cjs`.
+All **128** locked third-party crates across `--all-features` use permissive open-source licenses (`0` GPL, LGPL, AGPL, or MPL crates). Verified with `cargo metadata --format-version 1 --locked --all-features` and `scripts/license-check.cjs`.
 
-- The core has 20 direct and transitive runtime dependencies. The `wasm32-unknown-unknown` builds with `wasm` or `wasm-runtime` use 27, including `vecset` for ordered maps and sets. Neither bundle includes a rasterizer, font discovery or PDF export.
+- The core has 20 direct and transitive runtime dependencies. The `wasm32-unknown-unknown` builds with `wasm` or `wasm-runtime` use 31, including `vecset` for ordered maps and sets and `talc` for single-threaded allocation. Binaryen (Apache-2.0) optimizes the compiled modules at build time. Neither bundle includes a rasterizer, font discovery or PDF export.
 - The `export` feature uses 102 third-party crates including `resvg` (`0.45.1`, `Apache-2.0 OR MIT`), `usvg` (`0.45.1`, `Apache-2.0 OR MIT`), `svg2pdf` (`0.13.0`, `MIT OR Apache-2.0`), `tiny-skia` (`0.11.4`, `BSD-3-Clause`), and `fontdb` (`0.23.0`, `MIT`).
 - The GIF and APNG encoders in `src/export.rs` use the Rust standard library and share the project’s MIT license.
 
@@ -12,6 +12,7 @@ All **124** locked third-party crates across `--all-features` use permissive ope
 | --- | --- | --- | --- |
 | `adler2` | `2.0.1` | `0BSD OR MIT OR Apache-2.0` | `export` |
 | `aho-corasick` | `1.1.5` | `Unlicense OR MIT` | `code-bindings` |
+| `allocator-api2` | `0.4.0` | `MIT OR Apache-2.0` | `wasm` |
 | `arrayref` | `0.3.9` | `BSD-2-Clause` | `export` |
 | `arrayvec` | `0.7.9` | `MIT OR Apache-2.0` | `export` |
 | `autocfg` | `1.5.2` | `Apache-2.0 OR MIT` | `dev / bench` |
@@ -52,6 +53,7 @@ All **124** locked third-party crates across `--all-features` use permissive ope
 | `kurbo` | `0.13.2` | `Apache-2.0 OR MIT` | `export` |
 | `libc` | `0.2.192` | `MIT OR Apache-2.0` | `export` |
 | `libm` | `0.2.16` | `MIT` | `export` |
+| `lock_api` | `0.4.14` | `MIT OR Apache-2.0` | `wasm` |
 | `log` | `0.4.35` | `MIT OR Apache-2.0` | `export` |
 | `memchr` | `2.8.4` | `Unlicense OR MIT` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
 | `memmap2` | `0.9.12` | `MIT OR Apache-2.0` | `export` |
@@ -84,6 +86,7 @@ All **124** locked third-party crates across `--all-features` use permissive ope
 | `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | `dev / bench` |
 | `rustybuzz` | `0.20.1` | `MIT` | `export` |
 | `ryu` | `1.0.23` | `Apache-2.0 OR BSL-1.0` | `export` |
+| `scopeguard` | `1.2.0` | `MIT OR Apache-2.0` | `wasm` |
 | `serde` | `1.0.230` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
 | `serde_core` | `1.0.230` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
 | `serde_derive` | `1.0.230` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
@@ -101,6 +104,7 @@ All **124** locked third-party crates across `--all-features` use permissive ope
 | `svg2pdf` | `0.13.0` | `MIT OR Apache-2.0` | `export` |
 | `svgtypes` | `0.15.3` | `Apache-2.0 OR MIT` | `export` |
 | `syn` | `3.0.10` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
+| `talc` | `5.2.0` | `MIT` | `wasm` |
 | `text-size` | `1.1.1` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
 | `thiserror` | `2.0.30` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
 | `thiserror-impl` | `2.0.30` | `MIT OR Apache-2.0` | `core`, `wasm`, `export`, `verification`, `code-bindings` |
