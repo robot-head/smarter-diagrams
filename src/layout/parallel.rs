@@ -42,16 +42,43 @@ fn pair<'a>(scene: &'a SceneGraph, l: &Layout, e: &'a Edge) -> Option<Pair<'a>> 
     Some(if row(e)? < row(f)? { [e, f] } else { [f, e] })
 }
 
+// A label on the inner side of a two-lane bundle may be legible on its
+// own, yet invite the reader to associate it with the other arrow.
+pub(super) fn inward(
+    scene: &SceneGraph,
+    l: &Layout,
+    p: &crate::labels::LabelPlacement,
+) -> Option<f64> {
+    if !p.horizontal {
+        return None;
+    }
+    let [upper, _] = pair(scene, l, scene.edge(&p.feature)?)?;
+    let side = if upper.id == p.feature { -1. } else { 1. };
+    (p.knockout || p.callout || (p.bounds.y - p.anchor.y) * side <= 0.).then_some(side)
+}
+
 pub(super) fn hidden_fraction(
     scene: &SceneGraph,
     l: &Layout,
     label: &crate::labels::LabelPlacement,
+    screen: bool,
 ) -> Option<f64> {
-    let e = scene.edge(&label.feature)?;
-    pair(scene, l, e)?;
-    let points = &l.routes[&e.id].points;
+    let points = &l.routes.get(&label.feature)?.points;
+    // The export heuristic considers paired lanes. On screen also
+    // account for a short vertical run or a third parallel connection.
+    if screen {
+        if crate::routing::coalesced(points).len() != 2 {
+            return None;
+        }
+    } else if label.horizontal {
+        pair(scene, l, scene.edge(&label.feature)?)?;
+    } else {
+        return None;
+    }
     let length = points.first()?.distance(*points.last()?);
-    Some((crate::render::caption_bounds(label).w / length).min(1.))
+    let bounds = crate::render::caption_bounds(label);
+    let span = if label.horizontal { bounds.w } else { bounds.h };
+    Some((span / length).min(1.))
 }
 
 struct Face<'a> {
@@ -400,10 +427,14 @@ pub(super) fn uncover(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layout, lim
                 let Some(mut trial) = separate(scene, o, l, edges, dy) else {
                     continue;
                 };
-                if dy > 0.
-                    && o.polish_steps > 0
-                    && crate::render::bounds(scene, &trial).h > PAGE_HEIGHT / scale
-                {
+                if dy > 0. && o.polish_steps > 0 && {
+                    let frame = crate::render::bounds(scene, &trial);
+                    if o.viewport.is_some() {
+                        o.page_scale(frame) < scale
+                    } else {
+                        frame.h > PAGE_HEIGHT / scale
+                    }
+                } {
                     let y = trial.ports[&port_key(edges[0], true)].point.y;
                     energy::reclaim_height(scene, o, &mut trial, y, dy);
                 }

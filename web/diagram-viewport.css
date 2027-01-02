@@ -26,6 +26,22 @@ main:has(.canvas-panel){grid-template-columns:minmax(240px,264px) minmax(0,1fr)}
 #canvas{min-height:min(480px,60vh)!important;display:flex;flex-direction:column}
 #canvas>svg{overflow:visible;flex:none}
 #canvas{scrollbar-gutter:stable both-edges;overflow-anchor:none}
+/* The host owns this rectangle. Scaling the SVG cannot resize the host.
+   Embedded playgrounds report height to their parent, so their preferred
+   height depends only on width. */
+.diagram-viewport[data-responsive] {
+  display: flex;
+  flex-direction: column;
+  height: 65svh;
+  max-height: none;
+  scrollbar-gutter: stable both-edges;
+  overflow-anchor: none;
+}
+.diagram-viewport[data-responsive] > svg { flex: none }
+#canvas[data-responsive] {
+  height: max(50svh, 100svh - var(--canvas-top, 240px) - 16px);
+}
+#canvas[data-embedded] { height: clamp(260px, 65vw, 600px) }
 #canvas.invalid-drag{outline:2px solid var(--sd-cut,#b33336);outline-offset:2px}
 .diagram-viewport{touch-action:none}
 .editor-help{font-size:12px;color:var(--sd-muted);margin:6px 0}

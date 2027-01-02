@@ -7,6 +7,7 @@ The browser uses the same Rust compiler and structured editing APIs. It needs a 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
+npm ci
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
 python3 -m http.server 8765 --bind 127.0.0.1
@@ -44,12 +45,12 @@ document.free();
 
 `WasmDocument` also exposes `focus_svg(node, hops)`, `steps_json()`, `step_svg(name, theme_or_base16)`, `svg_themed(theme_or_base16)`, `flows_json()` and `flow_frame_svg(id, step)`. Flow steps are zero-based. JSON payloads use the Rust types' Serde representation. Errors cross the boundary as JavaScript exceptions.
 
-Pass `{ target_aspect_ratio: 360 / 640 }` as the options object below to [lay out a diagram for a phone](/evidence/portrait-comparison.png). The export keeps its own dimensions. Resizing an existing SVG changes its display scale and leaves the routes in place.
+Measure the content area of a fixed host after subtracting controls, padding and borders. Pass its dimensions in CSS pixels to `new_with_options`. On resize, update the scale immediately. Once the size settles, call `doc.set_viewport(width, height)`. A return value of `true` means the routes or lettering changed and the viewer needs a new SVG. Resizing preserves the source revision and undo history. Use `target_aspect_ratio` if only the proportions are known.
 
 Use `new_with_options` to override individual weights. This example doubles the cost of length. The other weights keep their defaults.
 
 ```js
-const options = { weights: { length: 3 } };
+const options = { viewport: { width: 360, height: 640 }, weights: { length: 3 } };
 const doc = WasmDocument.new_with_options('client -> api: HTTPS\n', JSON.stringify(options));
 try {
   const { total, components } = JSON.parse(doc.energy_json());
@@ -84,7 +85,16 @@ For direct caption editing, use `preview.update_label(edge_id, x, y)` with a pix
 <smarter-diagram src="/examples/architecture.diagram" theme="solarized-dark"></smarter-diagram>
 ```
 
-Supported attributes: `src`, `theme` (built-in or Base16 YAML/JSON), `view`, `step`, `focus`, `hops`, and `wasm-url`.
+Supported attributes include `src`, `theme` (built-in or Base16 YAML/JSON), `view`, `step`, `focus`, `hops`, `fit` and `wasm-url`.
+
+For a responsive embed, give the host an independent height and add `fit`. Ship `screen-fit.js` beside `embed.js`. The default embed still grows to the height of the exported drawing.
+
+```html
+<smarter-diagram fit style="display:block;height:60svh">
+  client -> api: HTTPS
+  api -> db: SQL
+</smarter-diagram>
+```
 
 ## Lazy runtime exports
 

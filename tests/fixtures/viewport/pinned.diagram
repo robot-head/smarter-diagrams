@@ -1,0 +1,21 @@
+hub @pin(grid: 28, 25)
+dest0: "Store 1" [shape: decision]
+dest1: "Confirm 2" [shape: database]
+dest2: "Team 3" [shape: database]
+dest3: "Review 4" [shape: decision]
+dest4: "Store 5" [shape: rect]
+dest5: "Review 6" [shape: rect]
+dest6: "Team 7" [shape: decision]
+dest7: "Worker 8" [shape: rect]
+dest8: "Approve 9" [shape: actor]
+dest9: "Confirm 10" [shape: rect]
+hub -> dest0: "move to queue"
+hub -> dest1: "await approval"
+hub -> dest2: "synchronize details"
+hub -> dest3: "report status"
+hub -> dest4: "pay deposit"
+hub -> dest5: "verify account"
+hub -> dest6: "synchronize details"
+hub -> dest7: "synchronize details"
+hub -> dest8: "verify account"
+hub -> dest9: "create order"

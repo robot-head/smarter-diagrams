@@ -176,7 +176,7 @@ For a group of connections, the engine can make a junction a little taller or wi
 
 On unconstrained diagrams, the engine also tries a larger type size when it can fit the lettering inside every box. If width limits legibility, it can split a long caption across two lines and route the drawing again. A short arrow can also get a two-line caption beside the shaft when a single line would cover most of it. The source and accessible description keep the full phrase. An explicit line break stays where you put it.
 
-The engine scores page fit against a 720 × 450 reference by default. For a portrait layout, set `target_aspect_ratio` to the width divided by the height in [Rust](/guide/rust#configure-layout-and-preserve-the-mental-map) or [Wasm](/guide/wasm#core-exports). In [this phone example](/evidence/portrait-comparison.png), putting API between Ledger and Worker saves two bends. The ratio guides layout. The exported SVG still fits the drawing.
+The engine scores page fit against a 720 × 450 reference by default. For a known content box, supply `viewport` in [Rust](/guide/rust#configure-layout-and-preserve-the-mental-map) or [Wasm](/guide/wasm#core-exports), or use `--viewport 360x640` in the CLI. The width and height determine how large the lettering can appear. In [this phone example](/evidence/portrait-comparison.png), putting API between Ledger and Worker saves two bends. If only the proportions are known, set `target_aspect_ratio`. The exported SVG keeps its full margins.
 
 Compare [the space around two identical messages](/evidence/reader-comparison.png), [three complete layouts](/evidence/adaptive-comparison.png) or [two close-ups](/evidence/attachment-comparison.png).
 

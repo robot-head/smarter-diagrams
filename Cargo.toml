@@ -11,7 +11,7 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
-wasm = ["dep:wasm-bindgen", "dep:vecset"]
+wasm = ["dep:wasm-bindgen", "dep:vecset", "dep:talc"]
 wasm-runtime = ["wasm", "verification"]
 verification = []
 export = ["dep:resvg", "dep:svg2pdf"]
@@ -31,6 +31,7 @@ wasm-bindgen = { version = "0.2", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 vecset = { version = "0.0.4", features = ["serde"], optional = true }
+talc = { version = "5.2", optional = true, features = ["disable-realloc-in-place"] }
 
 [[bin]]
 name = "smarter-diagrams"

@@ -426,7 +426,6 @@ main > section.hero--collage {
 #home-editor-canvas,
 .diagram-viewport {
   position: relative;
-  min-height: 320px;
   overflow: auto;
   overscroll-behavior: auto;
   touch-action: none;
@@ -436,8 +435,9 @@ main > section.hero--collage {
   padding: 14px;
   display: block;
 }
+#home-editor-canvas { height: 320px; }
 @media (max-width: 639px) {
-  #home-editor-canvas { min-height: 200px; }
+  #home-editor-canvas { height: 200px; }
 }
 #home-editor-canvas svg,
 #home-editor-canvas img {
@@ -452,6 +452,15 @@ main > section.hero--collage {
   -webkit-touch-callout: none;
   touch-action: none;
 }
+/* This page has its own styles. Keep the SVG at the requested zoom and
+   let the fixed host scroll when the drawing exceeds the available room. */
+#home-editor-canvas[data-responsive] {
+  display: flex;
+  flex-direction: column;
+  scrollbar-gutter: stable both-edges;
+  overflow-anchor: none;
+}
+#home-editor-canvas[data-responsive] > svg { flex: none; }
 #home-editor-canvas [data-node] { cursor: grab; }
 #home-editor-canvas [data-node]:active { cursor: grabbing; }
 .snap-options {
@@ -1216,7 +1225,10 @@ const themeSelect = document.querySelector('#home-editor-theme');
 const INITIAL_EDITOR_SOURCE = sourceEl.value.replace(/\r\n/g, '\n');
 
 sourceEditor(sourceEl);
-const view = new DiagramViewport(canvasEl, controlsEl, 'Interactive diagram canvas');
+const view = new DiagramViewport(canvasEl, controlsEl, 'Interactive diagram canvas', ({width, height}) => {
+  if (!doc || dragController?.active || sourceEl.value !== doc.source()) return false;
+  if (doc.set_viewport(width, height)) showEditorSvg(doc.svg_themed(activeTheme));
+});
 const snapping = new DiagramSnapping(canvasEl, controlsEl);
 const moveButton = document.createElement('button');
 moveButton.type = 'button';
@@ -1280,9 +1292,10 @@ function renderEditor() {
   clearTimeout(inputTimer);
   try {
     if (doc) doc.replace_source(doc.revision(), sourceEl.value);
-    else doc = new WasmDocument(sourceEl.value);
+    else doc = WasmDocument.new_with_options(sourceEl.value, view.layoutOptions());
     showEditorSvg(doc.svg_themed(activeTheme));
     sourceEl.value = doc.source();
+    view.reflow();
     statusEl.textContent = `${Number(doc.revision())} · source revision`;
     updateDiff();
   } catch (err) {

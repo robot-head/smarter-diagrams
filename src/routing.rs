@@ -4256,9 +4256,19 @@ pub(crate) fn coordinate_fan(scene: &SceneGraph, o: &LayoutOptions, l: &mut Layo
         if matches!((a.side, b.side), (Side::N, Side::S) | (Side::S, Side::N))
             && (a.point.x - b.point.x).abs() < 1e-6
         {
-            let width = crate::labels::text_width(&crate::labels::connection_text(scene, e))
+            let mut width = crate::labels::text_width(&crate::labels::connection_text(scene, e))
                 .max(l.nodes[&e.source.node].w)
                 .max(l.nodes[&e.target.node].w);
+            // In a stack, one turn can pass several transfers before
+            // reaching its row. A wider step farther up the same column
+            // must clear the entire set of nested lanes.
+            if o.viewport.is_some() {
+                for r in l.nodes.values() {
+                    if (r.x - a.point.x).abs() < 1e-6 {
+                        width = width.max(r.w);
+                    }
+                }
+            }
             for ep in [&e.source, &e.target] {
                 let extra = &mut trunk[scene.index(&ep.node).unwrap()];
                 let half = (width - l.nodes[&ep.node].w) * 0.5;

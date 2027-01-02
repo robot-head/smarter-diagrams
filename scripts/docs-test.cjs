@@ -73,6 +73,8 @@ function expectedExamples(topic) {
   await touchPage.locator('#home-editor-controls').getByRole('button', { name: 'Actual size (100%)', exact: true }).click();
   const cdp = await touchContext.newCDPSession(touchPage);
   const tBox = await touchCanvas.boundingBox();
+  const actual = await touchCanvas.locator('svg').evaluate(svg => svg.getScreenCTM().a);
+  assert(Math.abs(actual - 1) < 0.001, `homepage actual-size SVG rendered at ${actual}`);
   const swipeY = tBox.y + tBox.height / 2;
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 0, x: tBox.x + tBox.width - 30, y: swipeY }] });
   for (let i = 1; i <= 6; i++) {
@@ -94,6 +96,7 @@ function expectedExamples(topic) {
   }
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await touchPage.waitForFunction(() => Number.parseInt(document.querySelector('#home-editor-controls output')?.textContent || '0', 10) > 100);
+  assert.equal((await touchCanvas.boundingBox()).height, tBox.height, 'pinch zoom must not resize the homepage canvas');
   await touchContext.close();
 
   // Verify switching theme preset -> Auto clears inline --sd-* palette overrides and follows site theme toggle

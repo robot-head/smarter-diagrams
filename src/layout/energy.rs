@@ -91,11 +91,37 @@ enum Stage {
 // each side and estimate any missing captions. A route proposal need
 // not have the type scale or outer margins of the finished drawing.
 pub(crate) fn routing_cost(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout) -> f64 {
-    measure(scene, o, layout, Stage::Routing).total()
+    measure(scene, o, layout, Stage::Routing).0.total()
 }
 
 pub(super) fn evaluate(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout) -> LayoutEnergy {
+    measured(scene, o, layout).0
+}
+
+// Keep the unweighted counts from the same sweep. A new crossing may
+// not buy legibility even when its configured price happens to be zero.
+#[derive(Default, Clone, Copy, Debug)]
+pub(super) struct RouteCounts {
+    pub crossings: usize,
+    pub overlaps: usize,
+    pub elbows: usize,
+    pub bends: usize,
+}
+
+pub(super) fn measured(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    layout: &Layout,
+) -> (LayoutEnergy, RouteCounts) {
     measure(scene, o, layout, Stage::Export)
+}
+
+pub(super) fn caption_work(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout) -> f64 {
+    layout
+        .labels
+        .iter()
+        .map(|p| caption_cost(scene, o, layout, p, Stage::Export))
+        .sum()
 }
 
 pub(super) fn leader_cost(o: &LayoutOptions, label: &crate::labels::LabelPlacement) -> f64 {
@@ -116,7 +142,12 @@ pub(super) fn interruption_cost(o: &LayoutOptions) -> f64 {
 /// Compare routed candidates in the same units as the router. A port stub
 /// can subdivide a straight run at an intersection or in the middle of a
 /// usable caption slot. Evaluate each complete run once.
-fn measure(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout, stage: Stage) -> LayoutEnergy {
+fn measure(
+    scene: &SceneGraph,
+    o: &LayoutOptions,
+    layout: &Layout,
+    stage: Stage,
+) -> (LayoutEnergy, RouteCounts) {
     let route_list: Vec<_> = scene
         .edges
         .iter()
@@ -127,9 +158,9 @@ fn measure(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout, stage: Stage)
                 .map(|r| (e, crate::routing::coalesced(&r.points)))
         })
         .collect();
-    let mut work = route_energy(scene, o, layout, &route_list);
+    let (mut work, counts) = route_energy(scene, o, layout, &route_list);
     if !work.total().is_finite() {
-        return work;
+        return (work, counts);
     }
     // Partial route sets are lower bounds during pair search. A missing
     // route might complete a balanced fan, so defer this term until then.
@@ -153,7 +184,11 @@ fn measure(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout, stage: Stage)
                     ink = ink.union(reserved);
                 }
             }
-            ink.inflate(o.stub + o.margin)
+            if o.viewport.is_some() {
+                crate::render::export_frame(ink)
+            } else {
+                ink.inflate(o.stub + o.margin)
+            }
         };
         let size = if stage == Stage::Export {
             layout.reading_size()
@@ -161,12 +196,19 @@ fn measure(scene: &SceneGraph, o: &LayoutOptions, layout: &Layout, stage: Stage)
             layout.typography.caption_size()
         };
         work.frame = frame_cost(o, size, frame);
+        if stage == Stage::Export && o.viewport.is_some() {
+            // Use the position and spread of the actual visual mass as
+            // a small preference among similarly compact drawings.
+            work.frame += o.weights.bend * viewport::balance(layout, frame);
+        }
     }
-    let prior = &layout.stability;
-    work.movement = o.weights.length
-        * (prior.squared_drift / o.grid.powi(2) + prior.proximity_distortion)
-        + o.weights.flip * prior.order_flips as f64;
-    work
+    work.movement = movement(o, &layout.stability);
+    (work, counts)
+}
+
+pub(super) fn movement(o: &LayoutOptions, prior: &super::StabilityMetrics) -> f64 {
+    o.weights.length * (prior.squared_drift / o.grid.powi(2) + prior.proximity_distortion)
+        + o.weights.flip * prior.order_flips as f64
 }
 
 // Per-path work is also an admissible lower bound on the incremental
@@ -213,7 +255,7 @@ pub(crate) fn path_energy(
 // The remaining geometry stays fixed throughout the pair search.
 pub(crate) fn fixed_energy(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> f64 {
     debug_assert!(l.labels.is_empty());
-    measure(scene, o, l, Stage::FixedRoutes).total()
+    measure(scene, o, l, Stage::FixedRoutes).0.total()
 }
 
 fn route_energy(
@@ -221,9 +263,11 @@ fn route_energy(
     o: &LayoutOptions,
     layout: &Layout,
     route_list: &[(&Edge, Vec<Point>)],
-) -> LayoutEnergy {
+) -> (LayoutEnergy, RouteCounts) {
     let mut work = LayoutEnergy::default();
+    let mut counts = RouteCounts::default();
     for (i, (edge, run)) in route_list.iter().enumerate() {
+        counts.bends += run.len().saturating_sub(2);
         let path = path_energy(edge, run, o, layout);
         work.wire += path.wire;
         work.bends += path.bends;
@@ -233,11 +277,13 @@ fn route_energy(
             // price as shared ink, including in fully constrained drawings.
             let ambiguous = o.weights.crossing.max(2000.) * 50.;
             if crate::routing::touching_elbows(run, other) {
+                counts.elbows += 1;
                 work.crossings += ambiguous;
             }
             for p in run.windows(2) {
                 for q in other.windows(2) {
                     if crate::routing::proper_crossing(p[0], p[1], q[0], q[1]) {
+                        counts.crossings += 1;
                         work.crossings += o.weights.crossing;
                         // A gap needs visible shaft on all four arms. Charge
                         // the worst shortfall once per crossing. Squaring it
@@ -266,13 +312,14 @@ fn route_energy(
                     ) > 1e-6
                     {
                         // A shared shaft obscures which transition goes where.
+                        counts.overlaps += 1;
                         work.crossings += ambiguous;
                     }
                 }
             }
         }
     }
-    work
+    (work, counts)
 }
 
 // Measure the gap from the edge of the text box, so a wide caption
@@ -295,10 +342,10 @@ fn caption_cost(
             // A gap with visible line on both ends identifies the route
             // directly. An interruption on a short stub costs a full pill.
             cost += if crate::labels::roomy_gap(route, label) {
-                // Only charge for lost shaft once the pair is complete.
-                // During routing the two captions can still move outside.
-                let fraction = if stage == Stage::Export && label.horizontal {
-                    parallel::hidden_fraction(scene, layout, label)
+                // Charge for the obscured run only once the diagram is
+                // complete. During routing the text can still move outside.
+                let fraction = if stage == Stage::Export {
+                    parallel::hidden_fraction(scene, layout, label, o.viewport.is_some())
                 } else {
                     None
                 };
@@ -387,14 +434,18 @@ fn preview_captions(
     4. * o.weights.pill * estimated_callouts as f64
 }
 
-fn frame_cost(o: &LayoutOptions, size: f64, frame: Rect) -> f64 {
+pub(super) fn frame_cost(o: &LayoutOptions, size: f64, frame: Rect) -> f64 {
     let (bw, bh) = (frame.w, frame.h);
-    // Fit to a nominal 30 lines of text at the requested aspect ratio.
-    // A continuous penalty keeps subpixel changes from outweighing several
-    // crossings at an arbitrary zoom threshold.
+    // Use the measured screen, or 30 nominal lines of text at the
+    // requested aspect ratio for unconstrained exports.
     let vh = super::PAGE_HEIGHT;
     let vw = vh * o.target_aspect_ratio;
-    let extent = (bw / vw).max(bh / vh);
+    let extent = if let Some(v) = o.viewport {
+        let (x, y) = v.extents(frame);
+        x.max(y)
+    } else {
+        (bw / vw).max(bh / vh)
+    };
     // The worse axis sets the zoom. Rewarding a particular bounding-box
     // ratio directly can make adding empty space reduce the score.
     let shrink = (extent - 1.).max(0.);
@@ -417,7 +468,7 @@ fn frame_cost(o: &LayoutOptions, size: f64, frame: Rect) -> f64 {
 /// Project rigid features on each axis. A free interval between their
 /// projections can only contain straight wire. Closing a portion of it
 /// shortens every traversing line without changing the embedding.
-fn cuts(
+pub(super) fn cuts(
     scene: &SceneGraph,
     o: &LayoutOptions,
     l: &Layout,
@@ -664,13 +715,77 @@ pub(super) fn relax(
     }
 }
 
+/// Use the *limiting* dimension for one last coordinated contraction.
+/// Each strip crosses all columns or rows, so tied extrema move together.
+/// Try smaller steps before giving up on a strip with a tight caption.
+pub(super) fn compress(scene: &SceneGraph, o: &LayoutOptions, l: &Layout) -> Option<Layout> {
+    let before = crate::render::bounds(scene, l);
+    if o.page_scale(before) >= 1. {
+        return None;
+    }
+    let axis = o.width_limited(before);
+    let gaps = cuts(scene, o, l, axis, o.stub + o.margin * 0.5);
+    if gaps.is_empty() {
+        return None;
+    }
+    // Once the opposite axis (or 100% zoom) becomes limiting there
+    // is no benefit to spending more of the inter-group whitespace.
+    let view = o.viewport?;
+    let (width, height) = view.extents(before);
+    let (span, room, pad, other) = if axis {
+        (
+            before.w,
+            view.width,
+            crate::render::EXPORT_PADDING.0,
+            height,
+        )
+    } else {
+        (
+            before.h,
+            view.height,
+            crate::render::EXPORT_PADDING.1,
+            width,
+        )
+    };
+    let inverse = other.max(1.);
+    let safe = Viewport::safe_span(room);
+    let target = (room * inverse).max(pad + safe * inverse);
+    let useful = (span - target).max(0.);
+    let available = gaps.iter().map(|g| g.1).sum::<f64>();
+    let fraction = (useful / available).min(1.);
+    let cost = evaluate(scene, o, l);
+    let defects = crate::labels::caption_defects(l);
+    for step in 0..o.polish_steps.min(3) {
+        let mut trial = l.clone();
+        if !close_gaps(
+            &mut trial,
+            &gaps,
+            axis,
+            o.grid * 0.25,
+            fraction / (1 << step) as f64,
+        ) {
+            break;
+        }
+        if !preserves_clearance(&trial) || validate(scene, &trial, o).is_err() {
+            continue;
+        }
+        let frame = crate::render::bounds(scene, &trial);
+        if o.page_extent(frame) < o.page_extent(before) - 1e-6
+            && improves(scene, &trial, evaluate(scene, o, &trial), &cost, defects)
+        {
+            return Some(trial);
+        }
+    }
+    None
+}
+
 // Below the readability threshold, deep trees can put a full stub at
 // each end of a vertical link and let a side caption share that space.
 // Keep all ranks aligned, and leave the extra room if any label needs it.
 pub(super) fn tighten_ranks(scene: &SceneGraph, o: &LayoutOptions, out: &mut Layout) {
     let frame = crate::render::bounds(scene, out);
-    if frame.h <= frame.w / o.target_aspect_ratio || out.reading_size() * o.page_scale(frame) >= 9.
-    {
+    let (w, h) = o.page_axes(frame);
+    if h <= w || out.reading_size() * o.page_scale(frame) >= 9. {
         return;
     }
     let cost = evaluate(scene, o, out);

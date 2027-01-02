@@ -1,0 +1,39 @@
+hub: "註冊" [shape: rect]
+src: "Source" [shape: decision]
+in0: "User 1" [shape: diamond]
+in1: "User 2" [shape: queue]
+in2: "User 3" [shape: decision]
+in3: "User 4" [shape: diamond]
+in4: "User 5" [shape: decision]
+stage0: "Review" [shape: rect]
+stage1: "Exchange" [shape: database]
+stage2: "Team" [shape: rect]
+dest0: "Dépôt 1" [shape: decision]
+dest1: "Ответ 2" [shape: rect]
+dest2: "Portée 3" [shape: actor]
+dest3: "Dépôt 4" [shape: database]
+dest4: "فرع 5" [shape: actor]
+dest5: "Portée 6" [shape: cache]
+dest6: "فرع 7" [shape: queue]
+dest7: "库存 8" [shape: cache]
+dest8: "库存 9" [shape: queue]
+dest9: "Dépôt 10" [shape: rect]
+in0 -> src: "証明書を発行"
+in1 -> src: "одобрить счёт"
+in2 -> src: "valider le dépôt"
+in3 -> src: "crear factura"
+in4 -> src: "检查 记录"
+src -> stage0: "одобрить счёт"
+stage0 -> stage1: "одобрить счёт"
+stage1 -> stage2: "valider le dépôt"
+stage2 -> hub: "opération reçue"
+hub -> dest0: "opération reçue"
+hub -> dest1: "crear factura"
+hub -> dest2: "証明書を発行"
+hub -> dest3: "✅ done"
+hub -> dest4: "تعقب الطلب"
+hub -> dest5: "valider le dépôt"
+hub -> dest6: "检查 记录"
+hub -> dest7: "检查 记录"
+hub -> dest8: "証明書を発行"
+hub -> dest9: "одобрить счёт"

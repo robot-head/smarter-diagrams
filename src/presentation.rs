@@ -610,7 +610,13 @@ impl<'a> Graph<'a> {
 
     fn extent_cost(&self, w: f64, h: f64) -> f64 {
         // Minimize limiting viewport dimension, with area breaking near ties.
-        (w / self.options.target_aspect_ratio).max(h) + 0.06 * (w * h).sqrt()
+        let extent = if self.options.viewport.is_some() {
+            self.options
+                .page_extent(crate::render::export_frame(Rect::new(0., 0., w, h)))
+        } else {
+            (w / self.options.target_aspect_ratio).max(h)
+        };
+        extent + 0.06 * (w * h).sqrt()
     }
 
     fn place_singles(&self, rects: &mut [Rect], singles: &[usize], bounds: Option<Rect>) {
@@ -1612,6 +1618,11 @@ impl<'a> Graph<'a> {
         // A vertical run needs two or more intermediate steps between
         // the collector and dispatcher, with all branches outside.
         let transfer = groups[0].len() >= 2 && groups[count - 1].len() >= 2;
+        // In portrait the input and output columns can share a side.
+        // Keep the intervening chain on a single vertical axis, including
+        // both junctions. Each bank still reads in declaration order.
+        let stacked =
+            transfer && allow_fold && count >= 4 && o.viewport.is_some() && o.aspect() < 1.4;
         if path == StagePath::Down && (!transfer || count < 6) {
             return None;
         }
@@ -1619,7 +1630,7 @@ impl<'a> Graph<'a> {
         let mut heights = vec![0_f64; count];
         let mut gaps = vec![0_f64; count];
         let mut captions = vec![0_f64; n];
-        let compact = transfer && path == StagePath::Across && side_feed.is_none();
+        let compact = stacked || transfer && path == StagePath::Across && side_feed.is_none();
         for (k, group) in groups.iter().enumerate() {
             for &i in group {
                 widths[k] = widths[k].max(self.sizes[i].x);
@@ -1663,7 +1674,7 @@ impl<'a> Graph<'a> {
             // Space the neighboring silhouettes and captions. A four-line
             // label should not set the spacing of every single-line row.
             let pitch = group.iter().map(|&i| captions[i]).fold(0., f64::max);
-            let line = if path == StagePath::Auto {
+            let line = if allow_fold && !stacked {
                 pitch.min(text_height(""))
             } else {
                 0.
@@ -1712,18 +1723,25 @@ impl<'a> Graph<'a> {
         }
         if let Some(leaf) = side_feed {
             widths[split] = widths[split].max(self.sizes[leaf].x);
+        }
+        if side_feed.is_some() || stacked {
             for (k, count) in [(1, groups[0].len()), (split, groups[split + 1].len())] {
-                heights[k] =
-                    heights[k].max(crate::layout::busy_face_length(count, o) + o.port_spacing);
+                let span = crate::layout::busy_face_length(count, o);
+                let face = if stacked {
+                    crate::layout::aligned_face_limit(span, count, o)
+                } else {
+                    span + o.port_spacing
+                };
+                heights[k] = heights[k].max(face);
             }
         }
         let xs = rank_centers(&widths, &gaps);
-        if path == StagePath::Down || side_feed.is_some() {
+        if path == StagePath::Down || side_feed.is_some() || stacked {
             // Turn at the transfer boxes themselves, preserving the two
             // outer banks. A later input puts the first junction at the
             // top of the stack and enters the last junction from above.
-            let first = if side_feed.is_some() { 1 } else { 2 };
-            let last = split - 1;
+            let first = if side_feed.is_some() || stacked { 1 } else { 2 };
+            let last = if stacked { split } else { split - 1 };
             let width = widths[first..=last].iter().copied().fold(0., f64::max);
             let center = xs[first] + (width - widths[first]) * 0.5;
             let shift = center - xs[last] + (width - widths[last]) * 0.5;
@@ -1733,6 +1751,15 @@ impl<'a> Graph<'a> {
                 }
             }
             let mut ys = rank_centers(&heights[first..=last], &gaps[first..=last]);
+            if stacked {
+                let gap = (heights[0] + heights[count - 1]) * 0.5 + o.stub * 2.;
+                // Share spare height between transfers, leaving both
+                // junctions room to grow towards their middle lanes.
+                let spare = (gap - ys[last - first]).max(0.) / (last - first) as f64;
+                for (i, y) in ys.iter_mut().enumerate() {
+                    *y += spare * i as f64;
+                }
+            }
             if let Some(leaf) = side_feed {
                 let feed = self.edges.iter().find(|e| e.0 == leaf)?.2;
                 ys[last - first] = ys[last - first]
@@ -1747,6 +1774,8 @@ impl<'a> Graph<'a> {
                 let k = rank[i];
                 r.x = if k < first {
                     xs[k]
+                } else if stacked && k > last {
+                    center - (xs[k] - xs[last]) - (width - widths[last]) * 0.5
                 } else if k > last {
                     xs[k] + shift
                 } else {
@@ -1761,6 +1790,8 @@ impl<'a> Graph<'a> {
                         Some(
                             if Some(a) == side_feed || (first..last).contains(&rank[a]) {
                                 (Side::S, Side::N)
+                            } else if stacked && rank[a] == last {
+                                (Side::W, Side::E)
                             } else {
                                 (Side::E, Side::W)
                             },
@@ -1868,6 +1899,31 @@ impl<'a> Graph<'a> {
         if n >= 7 && depth[order[n - 1]] + 2 == n {
             return None;
         }
+        // Center the largest subtree so a deep, wide branch can use
+        // the space below both of its smaller siblings. Keep all other
+        // siblings in order and assign the outer ports in this same order.
+        let mut balanced;
+        let children = if self.options.viewport.is_some() {
+            balanced = children.clone();
+            let mut mass = vec![1usize; n];
+            for &i in order.iter().rev() {
+                let kids = &mut balanced[i];
+                mass[i] += kids.iter().map(|&k| mass[k]).sum::<usize>();
+                if kids.len() >= 3 {
+                    let mid = kids.len() / 2;
+                    if let Some((index, &large)) =
+                        kids.iter().enumerate().max_by_key(|&(_, &k)| mass[k])
+                        && mass[large] > mass[kids[mid]]
+                    {
+                        kids.remove(index);
+                        kids.insert(mid, large);
+                    }
+                }
+            }
+            &balanced
+        } else {
+            children
+        };
         let tree = Tree {
             g: self,
             children,

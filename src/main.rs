@@ -62,12 +62,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "-h" | "--help" => {
                 println!(
-                    "smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME] [--step NAME] [--variant NAME] [--theme NAME] [--theme-file PATH] [--format svg|json|energy|check|lint|png|pdf|gif|apng] [--frames N] [--fps N] [--events E1,E2,...] [--no-explore-candidates]\nsmarter-diagrams mcp\nsmarter-diagrams lsp\nPNG/PDF/GIF/APNG require cargo install --features export. Omit INPUT to read stdin."
+                    "smarter-diagrams [INPUT|-] [-o OUTPUT] [--view NAME] [--step NAME] [--variant NAME] [--viewport WIDTHxHEIGHT] [--theme NAME] [--theme-file PATH] [--format svg|json|energy|check|lint|png|pdf|gif|apng] [--frames N] [--fps N] [--events E1,E2,...] [--no-explore-candidates]\nsmarter-diagrams mcp\nsmarter-diagrams lsp\nPNG/PDF/GIF/APNG require cargo install --features export. Omit INPUT to read stdin."
                 );
                 return Ok(());
             }
             "-o" | "--output" => output = Some(args.next().ok_or("missing output path")?),
             "--format" => format = args.next().ok_or("missing format")?,
+            "--viewport" => {
+                let dimensions = args.next().ok_or("missing --viewport WIDTHxHEIGHT")?;
+                let (width, height) = dimensions
+                    .split_once(['x', 'X', '×'])
+                    .ok_or("expected --viewport WIDTHxHEIGHT")?;
+                options.viewport = Some(smarter_diagrams::Viewport {
+                    width: width.parse().map_err(|_| "invalid viewport width")?,
+                    height: height.parse().map_err(|_| "invalid viewport height")?,
+                });
+            }
             "--variant" => options.variant = Some(args.next().ok_or("missing layout variant")?),
             "--view" => view = Some(args.next().ok_or("missing view name")?),
             "--step" => step_name = Some(args.next().ok_or("missing step name")?),

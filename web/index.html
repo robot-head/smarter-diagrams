@@ -67,7 +67,23 @@ const tools = document.querySelector('#toggle-tools');
 tools.addEventListener('click', () => {
   tools.setAttribute('aria-expanded', String(tools.getAttribute('aria-expanded') !== 'true'));
 });
-const view=new DiagramViewport(canvas,document.querySelector('#canvas-controls'),'Diagram canvas');
+const controls = document.querySelector('#canvas-controls');
+const view = new DiagramViewport(canvas, controls, 'Diagram canvas', ({width, height}) => {
+  if (!doc || dragController?.active || source.value !== doc.source()) return false;
+  if (doc.set_viewport(width, height)) show(renderDocSvg());
+  refreshEnergy();
+});
+if (window === parent) {
+  const measure = () => canvas.style.setProperty('--canvas-top',
+    Math.ceil(canvas.getBoundingClientRect().top + scrollY) + 'px');
+  const insets = new ResizeObserver(measure);
+  for (const el of document.querySelectorAll('.editor-heading, #editor-options, nav, #canvas-controls, .source-column')) {
+    insets.observe(el);
+  }
+  measure();
+} else {
+  canvas.dataset.embedded = '';
+}
 document.querySelector('#source-panel').open=!matchMedia('(max-width:767px)').matches;
 const moveButton=document.createElement('button');moveButton.textContent='Move nodes';moveButton.setAttribute('aria-pressed','false');document.querySelector('#canvas-controls').append(moveButton);
 function toggleState(button,active,label){button.setAttribute('aria-pressed',String(active));const icon=document.createElement('span');icon.setAttribute('aria-hidden','true');icon.textContent=active?'●':'○';button.replaceChildren(icon,document.createTextNode(' '+label));}
@@ -176,7 +192,19 @@ function paint(){
 }
 document.querySelector('#download').addEventListener('click',()=>{const markup=standaloneSvg(canvas.querySelector('svg'));if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=URL.createObjectURL(new Blob([markup],{type:'image/svg+xml'}));document.querySelector('#download').href=objectUrl;});
 
-function render(){dragController?.cancel();clearTimeout(timer);try{if(doc)doc.replace_source(doc.revision(),source.value);else{doc=new WasmDocument(source.value);doc.set_theme(currentThemeSpec());}paint();}catch(e){status.textContent=String(e);}}
+function render() {
+  dragController?.cancel();
+  clearTimeout(timer);
+  try {
+    if (doc) doc.replace_source(doc.revision(), source.value);
+    else {
+      doc = WasmDocument.new_with_options(source.value, view.layoutOptions());
+      doc.set_theme(currentThemeSpec());
+    }
+    paint();
+    view.reflow();
+  } catch (e) { status.textContent = String(e); }
+}
 function currentDocument(){
   if(!doc||source.value!==doc.source())render();
   return doc&&source.value===doc.source();

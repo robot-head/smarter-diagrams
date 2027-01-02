@@ -75,7 +75,9 @@ The [layout audit](docs/audit.md) explains the tradeoffs in the drawings and how
 
 The engine compares the work of drawing and reading the entire diagram. It tries to shorten connectors and remove bends while keeping captions easy to trace, avoiding crossings and preserving familiar positions after edits. Pins and clearance rules remain hard constraints. The [energy breakdown](docs/architecture.md#layout-energy) explains the bounded search and its limits.
 
-The engine measures the same frame it exports to SVG. It can place [two labels outside a pair of arrows](docs/reader-comparison.png) or put a short chain in [one column on a phone](docs/portrait-comparison.png). For portrait layouts, set `target_aspect_ratio` to `360.0 / 640.0` in Rust or Wasm. See [three before-and-after examples](docs/audit.md#fitting-branches-and-labels-to-the-page) and [two close-ups of label placement](docs/attachment-comparison.png).
+Give the engine the available width and height with `--viewport 360x640` or `LayoutOptions.viewport`. It can [stack two forks at their shared junction](docs/viewport-comparison.png), put a short chain in [one column on a phone](docs/portrait-comparison.png) or move [two labels outside a pair of arrows](docs/reader-comparison.png). The [viewport guide](docs/viewport-layout.md) explains how the engine compares fitted type and energy, what it caches on resize and how to reproduce the comparisons.
+
+When only the proportions are known, set `target_aspect_ratio` in Rust or Wasm. Without a viewport, exports retain the usual reference frame. See [three complete layouts](docs/audit.md#fitting-branches-and-labels-to-the-page) and [two close-ups of label placement](docs/attachment-comparison.png).
 
 For a [seven-node example](tests/fixtures/5d96c045-dag.diagram), compare the same source with and without candidate exploration. The default search finds a placement with eight straight connections.
 
@@ -93,6 +95,7 @@ For a side-by-side comparison, run `npm run audit:energy` and open `artifacts/la
 ```sh
 cargo install --path . --features export
 smarter-diagrams examples/architecture.diagram -o architecture.svg
+smarter-diagrams tests/fixtures/viewport/join.diagram --viewport 360x640 -o phone.svg
 smarter-diagrams examples/architecture.diagram --format png -o architecture.png
 smarter-diagrams examples/architecture.diagram --format pdf -o architecture.pdf
 smarter-diagrams examples/architecture.diagram --view request_only --format check
@@ -128,6 +131,7 @@ cargo run --locked --all-features --example grafana_service_graph
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
+npm ci
 scripts/build-wasm.sh core
 scripts/build-wasm.sh runtime
 python3 -m http.server 8765 --bind 127.0.0.1

@@ -625,7 +625,7 @@ fn fold_row(
         .map(|&i| with_top_extra(&scene.nodes[i], rects[i]))
         .reduce(Rect::union)
         .unwrap();
-    if bounds.w < 2. * o.target_aspect_ratio * bounds.h {
+    if bounds.w < 2. * o.aspect() * bounds.h {
         return;
     }
     let mut dx = 0_f64;
@@ -650,7 +650,7 @@ fn fold_row(
     };
     let blocks = n.div_ceil(stride);
     let dy = bounds.h + (4. * o.stub + 2. * o.margin) * spacing;
-    let mut best = bounds.w / o.target_aspect_ratio;
+    let mut best = bounds.w / o.aspect();
     let mut rows = 1;
     for count in 2..=blocks.min(o.shape_budget) {
         if closed && count % 2 != 0 {
@@ -659,7 +659,7 @@ fn fold_row(
         let width = (blocks.div_ceil(count) * stride
             + usize::from(stride == 2 && closed && count > 2)) as f64
             * dx;
-        let score = (width / o.target_aspect_ratio).max(count as f64 * dy);
+        let score = (width / o.aspect()).max(count as f64 * dy);
         if score < best {
             best = score;
             rows = count;
@@ -2318,7 +2318,7 @@ fn group(
                 && !same_side
                 && free_pipeline
                 && column.is_some_and(|(_, count)| {
-                    cur_bounds.w * count as f64 / o.target_aspect_ratio
+                    cur_bounds.w * count as f64 / o.aspect()
                         > stack_extent + 2. * o.container_padding
                 });
             let zone_reverse = owner_idx

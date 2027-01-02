@@ -33,7 +33,26 @@ let next = compile_with("a -> b -> c\n", &options, Some(&first.layout))?;
 println!("Solved nodes: {}", next.layout.solved_nodes);
 ```
 
-For a tall display, change `target_aspect_ratio` to `360.0 / 640.0` before compiling. The engine can use the space between two rows to [straighten a folded chain](/evidence/portrait-comparison.png). The ratio guides the search and leaves the output dimensions free.
+When only the proportions are known, set `target_aspect_ratio` to the width divided by the height. For a known screen, set `viewport` instead. Give it the space left inside the viewer after subtracting controls and insets. The engine can use spare height to [straighten a folded chain](/evidence/portrait-comparison.png).
+
+```rust
+use smarter_diagrams::{Document, LayoutOptions, Viewport, render};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let phone = Viewport { width: 360., height: 640. };
+    let options = LayoutOptions { viewport: Some(phone), ..Default::default() };
+    let mut doc = Document::with_options("a -> b: send\nb -> c: save\n", options)?;
+    let diagram = doc.snapshot();
+    let frame = render::bounds(&diagram.scene, &diagram.layout);
+    let (screen, zoom) = phone.fit(frame)?;
+    println!("Screen {screen:?} at {zoom}");
+    let redraw = doc.set_viewport(Viewport { width: 800., height: 500. })?;
+    println!("New geometry needed? {redraw}");
+    Ok(())
+}
+```
+
+Refit the camera after each resize. If `set_viewport` returns `true`, also fetch a fresh snapshot for the new geometry. Resizing leaves the source, revision and undo history alone. Use `doc.options()` to score the current snapshot.
 
 Useful options include `grid`, obstacle `margin`, outward `stub`, `lane_spacing`, `container_padding`, `variant`, `polish_steps` and `shape_budget`. Distances must be positive; `stub` must be at least `margin`. The options participate in geometry cache keys.
 

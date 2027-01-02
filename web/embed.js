@@ -54,6 +54,14 @@ const SHADOW_STYLES = `
   width: 100%;
   height: auto;
 }
+:host([fit]) { height: 65svh; }
+:host([fit]) .sd-stage {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  contain: size;
+  overflow: hidden;
+}
 .sd-error {
   margin: 0;
   padding: 0.75rem 1rem;
@@ -68,7 +76,7 @@ const SHADOW_STYLES = `
 
 export class SmarterDiagramElement extends HTMLElement {
   static get observedAttributes() {
-    return ['src', 'theme', 'view', 'step', 'focus', 'hops', 'wasm-url'];
+    return ['src', 'theme', 'view', 'step', 'focus', 'hops', 'wasm-url', 'fit'];
   }
 
   constructor() {
@@ -85,6 +93,14 @@ export class SmarterDiagramElement extends HTMLElement {
 
   disconnectedCallback() {
     this._renderSeq++;
+    this._release();
+  }
+
+  _release() {
+    this._observer?.disconnect();
+    clearTimeout(this._resizeTimer);
+    this._doc?.free();
+    this._doc = this._observer = null;
   }
 
   attributeChangedCallback() {
@@ -128,6 +144,14 @@ export class SmarterDiagramElement extends HTMLElement {
 
   async render() {
     const seq = ++this._renderSeq;
+    this._release();
+    this.removeAttribute('data-sd-ready');
+    const fail = err => {
+      if (seq !== this._renderSeq || !this.isConnected) return;
+      this._release();
+      this.removeAttribute('data-sd-ready');
+      this._showError(err);
+    };
     try {
       const source = await this._resolveSource();
       if (seq !== this._renderSeq || !this.isConnected) return;
@@ -137,6 +161,7 @@ export class SmarterDiagramElement extends HTMLElement {
       }
 
       const bindings = await loadBindings(this.getAttribute('wasm-url'));
+      const camera = this.hasAttribute('fit') ? await import('./screen-fit.js') : null;
       if (seq !== this._renderSeq || !this.isConnected) return;
 
       const theme = (this.getAttribute('theme') || '').trim();
@@ -144,34 +169,66 @@ export class SmarterDiagramElement extends HTMLElement {
       const focus = (this.getAttribute('focus') || '').trim();
       const hops = Math.max(1, Number.parseInt(this.getAttribute('hops') || '1', 10) || 1);
 
-      let svg;
-      const doc = new bindings.WasmDocument(source);
-      try {
+      const draw = doc => {
         if (focus) {
           if (theme) doc.set_theme(theme);
-          svg = doc.focus_svg(focus, hops);
-        } else if (step) {
-          svg = doc.step_svg(step, theme || 'auto');
-        } else if (theme) {
-          svg = doc.svg_themed(theme);
-        } else {
-          svg = doc.svg();
+          return doc.focus_svg(focus, hops);
         }
+        if (step) return doc.step_svg(step, theme || 'auto');
+        return theme ? doc.svg_themed(theme) : doc.svg();
+      };
+      if (camera) {
+        this._root.innerHTML = `<style>${SHADOW_STYLES}</style><div class="sd-stage"></div>`;
+        const stage = this._root.querySelector('.sd-stage');
+        let bounds;
+        const update = solve => {
+          if (seq !== this._renderSeq || !this.isConnected) return;
+          const width = stage.clientWidth, height = stage.clientHeight;
+          if (!width || !height) return;
+          const viewport = {width, height};
+          if (!this._doc) {
+            this._doc = bindings.WasmDocument.new_with_options(source, JSON.stringify({viewport}));
+          }
+          if (!bounds || (solve && (this._doc.set_viewport(width, height) || step))) {
+            const refocus = camera.rememberLink(stage);
+            stage.innerHTML = draw(this._doc);
+            bounds = stage.querySelector('svg').getAttribute('viewBox').split(/\s+/).map(Number);
+            refocus?.();
+          }
+          const svg = stage.querySelector('svg'), screen = camera.screenFit(bounds, viewport);
+          svg.setAttribute('viewBox', screen.bounds.join(' '));
+          svg.style.width = screen.bounds[2] * screen.zoom + 'px';
+          svg.style.height = screen.bounds[3] * screen.zoom + 'px';
+          this.setAttribute('data-sd-ready', 'true');
+        };
+        const fit = solve => { try { update(solve); } catch (error) { fail(error); } };
+        this._observer = new ResizeObserver(() => {
+          if (seq !== this._renderSeq || !this.isConnected) return;
+          clearTimeout(this._resizeTimer);
+          this._resizeTimer = setTimeout(() => fit(true), 120);
+          fit(false);
+        });
+        this._observer.observe(stage);
+        fit(false);
+        return;
+      }
+
+      const doc = new bindings.WasmDocument(source);
+      let svg;
+      try {
+        svg = draw(doc);
       } finally {
         doc.free();
       }
 
       if (seq !== this._renderSeq || !this.isConnected) return;
       this.setAttribute('data-sd-ready', 'true');
-      const normalized = svg.replace(
-        /width="([^"]+)" height="([^"]+)" role="img"/,
-        'width="100%" height="auto" role="img"'
-      );
-      this._root.innerHTML = `<style>${SHADOW_STYLES}</style><div class="sd-stage">${normalized}</div>`;
+      this._root.innerHTML = `<style>${SHADOW_STYLES}</style><div class="sd-stage">${svg}</div>`;
+      const element = this._root.querySelector('svg');
+      element.setAttribute('width', '100%');
+      element.setAttribute('height', 'auto');
     } catch (err) {
-      if (seq !== this._renderSeq || !this.isConnected) return;
-      this.removeAttribute('data-sd-ready');
-      this._showError(err);
+      fail(err);
     }
   }
 }

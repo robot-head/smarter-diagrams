@@ -1,6 +1,6 @@
 # Performance measurements
 
-I ran the benchmarks on January 1, 2027 on a shared x86-64 Linux host with an AMD EPYC 9V74, Rust 1.101.0, Node 24.22.1 and Chromium 156.0.8078.79. The build uses locked dependencies, wasm-bindgen 0.2.130 and the Wasm profile with optimization level `z`, LTO, one codegen unit and aborting panics. The measurements describe these fixtures on this machine at revision `34319c2`.
+I ran the benchmarks on January 1, 2027 on a shared x86-64 Linux host with an AMD EPYC 9V74, Rust 1.101.0, Node 24.22.1 and Chromium 156.0.8078.79. The build uses locked dependencies, wasm-bindgen 0.2.130 and the Wasm profile with optimization level `z`, LTO, one codegen unit and aborting panics. The native compiler and browser edit timings below describe revision `34319c2`. The [viewport measurements](viewport-layout.md#reproducing-the-comparison) and bundle sizes include the responsive layout solver.
 
 ## Native compiler
 
@@ -29,14 +29,14 @@ The [synthetic ring benchmark](nmts-synthetic.json) measures larger, nested inpu
 
 ## Bundle budget
 
-`scripts/build-wasm.sh core` and `scripts/build-wasm.sh runtime` produce separate wasm-bindgen bundles. `node scripts/measure-wasm.cjs` compresses the generated Wasm with Node's Brotli quality 11 and checks the core against a 450,000-byte limit. JavaScript glue is not included in the Wasm limit.
+Run `npm ci` before `scripts/build-wasm.sh core` and `scripts/build-wasm.sh runtime`. The two bundles use wasm-bindgen 0.2.130 and Binaryen 134.0.0. The [build script](../scripts/build-wasm.sh) folds repeated instructions and removes unused code. Unless compiler flags are already set, it also replaces the local Cargo registry path in panic messages with `/cargo`. Single-threaded Wasm builds use the [Talc allocator](../src/wasm.rs). `node scripts/measure-wasm.cjs` compresses the generated Wasm with Node's Brotli quality 11 and checks the core against a 450,000-byte limit. JavaScript glue is not included in the Wasm limit.
 
 | Bundle | Raw bytes | Brotli bytes | Brotli KiB |
 | --- | ---: | ---: | ---: |
-| core | 1,417,421 | 449,278 | 438.7 |
-| runtime | 1,747,607 | 529,534 | 517.1 |
+| core | 1,393,634 | 449,867 | 439.3 |
+| runtime | 1,714,900 | 529,675 | 517.3 |
 
-At `34319c2` the core has 722 bytes of headroom. The browser uses [sorted vectors and a shared stable sort](../src/collections.rs). Sorting each level of the rectangle index takes O(n log² n) time over the whole build. The native index uses median selection and builds in O(n log n). Both break ties by identifier. The [browser comparison](audit.md#keeping-both-arrows-visible) checks the resulting drawings and scores.
+The core has 133 bytes of headroom in this build. The browser uses [sorted vectors and a shared stable sort](../src/collections.rs). Sorting each level of the rectangle index takes O(n log² n) time over the whole build. The native index uses median selection and builds in O(n log n). Both break ties by identifier. The [browser comparison](audit.md#keeping-both-arrows-visible) checks the resulting drawings and scores.
 
 Browser options, drags and edits share a [JSON reader](../src/json.rs). Building one temporary JSON tree per input saves shipping a streaming parser for each type. The reader rejects duplicate keys in typed inputs. JSON palettes still keep the last value for a repeated key.
 

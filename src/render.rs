@@ -660,9 +660,18 @@ fn ink_with(
         .unwrap_or(Rect::new(0., 0., 160., 80.))
 }
 
+// Total print margins across each axis. The interactive camera may
+// consume part of these margins, never any of the measured ink.
+pub(crate) const EXPORT_PADDING: (f64, f64) = (96., 64.);
+
 // Both the SVG emitter and the final layout score use this viewBox.
-fn export_frame(ink: Rect) -> Rect {
-    Rect::new(ink.x, ink.y, ink.w + 96., ink.h + 64.)
+pub(crate) fn export_frame(ink: Rect) -> Rect {
+    Rect::new(
+        ink.x,
+        ink.y,
+        ink.w + EXPORT_PADDING.0,
+        ink.h + EXPORT_PADDING.1,
+    )
 }
 pub(crate) fn ink_bounds(scene: &SceneGraph, l: &Layout) -> Rect {
     let ellipses = all_zone_ellipses(scene, l);

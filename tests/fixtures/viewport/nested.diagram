@@ -1,0 +1,18 @@
+u0: Receiver [shape: rect]
+u1: Schedule work [shape: rect]
+u2: Issue token [shape: queue]
+u3: Review [shape: rect]
+u4: Local storage [shape: rect]
+u5: Open case [shape: rect]
+u6: Check limits [shape: rect]
+u7: Workers [shape: queue]
+u0 -> u1
+u1 -> u2: retrieve
+u2 -> u3
+u3 -> u4: new item
+u4 -> u5: on failure
+u5 -> u6: on failure
+u6 -> u7: allow
+u0 -> u7: resume
+u1 -> u6: resume
+u2 -> u5: resume
