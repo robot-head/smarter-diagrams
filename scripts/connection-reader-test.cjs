@@ -116,30 +116,47 @@ module.exports = async (browser, url) => {
     await zoom.tap();
     assert(await view.evaluate(el => el.scrollHeight<=el.clientHeight+1 && el.scrollWidth<=el.clientWidth+1));
     await panel.locator('.line-close').tap();
-    // The wide diamonds and the tall fan constrain opposite axes.
-    // The old 55% floor clipped five captions in this layout.
+    // At 55% zoom the bottom five captions were cut off. The amount
+    // recovered depends on glyph widths. Exercise the real system font
+    // and a repeatable face from the pinned documentation dependency.
     const dense = fs.readFileSync(path.join(__dirname, '../tests/fixtures/viewport/readable-opening.diagram'), 'utf8');
-    await page.route('**/examples/reader-dense.diagram', route =>
-      route.fulfill({contentType:'text/plain', body:dense}));
-    await page.goto(url + '?example=reader-dense');
-    await page.addStyleTag({content:'#canvas[data-responsive]{width:378px;height:658px;max-height:none}'});
-    await caption('hub->dest9').waitFor();
-    await page.waitForFunction(() => document.querySelector('#canvas [data-screen-type]'));
-    const opening = await view.evaluate(el => {
+    const inter = fs.readFileSync(path.join(path.dirname(require.resolve('vitepress/package.json')),
+      'dist/client/theme-default/fonts/inter-roman-latin.woff2')).toString('base64');
+    const measureFrame = () => view.evaluate(el => {
       const svg = el.querySelector('svg'), r = el.getBoundingClientRect();
-      const visible = [...svg.querySelectorAll('text.connection-label')].every(t => {
+      const clipped = [...svg.querySelectorAll('text')].filter(t => {
         const b = t.getBoundingClientRect();
-        return b.left >= r.left && b.right <= r.right && b.top >= r.top && b.bottom <= r.bottom;
-      });
-      return {visible, scale:svg.getScreenCTM().a, width:el.scrollWidth - el.clientWidth,
+        return b.left < r.left || b.right > r.right || b.top < r.top || b.bottom > r.bottom;
+      }).map(t => t.closest('[data-label]')?.dataset.label ?? t.closest('[data-node]')?.dataset.node);
+      return {clipped, scale:svg.getScreenCTM().a, width:el.scrollWidth - el.clientWidth,
         height:el.scrollHeight - el.clientHeight};
     });
-    assert(await sizes() >= 9, 'preserve the opening type size');
-    assert(opening.visible && opening.scale < .55 && opening.width + opening.height < 80,
-      'use measured type to show more of the drawing at the same reading size');
-    await fit.tap();
-    assert(await view.evaluate(el => el.scrollWidth <= el.clientWidth+1 && el.scrollHeight <= el.clientHeight+1));
-    assert.equal(await page.locator('#source').inputValue(),dense);
+    for (const font of [null, inter]) {
+      await page.route('**/examples/reader-dense.diagram', async route => {
+        // Set the frame and load the face before the first layout.
+        await page.addStyleTag({content:'#canvas[data-responsive]{width:378px;height:658px;max-height:none}'});
+        if (font) await page.evaluate(async data => {
+          const face = new FontFace('Inter', 'url(data:font/woff2;base64,' + data + ')', {weight:'100 900'});
+          document.fonts.add(await face.load());
+        }, font);
+        await route.fulfill({contentType:'text/plain', body:dense});
+      }, {times:1});
+      await page.goto(url + '?example=reader-dense');
+      await caption('hub->dest9').waitFor();
+      await page.waitForFunction(() => document.querySelector('#canvas [data-screen-type]'));
+      const opening = await measureFrame();
+      assert(await sizes() >= 9, 'preserve the opening type size');
+      assert(opening.scale < .55 && opening.width + opening.height < 80, JSON.stringify(opening));
+      // Wider system fonts can require panning to the final branch.
+      // With Inter every caption and title must fit on opening.
+      const lastBranch = font ? [] : ['dest9', 'hub->dest9'];
+      assert(opening.clipped.every(id => lastBranch.includes(id)), JSON.stringify(opening));
+      await fit.tap();
+      const fitted = await measureFrame();
+      assert(fitted.width <= 1 && fitted.height <= 1, JSON.stringify(fitted));
+      assert.deepEqual(fitted.clipped, []);
+      assert.equal(await page.locator('#source').inputValue(),dense);
+    }
     // Node names are not identifiers. Keep duplicate names distinct
     // even when they contain punctuation or non-Latin characters.
     const links = [
